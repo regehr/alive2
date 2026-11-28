@@ -10,8 +10,9 @@ solver timeouts.
 The stack-alignment gap is now fixed: `call-stack-align` requires a
 counterexample. Symbolic LUI now clobbers its destination, so
 `reloc-high-clobber` also requires a counterexample, as does `global-subtract`
-now that symbolic data keeps its operator. The other five reproducers still
-track outstanding false approvals. [BASELINE.md](BASELINE.md) records the coverage and timing comparison
+now that symbolic data keeps its operator. `global-width` is contained: it is
+rejected as unsupported rather than falsely approved. The other four
+reproducers still track outstanding false approvals. [BASELINE.md](BASELINE.md) records the coverage and timing comparison
 for steps 1 and 2 of the [plan](PLAN.md).
 
 1. **[P1, partly fixed] Symbolic LUI writes and the base register of `%lo`
@@ -91,7 +92,7 @@ for steps 1 and 2 of the [plan](PLAN.md).
    `g`; with the concrete address used below, the actual load returns zero.
    Preserve byte offsets using packed layouts or equivalent explicit storage.
 
-7. **[P1] Symbolic emission widths are discarded.**
+7. **[P1, contained] Symbolic emission widths are discarded.**
    [emitValueImpl](../../../backend_tv/streamerwrapper.cpp#L68) ignores `Size`;
    [lazyAddGlobal](../../../backend_tv/mc2llvm.cpp#L121) subsequently emits every
    symbolic value as a full pointer. In
@@ -99,6 +100,13 @@ for steps 1 and 2 of the [plan](PLAN.md).
    The actual result is `g + 2^32` for the linked address below, but the lifter
    returns `g`. Record relocation widths and represent truncation accurately,
    or reject unsupported widths.
+   `emitValueImpl` now rejects any symbolic value not emitted at pointer width
+   (8 bytes), so `global-width` stops with an unsupported diagnostic. This is
+   containment, not support. The visible coverage loss is RV64
+   small-code-model jump tables (`.word .LBB...`), which already failed with
+   "global symbol not found" and now fail with the width diagnostic. Modeling
+   narrow values needs the packed layout of finding 6 and a truncated address
+   that `llvm2alive` accepts.
 
 The load optimization and four data-emission findings involve shared MC/lifter
 code. Their reproducers were validated on RISC-V; AArch64 was not tested here.
@@ -136,8 +144,11 @@ Observed results for all eight cases:
 
 The runner verifies all 16 executions and all eight normal-codegen controls.
 It requires a counterexample for `call-stack-align`, `reloc-high-clobber`, and
-`global-subtract` and reproduces the five remaining false approvals. The SROA-only dead-load control must also produce a
+`global-subtract`, the exact unsupported diagnostic for `global-width`, and
+reproduces the four remaining false approvals. The SROA-only dead-load control must also produce a
 counterexample. Completed verification summaries are checked exactly: a timeout,
 unsupported input, or other error cannot stand in for a counterexample.
 The remaining lit cases are marked XFAIL on their false-approval message.
-Update the runner's `FIXED` set and remove each XFAIL as its fix lands.
+Update the runner's `FIXED` set and remove each XFAIL as its fix lands; a
+case contained by an unsupported diagnostic goes in `UNSUPPORTED` instead, and
+its lit test expects that diagnostic with an `ERROR:` line.

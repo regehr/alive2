@@ -75,7 +75,24 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
     debug() << "skipping emitValue in debug section\n";
     return;
   }
+  // a symbolic item becomes a full pointer field in the lifted global (see
+  // lazyAddGlobal), which matches the assembled bytes only when the value
+  // was emitted at pointer width. a narrower one (.word sym, as in an RV64
+  // small-code-model jump table) holds a truncated address and occupies
+  // fewer bytes, so modeling it as a pointer gets both its value and the
+  // offsets of everything after it wrong. reject it until widths are
+  // modeled.
+  auto requirePointerWidth = [&]() {
+    if (Size == 8)
+      return;
+    Value->dump();
+    *out << "\nERROR: unsupported " << Size
+         << "-byte symbolic value emitted into section '" << curSec
+         << "'\n\n";
+    exit(-1);
+  };
   if (auto SR = dyn_cast<MCSymbolRefExpr>(Value)) {
+    requirePointerWidth();
     const MCSymbol &Sym = SR->getSymbol();
     std::string name{Sym.getName()};
     debug() << "[emitValue MCSymbolRefExpr= " << name << "]\n";
@@ -107,6 +124,7 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
               "section '" << curSec << "'\n\n";
       exit(-1);
     }
+    requirePointerWidth();
     // negate in uint64_t so that symbol - INT64_MIN wraps instead of
     // overflowing; addresses are computed mod 2^64 anyway
     int64_t C = RHS->getValue();

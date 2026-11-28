@@ -24,6 +24,12 @@ RESULTS = {
     "global-width": (G, G + (1 << 32)),
 }
 FIXED = {"call-stack-align", "reloc-high-clobber", "global-subtract"}
+# Cases now rejected as unsupported instead of falsely approved. This is
+# containment, not support: each maps to the exact diagnostic expected.
+UNSUPPORTED = {
+    "global-width": "ERROR: unsupported 4-byte symbolic value emitted into "
+                    "section '.rodata'",
+}
 
 LINKER_SCRIPT = """ENTRY(_start)
 SECTIONS {
@@ -44,6 +50,18 @@ def run(command, *, timeout=30):
     if result.returncode:
         raise RuntimeError(f"{command}\n{output[-4000:]}")
     return output
+
+
+def require_unsupported(command, diagnostic):
+    # The run must stop at this exact diagnostic, with a nonzero exit and no
+    # verification summary; any other error or a timeout does not count.
+    result = subprocess.run(command, capture_output=True, text=True,
+                            timeout=30)
+    output = result.stdout + result.stderr
+    if (result.returncode == 0 or diagnostic not in output or
+            "Summary:" in output):
+        raise RuntimeError(f"Expected {diagnostic!r}, got exit "
+                           f"{result.returncode}\n{output[-4000:]}")
 
 
 def require_validation(output, expected):
@@ -158,10 +176,15 @@ def main():
             asm = HERE / f"{name}.riscvasm.s"
             # A normal compilation of the source must still validate.
             require_validation(run([*base, str(ir)]), "correct")
-            output = run([*base, "-asm-input", str(asm), str(ir)])
-            require_validation(output, "incorrect" if name in FIXED else "correct")
-            status = ("counterexample confirmed" if name in FIXED else
-                      "known false approval reproduced")
+            command = [*base, "-asm-input", str(asm), str(ir)]
+            if name in UNSUPPORTED:
+                require_unsupported(command, UNSUPPORTED[name])
+                status = "rejected as unsupported"
+            else:
+                require_validation(run(command),
+                                   "incorrect" if name in FIXED else "correct")
+                status = ("counterexample confirmed" if name in FIXED else
+                          "known false approval reproduced")
             print(f"{name}: {status}; codegen control passed",
                   flush=True)
             if name == "dead-load":
