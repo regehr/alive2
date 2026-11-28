@@ -23,7 +23,7 @@ RESULTS = {
     "global-layout": (G, 0),
     "global-width": (G, G + (1 << 32)),
 }
-FIXED = {"call-stack-align", "reloc-high-clobber"}
+FIXED = {"call-stack-align", "reloc-high-clobber", "global-subtract"}
 
 LINKER_SCRIPT = """ENTRY(_start)
 SECTIONS {

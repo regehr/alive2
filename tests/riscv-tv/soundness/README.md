@@ -9,8 +9,9 @@ solver timeouts.
 
 The stack-alignment gap is now fixed: `call-stack-align` requires a
 counterexample. Symbolic LUI now clobbers its destination, so
-`reloc-high-clobber` also requires a counterexample. The other six reproducers
-still track outstanding false approvals. [BASELINE.md](BASELINE.md) records the coverage and timing comparison
+`reloc-high-clobber` also requires a counterexample, as does `global-subtract`
+now that symbolic data keeps its operator. The other five reproducers still
+track outstanding false approvals. [BASELINE.md](BASELINE.md) records the coverage and timing comparison
 for steps 1 and 2 of the [plan](PLAN.md).
 
 1. **[P1, partly fixed] Symbolic LUI writes and the base register of `%lo`
@@ -60,13 +61,16 @@ for steps 1 and 2 of the [plan](PLAN.md).
    tests cover transient, conditional, and register-copy violations, together
    with valid calls, tails, stack-using leaves, and unreachable bad paths.
 
-4. **[P1] Subtraction in symbolic data becomes addition.**
+4. **[P1, fixed] Subtraction in symbolic data became addition.**
    [emitValueImpl](../../../backend_tv/streamerwrapper.cpp#L88) records the
    right-hand constant but discards the binary operator.
    Thus `.quad g-8` becomes a pointer to `g+8` in the lifted constant.
    [global-subtract](global-subtract.riscvasm.ll) loads that pointer and is
    falsely approved as returning `g+8`. Preserve the operator; reject
    unsupported expression forms rather than interpreting all of them as add.
+   `emitValueImpl` now negates the constant for `symbol-C` and rejects every
+   other binary operator. `loads/global-sym-minus-const` and
+   `loads/global-sym-plus-const` check that correct tables still validate.
 
 5. **[P1] Alignment directives omit their padding bytes.**
    [emitValueToAlignment](../../../backend_tv/streamerwrapper.h#L233) only
@@ -131,8 +135,8 @@ Observed results for all eight cases:
 | global-width | `0x20001000` | `0x120001000` |
 
 The runner verifies all 16 executions and all eight normal-codegen controls.
-It requires a counterexample for `call-stack-align` and `reloc-high-clobber`
-and reproduces the six remaining false approvals. The SROA-only dead-load control must also produce a
+It requires a counterexample for `call-stack-align`, `reloc-high-clobber`, and
+`global-subtract` and reproduces the five remaining false approvals. The SROA-only dead-load control must also produce a
 counterexample. Completed verification summaries are checked exactly: a timeout,
 unsupported input, or other error cannot stand in for a counterexample.
 The remaining lit cases are marked XFAIL on their false-approval message.

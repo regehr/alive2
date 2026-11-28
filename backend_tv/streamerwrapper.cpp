@@ -93,8 +93,12 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
     debug() << "[emitValue MCBinaryExpr]\n";
     auto *LHS = dyn_cast<MCSymbolRefExpr>(BE->getLHS());
     auto *RHS = dyn_cast<MCConstantExpr>(BE->getRHS());
-    if (!LHS || !RHS) {
-      // We can represent symbol+constant and nothing else. A label
+    bool isAdd = BE->getOpcode() == MCBinaryExpr::Add;
+    bool isSub = BE->getOpcode() == MCBinaryExpr::Sub;
+    if (!LHS || !RHS || !(isAdd || isSub)) {
+      // We can represent symbol+constant and symbol-constant and nothing
+      // else; any other operator (e.g. symbol*constant) is not an offset
+      // from the symbol, so don't reinterpret it as one. A label
       // difference, which is what XRay sled tables, pcsections and exception
       // tables emit, describes where the code landed rather than a value the
       // program can load, so there is nothing to relate it back to.
@@ -103,7 +107,11 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
               "section '" << curSec << "'\n\n";
       exit(-1);
     }
-    OffsetSym s{(std::string)LHS->getSymbol().getName(), RHS->getValue()};
+    // negate in uint64_t so that symbol - INT64_MIN wraps instead of
+    // overflowing; addresses are computed mod 2^64 anyway
+    int64_t C = RHS->getValue();
+    int64_t off = isSub ? (int64_t)(0 - (uint64_t)C) : C;
+    OffsetSym s{(std::string)LHS->getSymbol().getName(), off};
     curROData.push_back(RODataItem{s});
   } else if (auto TE = dyn_cast<MCTargetExpr>(Value)) {
     *out << "[emitValue MCTargetExpr]\n";
