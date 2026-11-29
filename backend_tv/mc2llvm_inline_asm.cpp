@@ -223,6 +223,8 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
       if (o.isOutput)
         return "a symbol can't be an output";
       auto *v = CI.getArgOperand(o.argIdx);
+      if (!v->getType()->isPointerTy())
+        return "symbol operand " + to_string(opNum) + " is not a pointer";
       APInt offset(DL.getIndexTypeSizeInBits(v->getType()), 0);
       auto *gv = dyn_cast<GlobalValue>(
           v->stripAndAccumulateConstantOffsets(DL, offset, true));
