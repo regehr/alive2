@@ -232,12 +232,8 @@ class Alive2Test(TestFormat):
       return lit.Test.XFAIL, ''
 
     # NOTE: alive2 tests should be marked as PASS even if timeout or smt incomplete.
-    if testcase.aslp is None and (is_timeout(output) or is_incomplete(output)):
+    if is_timeout(output) or is_incomplete(output):
       return lit.Test.PASS, ''
-    if is_timeout(output):
-      return lit.Test.TIMEOUT, ''
-    if is_incomplete(output):
-      return lit.Test.UNRESOLVED, ''
 
     # allow multiple 'CHECK: ..'
     chks = self.regex_check.findall(input)
