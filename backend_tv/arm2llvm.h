@@ -245,6 +245,34 @@ public:
   llvm::Value *regShift(llvm::Value *value, int encodedShift);
 
   void platformInit() override;
+  void createRegisterFile();
+
+  /*
+   * source-side inline asm hooks (arm2llvm_inline_asm.cpp); see
+   * mc2llvm_inline_asm.cpp. the register classes are GPRs (0), indexed by
+   * encoding, with 31 standing for SP and 32 for XZR, and FP/SIMD
+   * registers (1)
+   */
+  enum AsmRegClass : unsigned { AsmGPR = 0, AsmFPR = 1 };
+  static constexpr unsigned AsmSP = 31, AsmZR = 32;
+  // the backing register for GPR number idx
+  unsigned asmGPR(unsigned idx);
+  bool supportsInlineAsm() const override { return true; }
+  std::unique_ptr<mc2llvm> createInlineAsmLifter(
+      llvm::Function *fn, std::unique_ptr<llvm::MemoryBuffer> MB,
+      std::unordered_map<unsigned, llvm::Instruction *> &lm) override;
+  std::optional<AsmReg> parseAsmRegName(llvm::StringRef name) override;
+  void vetAsmFixedReg(AsmReg r, bool isClobber) override;
+  bool isIgnoredAsmClobber(llvm::StringRef name) override;
+  std::vector<unsigned> asmRegPool(unsigned rc) override;
+  bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) override;
+  bool asmImmInRange(llvm::StringRef code, llvm::ConstantInt *v) override;
+  unsigned asmGroupSize(unsigned rc, llvm::Type *ty) override;
+  std::string printAsmOperand(const AsmOperand &op, char mod) override;
+  void createAsmMachineState() override;
+  void writeAsmInput(const AsmOperand &op, llvm::Value *v) override;
+  std::vector<AsmCheckedReg> asmPreservedRegs() override;
+  llvm::Value *readAsmOutput(const AsmOperand &op) override;
 
   void checkArgSupport(llvm::Argument &arg) override;
   void checkTypeSupport(llvm::Type *ty) override;

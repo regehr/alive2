@@ -183,10 +183,6 @@ void riscv2llvm::lift(MCInst &I) {
 
   auto opcode = I.getOpcode();
 
-  // control has to stay inside an inline asm block and leave it at the end
-  if (inlineAsmMode && (opcode == RISCV::PseudoCALL ||
-                        opcode == RISCV::PseudoTAIL || opcode == RISCV::JALR))
-    asmError("calls, returns, and indirect jumps are not supported");
   // StringRef instStr = InstPrinter->getOpcodeName(opcode);
   auto newbb = BasicBlock::Create(Ctx, "lifter_" + nextName(), liftedFn);
   if (!LLVMBB->hasTerminator())
