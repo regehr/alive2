@@ -1145,77 +1145,12 @@ void riscv2llvm::platformInit() {
   auto i8ty = getIntTy(8);
   auto i64ty = getIntTy(64);
 
-  // allocate storage for the main register file
-  for (unsigned Reg = RISCV::X0; Reg <= RISCV::X31; ++Reg) {
-    stringstream Name;
-    Name << "X" << Reg - RISCV::X0;
-    createRegStorage(Reg, 64, Name.str());
-    initialReg[Reg - RISCV::X0] = readFromReg(Reg, i64ty);
-  }
-
-  // allocate storage for the float register file
-  for (unsigned Reg = RISCV::F0_Q; Reg <= RISCV::F31_Q; ++Reg) {
-    stringstream Name;
-    Name << "F" << Reg - RISCV::F0_Q;
-    createRegStorage(Reg, 128, Name.str());
-    if (isCalleeSavedReg(Reg - RISCV::F0_Q))
-      initialFPReg[Reg - RISCV::F0_Q] = createLoad(i64ty, lookupFPReg(Reg));
-  }
-
-  // allocate floating-point control and status register
-  createRegStorage(RISCV::FCSR, 32, "FCSR");
-
-  debug() << "created scalar registers\n";
-
-  // RVV. VLEN is fixed for this run at 64 * vscale, matching LLVM's
-  // mapping of scalable types onto RVV. RVA23U64 includes Zvl128b, and the
-  // architecture caps VLEN at 2^16
-  VLEN = 64 * util::config::vscale_value;
-  if (VLEN < 128 || VLEN > 65536) {
-    *out << "\nERROR: RVA23U64 needs 128 <= VLEN <= 65536, that is, a vscale "
-            "between 2 and 1024, but vscale is "
-         << util::config::vscale_value << "\n\n";
-    exit(-1);
-  }
-
-  // the vector registers; the psABI makes them all caller-saved, so their
-  // values on entry are arbitrary
-  for (unsigned i = 0; i < 32; ++i)
-    createRegStorage(RISCV::V0 + i, VLEN, "V" + to_string(i));
-
-  // ...except under the vector calling convention variant. The psABI
-  // says any function passing vectors in vector registers follows the
-  // variant, but LLVM applies it only to riscv_vector_cc functions: a C
-  // calling convention function takes vector arguments in v8-v23 yet
-  // preserves no vector registers (see test_vector_std in LLVM's
-  // test/CodeGen/RISCV/rvv/callee-saved-regs.ll). We follow LLVM.
-  usesVectorCC = srcFn->getCallingConv() == CallingConv::RISCV_VectorCall;
-  if (usesVectorCC)
-    for (unsigned i = 0; i < 32; ++i)
-      if (isCalleeSavedVReg(i))
-        initialVReg[i] = createLoad(getIntTy(VLEN), lookupVReg(i));
-
-  // vl, vtype, vxrm, and vxsat are unspecified on entry. vlenb is a
-  // constant (see getVLENB()) and vstart is not modeled
-  createRegStorage(RISCV::VL, 64, "VL");
-  createRegStorage(RISCV::VTYPE, 64, "VTYPE");
-  createRegStorage(RISCV::VXRM, 2, "VXRM");
-  createRegStorage(RISCV::VXSAT, 1, "VXSAT");
-
-  vScratch = createAlloca(getIntTy(64), getUnsignedIntConst(1, 64), "vscratch");
-
-  computeVTypeDataflow();
-
-  debug() << "created vector registers, VLEN = " << VLEN << "\n";
+  createRegisterFile();
 
   auto paramBase =
       createGEP(i8ty, stackMem, {getUnsignedIntConst(stackBytes, 64)}, "");
   createStore(paramBase, RegFile[RISCV::X2]);
   initialSP = readFromReg(RISCV::X2, i64ty);
-
-  // initializing to zero makes loads from XZR work; stores are
-  // handled in updateReg()
-  createStore(getUnsignedIntConst(0, 64), RegFile[RISCV::X0]);
 
   debug() << "about to do callee-side ABI stuff\n";
 
@@ -1289,6 +1224,80 @@ void riscv2llvm::platformInit() {
   }
 
   debug() << "done with callee-side ABI stuff\n";
+}
+
+// create the architectural state, all of it holding unknown values except
+// for x0, and run the static vtype analysis over the parsed assembly. the
+// entry values of registers that a return has to check are recorded
+void riscv2llvm::createRegisterFile() {
+  auto i64ty = getIntTy(64);
+
+  // allocate storage for the main register file
+  for (unsigned Reg = RISCV::X0; Reg <= RISCV::X31; ++Reg) {
+    stringstream Name;
+    Name << "X" << Reg - RISCV::X0;
+    createRegStorage(Reg, 64, Name.str());
+    initialReg[Reg - RISCV::X0] = readFromReg(Reg, i64ty);
+  }
+
+  // allocate storage for the float register file
+  for (unsigned Reg = RISCV::F0_Q; Reg <= RISCV::F31_Q; ++Reg) {
+    stringstream Name;
+    Name << "F" << Reg - RISCV::F0_Q;
+    createRegStorage(Reg, 128, Name.str());
+    if (isCalleeSavedReg(Reg - RISCV::F0_Q))
+      initialFPReg[Reg - RISCV::F0_Q] = createLoad(i64ty, lookupFPReg(Reg));
+  }
+
+  // allocate floating-point control and status register
+  createRegStorage(RISCV::FCSR, 32, "FCSR");
+
+  debug() << "created scalar registers\n";
+
+  // RVV. VLEN is fixed for this run at 64 * vscale, matching LLVM's
+  // mapping of scalable types onto RVV. RVA23U64 includes Zvl128b, and the
+  // architecture caps VLEN at 2^16
+  VLEN = 64 * util::config::vscale_value;
+  if (VLEN < 128 || VLEN > 65536) {
+    *out << "\nERROR: RVA23U64 needs 128 <= VLEN <= 65536, that is, a vscale "
+            "between 2 and 1024, but vscale is "
+         << util::config::vscale_value << "\n\n";
+    exit(-1);
+  }
+
+  // the vector registers; the psABI makes them all caller-saved, so their
+  // values on entry are arbitrary
+  for (unsigned i = 0; i < 32; ++i)
+    createRegStorage(RISCV::V0 + i, VLEN, "V" + to_string(i));
+
+  // ...except under the vector calling convention variant. The psABI
+  // says any function passing vectors in vector registers follows the
+  // variant, but LLVM applies it only to riscv_vector_cc functions: a C
+  // calling convention function takes vector arguments in v8-v23 yet
+  // preserves no vector registers (see test_vector_std in LLVM's
+  // test/CodeGen/RISCV/rvv/callee-saved-regs.ll). We follow LLVM.
+  usesVectorCC = srcFn->getCallingConv() == CallingConv::RISCV_VectorCall;
+  if (usesVectorCC)
+    for (unsigned i = 0; i < 32; ++i)
+      if (isCalleeSavedVReg(i))
+        initialVReg[i] = createLoad(getIntTy(VLEN), lookupVReg(i));
+
+  // vl, vtype, vxrm, and vxsat are unspecified on entry. vlenb is a
+  // constant (see getVLENB()) and vstart is not modeled
+  createRegStorage(RISCV::VL, 64, "VL");
+  createRegStorage(RISCV::VTYPE, 64, "VTYPE");
+  createRegStorage(RISCV::VXRM, 2, "VXRM");
+  createRegStorage(RISCV::VXSAT, 1, "VXSAT");
+
+  vScratch = createAlloca(getIntTy(64), getUnsignedIntConst(1, 64), "vscratch");
+
+  computeVTypeDataflow();
+
+  debug() << "created vector registers, VLEN = " << VLEN << "\n";
+
+  // initializing to zero makes loads from XZR work; stores are
+  // handled in updateReg()
+  createStore(getUnsignedIntConst(0, 64), RegFile[RISCV::X0]);
 }
 
 /*

@@ -188,6 +188,28 @@ Constant *mc2llvm::lookupGlobal(const string &nm) {
   if (glob != LLVMglobals.end())
     return glob->second;
 
+  if (inlineAsmMode) {
+    // declare the source module's symbol under its own name; see
+    // inlineAsmMode
+    auto *srcGV = srcFn->getParent()->getNamedValue(name);
+    Constant *g{nullptr};
+    if (auto *f = dyn_cast_or_null<Function>(srcGV)) {
+      g = Function::Create(f->getFunctionType(), GlobalValue::ExternalLinkage,
+                           name, LiftedModule);
+    } else if (auto *gv = dyn_cast_or_null<GlobalVariable>(srcGV)) {
+      g = new GlobalVariable(*LiftedModule, gv->getValueType(),
+                             gv->isConstant(), GlobalValue::ExternalLinkage,
+                             nullptr, name);
+    } else {
+      *out << "\nERROR: inline asm refers to symbol '" << name
+           << "', which is not a function or global variable of the source "
+              "module\n\n";
+      exit(-1);
+    }
+    LLVMglobals[name] = g;
+    return g;
+  }
+
   auto *g = lazyAddGlobal(name);
   assert(g);
   LLVMglobals[name] = g;
@@ -737,14 +759,7 @@ void mc2llvm::createRegStorage(unsigned Reg, unsigned Width,
   RegFile[Reg] = A;
 }
 
-pair<Function *, Function *> mc2llvm::run() {
-  // liftedModule->setDataLayout(srcModule->getDataLayout());
-  // liftedModule->setTargetTriple(srcModule->getTargetTriple());
-
-  checkSupport(srcFn);
-  nameGlobals(srcFn->getParent());
-  srcFn = adjustSrc(srcFn);
-
+void mc2llvm::parseAssembly() {
   SrcMgr.AddNewSourceBuffer(std::move(MB), llvm::SMLoc());
 
   InstPrinter =
@@ -781,6 +796,76 @@ pair<Function *, Function *> mc2llvm::run() {
   Str->removeEmptyBlocks();
   Str->checkEntryBlock(branchInst());
   Str->generateSuccessors();
+}
+
+// create an LLVM basic block in liftedFn for each MC basic block
+vector<pair<BasicBlock *, MCBasicBlock *>> mc2llvm::createBlocks() {
+  vector<pair<BasicBlock *, MCBasicBlock *>> BBs;
+  long insts = 0;
+  for (auto &mbb : Str->MF.BBs) {
+    for (auto &inst [[maybe_unused]] : mbb.getInstrs())
+      ++insts;
+    auto bb = BasicBlock::Create(Ctx, mbb.getName(), liftedFn);
+    BBs.push_back(make_pair(bb, &mbb));
+  }
+  debug() << insts << " assembly instructions\n";
+  out->flush();
+  return BBs;
+}
+
+// lift the instructions of one MC basic block into its LLVM block. a block
+// that would need to fall through past the end of the code it belongs to
+// gets an unreachable terminator and is added to fallthroughBlocks, for
+// the caller to reject if it turns out to be reachable
+void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
+                        set<BasicBlock *> &fallthroughBlocks) {
+  LLVMBB = llvm_bb;
+  MCBB = mc_bb;
+  auto &mc_instrs = mc_bb->getInstrs();
+
+  // A final conditional branch has no modeled destination for its untaken
+  // path. A single successor must not make both outcomes take the branch.
+  if (MCBB == &Str->MF.BBs.back() &&
+      IA->isConditionalBranch(mc_instrs.back()))
+    fallthroughBlocks.insert(LLVMBB);
+
+  debug() << "entering new bb\n";
+
+  for (auto &inst : mc_instrs) {
+    llvmInstNum = 0;
+    debug() << asmInstNum << " : about to lift opcode " << inst.getOpcode()
+            << " " << (string)InstPrinter->getOpcodeName(inst.getOpcode())
+            << "\n";
+    liftInst(inst);
+    debug() << "    lifted\n";
+    ++asmInstNum;
+  }
+
+  // machine code falls through but LLVM isn't allowed to
+  if (!LLVMBB->hasTerminator()) {
+    auto succs = MCBB->getSuccs().size();
+    if (succs == 0) {
+      // Supply a terminator for now, but reject any reachable fallthrough
+      // before optimization could exploit this unreachable.
+      fallthroughBlocks.insert(LLVMBB);
+      createUnreachable();
+    } else if (succs == 1) {
+      auto *dst = getBBByName(MCBB->getSuccs()[0]->getName());
+      createBranch(dst);
+    }
+  }
+}
+
+pair<Function *, Function *> mc2llvm::run() {
+  checkSupport(srcFn);
+  nameGlobals(srcFn->getParent());
+  // replace any inline asm in the source with lifted code; this has to
+  // happen after the assembly was generated from the original source,
+  // and after checkSupport(), which isn't meant to vet lifted code
+  rewriteInlineAsm(srcFn);
+  srcFn = adjustSrc(srcFn);
+
+  parseAssembly();
 
   if (auto depth = frameDepthFromCFI()) {
     stackBytes = alignTo(*depth, 16);
@@ -827,19 +912,7 @@ pair<Function *, Function *> mc2llvm::run() {
   liftedFn->setMemoryEffects(MemoryEffects::unknown());
   liftedFn->removeFnAttr(Attribute::Speculatable);
 
-  // create LLVM-side basic blocks
-  vector<pair<BasicBlock *, MCBasicBlock *>> BBs;
-  {
-    long insts = 0;
-    for (auto &mbb : Str->MF.BBs) {
-      for (auto &inst [[maybe_unused]] : mbb.getInstrs())
-        ++insts;
-      auto bb = BasicBlock::Create(Ctx, mbb.getName(), liftedFn);
-      BBs.push_back(make_pair(bb, &mbb));
-    }
-    debug() << insts << " assembly instructions\n";
-    out->flush();
-  }
+  auto BBs = createBlocks();
 
   // default to adding instructions to the entry block
   LLVMBB = BBs[0].first;
@@ -866,43 +939,8 @@ pair<Function *, Function *> mc2llvm::run() {
 
   debug() << "\n\nlifting assembly instructions to LLVM\n";
 
-  for (auto &[llvm_bb, mc_bb] : BBs) {
-    LLVMBB = llvm_bb;
-    MCBB = mc_bb;
-    auto &mc_instrs = mc_bb->getInstrs();
-
-    // A final conditional branch has no modeled destination for its untaken
-    // path. A single successor must not make both outcomes take the branch.
-    if (MCBB == &Str->MF.BBs.back() &&
-        IA->isConditionalBranch(mc_instrs.back()))
-      fallthroughBlocks.insert(LLVMBB);
-
-    debug() << "entering new bb\n";
-
-    for (auto &inst : mc_instrs) {
-      llvmInstNum = 0;
-      debug() << asmInstNum << " : about to lift opcode " << inst.getOpcode()
-           << " " << (string)InstPrinter->getOpcodeName(inst.getOpcode())
-           << "\n";
-      liftInst(inst);
-      debug() << "    lifted\n";
-      ++asmInstNum;
-    }
-
-    // machine code falls through but LLVM isn't allowed to
-    if (!LLVMBB->hasTerminator()) {
-      auto succs = MCBB->getSuccs().size();
-      if (succs == 0) {
-        // Supply a terminator for now, but reject any reachable fallthrough
-        // below, before optimization could exploit this unreachable.
-        fallthroughBlocks.insert(LLVMBB);
-        createUnreachable();
-      } else if (succs == 1) {
-        auto *dst = getBBByName(MCBB->getSuccs()[0]->getName());
-        createBranch(dst);
-      }
-    }
-  }
+  for (auto &[llvm_bb, mc_bb] : BBs)
+    liftBlock(llvm_bb, mc_bb, fallthroughBlocks);
 
   // Labels after a return can leave unreachable trailing blocks. Use the
   // lifted CFG: generic MC instruction metadata does not recognize every
@@ -1009,7 +1047,7 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
       totalAllocas += allocSize->getFixedValue();
   }
   if (auto *cb = dyn_cast<CallBase>(&i)) {
-    if (isa<InlineAsm>(cb->getCalledOperand())) {
+    if (isa<InlineAsm>(cb->getCalledOperand()) && !supportsInlineAsm()) {
       *out << "\nERROR: inline assembly not supported\n\n";
       exit(-1);
     }

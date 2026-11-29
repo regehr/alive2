@@ -153,6 +153,12 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   std::string lab = Symbol->getName().str();
   debug() << "[emitLabel '" << lab << "' in section '" << secName << "']\n";
 
+  // define the symbol, as MCStreamer::emitLabel() would. the asm parser
+  // insists that directional labels -- 1: referenced as 1b or 1f, common
+  // in inline asm -- end up defined
+  if (Symbol->isUndefined() && !Symbol->isVariable())
+    Symbol->setFragment(&sp.first->getDummyFragment());
+
   if (secName.starts_with(".debug")) {
     debug() << "  skipping debug stuff\n";
     curSec = (std::string)sp.first->getName();

@@ -94,6 +94,16 @@ public:
 
   const uint16_t NO_SPECIFIER = 0xfff;
 
+  // the pass pipeline used to optimize lifted code
+  std::string optimizeTgt{"O3"};
+
+  // true when this lifter is turning a source-side inline asm block into
+  // a helper function, rather than lifting the whole target function. in
+  // this mode, symbols resolve to declarations of the source module's
+  // globals, which are mapped back onto the real thing when the helper is
+  // moved into the source module
+  bool inlineAsmMode{false};
+
   // amount of stack available for use by the lifted function, in bytes:
   // the frame depth worked out from the CFA directives (see
   // frameDepthFromCFI()), or fallbackStackBytes when that can't be
@@ -1027,6 +1037,11 @@ public:
   void liftInst(llvm::MCInst &I);
   void invalidateReg(unsigned Reg, unsigned Width);
   void createRegStorage(unsigned Reg, unsigned Width, const std::string &Name);
+  // the pieces of run() that lifting an inline asm block reuses
+  void parseAssembly();
+  std::vector<std::pair<llvm::BasicBlock *, MCBasicBlock *>> createBlocks();
+  void liftBlock(llvm::BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
+                 std::set<llvm::BasicBlock *> &fallthroughBlocks);
   std::pair<llvm::Function *, llvm::Function *> run();
   void avoidArgMD(llvm::CallInst *ci, const std::string &str);
   void checkInstSupport(llvm::Instruction &i, const llvm::DataLayout &DL,
@@ -1103,6 +1118,13 @@ public:
   // Backends that check the ABI register representation explicitly can keep
   // the source return type instead of widening it in adjustSrc.
   virtual bool needsReturnTypeWidening() const { return true; }
+  /*
+   * can this backend lift inline asm found in the source function? if so,
+   * rewriteInlineAsm() replaces every inline asm call in the source with
+   * equivalent lifted code
+   */
+  virtual bool supportsInlineAsm() const { return false; }
+  virtual void rewriteInlineAsm(llvm::Function *fn) {}
   /*
    * which calling convention CCAssigner should model for this backend
    */

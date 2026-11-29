@@ -113,6 +113,49 @@ class riscv2llvm final : public mc2llvm {
   void checkCallingConv(llvm::Function *fn) override;
 
   void platformInit() override;
+  void createRegisterFile();
+
+  /*
+   * source-side inline asm (riscv2llvm_inline_asm.cpp). each inline asm
+   * call in the source is expanded into assembly text using registers of
+   * our choosing, lifted by a separate riscv2llvm instance into a helper
+   * function with the asm's own type, and inlined back into the source.
+   */
+  struct AsmOperand {
+    // Mem is a memory operand, addressed by GPR `reg`
+    enum Kind { GPR, FPR, Mem, Imm } kind;
+    unsigned reg{0};
+    int64_t imm{0};
+    llvm::Type *ty{nullptr};
+    bool isOutput{false};
+    // the call argument holding an input's value, or an indirect output's
+    // address
+    int argIdx{-1};
+    // a direct output's position in the asm's result
+    int retIdx{-1};
+  };
+  struct AsmPlan {
+    // the expanded assembly, ready to parse
+    std::string text;
+    // template operands, in order
+    std::vector<AsmOperand> ops;
+    // registers the asm is allowed to modify: its register outputs and its
+    // clobbers. every other GPR, FPR, and vector register must have its
+    // original value when the asm finishes
+    std::set<unsigned> writableGPR, writableFPR, writableVR;
+  };
+  // in inline asm mode, the plan being lifted
+  const AsmPlan *asmPlan{nullptr};
+  // in inline asm mode, register values as the asm block begins
+  llvm::Value *asmEntryGPR[32]{nullptr}, *asmEntryFPR[32]{nullptr},
+      *asmEntryVR[32]{nullptr};
+
+  AsmPlan planInlineAsm(llvm::CallInst &CI);
+  llvm::Function *liftInlineAsm(const AsmPlan &plan, llvm::FunctionType *fTy);
+  void finishInlineAsm(const AsmPlan &plan);
+  llvm::Function *moveHelperToModule(llvm::Function *helper,
+                                     llvm::Module *dest);
+  [[noreturn]] void asmError(const std::string &msg);
 
   unsigned branchInst() override;
 
@@ -345,6 +388,9 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *readVectorRet(llvm::VectorType *ty, const ArgLoc &loc);
 
 public:
+  bool supportsInlineAsm() const override { return true; }
+  void rewriteInlineAsm(llvm::Function *fn) override;
+
   riscv2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
              std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
              std::ostream *out, const llvm::Target *Targ,
