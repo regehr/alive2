@@ -44,9 +44,10 @@
  * declare, since llc may reorder memory accesses around it. the asm may
  * use the stack below the stack pointer, but its scratch stack is fresh
  * memory, so an asm that reaches above the stack pointer into its caller's
- * frame makes the source UB. symbol operands, asm goto, and control flow
- * out of the asm block (calls, returns, branches to other labels) are
- * rejected.
+ * frame makes the source UB. a symbol operand must name a global with no
+ * offset; it resolves to the source module's own global. asm goto, and
+ * control flow out of the asm block (calls, returns, branches to other
+ * labels), are rejected.
  */
 
 #include "backend_tv/mc2llvm.h"
@@ -202,75 +203,110 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
     }
     unsigned opNum = plan.ops.size();
 
-    // choose the first code we understand. any choice is as good as any
-    // other, for a well-formed asm
+    // the operand's value as an immediate (an integer constant) or a
+    // symbol (a global, possibly behind casts). on success, fill in op;
+    // otherwise return why not
+    auto asImm = [&](StringRef code, AsmOperand &o) -> string {
+      if (o.isOutput)
+        return "an immediate can't be an output";
+      auto *ci = dyn_cast<ConstantInt>(CI.getArgOperand(o.argIdx));
+      if (!ci)
+        return "immediate operand " + to_string(opNum) + " is not a constant";
+      if (ci->getBitWidth() > 64 || !asmImmInRange(code, ci))
+        return "immediate operand " + to_string(opNum) +
+               " is out of range for its constraint";
+      o.kind = AsmOperand::Imm;
+      o.imm = ci->getSExtValue();
+      return "";
+    };
+    auto asSym = [&](AsmOperand &o) -> string {
+      if (o.isOutput)
+        return "a symbol can't be an output";
+      auto *v = CI.getArgOperand(o.argIdx);
+      APInt offset(DL.getIndexTypeSizeInBits(v->getType()), 0);
+      auto *gv = dyn_cast<GlobalValue>(
+          v->stripAndAccumulateConstantOffsets(DL, offset, true));
+      if (!gv)
+        return "symbol operand " + to_string(opNum) +
+               " is not a function or global variable";
+      // the lifters only partly handle symbol+offset expressions
+      if (!offset.isZero())
+        return "symbol operand " + to_string(opNum) +
+               " has an offset, which is not supported";
+      if (!gv->hasName())
+        return "symbol operand " + to_string(opNum) + " has no name";
+      o.kind = AsmOperand::Sym;
+      o.sym = gv->getName().str();
+      return "";
+    };
+
+    // choose the first code we understand, and that the operand fits. any
+    // choice is as good as any other, for a well-formed asm
     bool found = false, tied = false;
+    string whyNot;
     for (auto &codeStr : c.Codes) {
       StringRef code = codeStr;
       AsmOperand cand = op;
+      string err;
       if (classifyAsmConstraint(code, cand)) {
-        op = cand;
-        if (op.kind == AsmOperand::Imm) {
-          if (op.isOutput)
-            asmError("an immediate can't be an output");
-          auto *ci = dyn_cast<ConstantInt>(CI.getArgOperand(op.argIdx));
-          if (!ci)
-            asmError("immediate operand " + to_string(opNum) +
-                     " is not a constant");
-          if (ci->getBitWidth() > 64 || !asmImmInRange(code, ci))
-            asmError("immediate operand " + to_string(opNum) +
-                     " is out of range for its constraint");
-          op.imm = ci->getSExtValue();
-        }
+        if (cand.kind == AsmOperand::Imm)
+          err = asImm(code, cand);
+        else if (cand.kind == AsmOperand::Sym)
+          err = asSym(cand);
       } else if (code == "m" || code == "o") {
         // o, an offsettable address, is selected like m on the targets we
         // support: a base register and an offset of zero
-        op.kind = AsmOperand::Mem;
-        op.rc = 0;
-        op.reg = ~0U;
-      } else if (code == "i" || code == "n") {
-        if (op.isOutput)
-          asmError("an immediate can't be an output");
-        auto *ci = dyn_cast<ConstantInt>(CI.getArgOperand(op.argIdx));
-        if (!ci)
-          asmError("immediate operand " + to_string(opNum) +
-                   " is not a constant");
-        if (ci->getBitWidth() > 64)
-          asmError("immediate operand " + to_string(opNum) +
-                   " is too wide");
-        op.kind = AsmOperand::Imm;
-        op.imm = ci->getSExtValue();
+        cand.kind = AsmOperand::Mem;
+        cand.rc = 0;
+        cand.reg = ~0U;
+      } else if (code == "n") {
+        err = asImm(code, cand);
+      } else if (code == "s") {
+        err = asSym(cand);
+      } else if (code == "i" || code == "X") {
+        // a constant or a symbol. X is any operand at all, but here only
+        // those two kinds, since we can't tell what else the asm expects
+        err = asImm(code, cand);
+        if (!err.empty() && asSym(cand).empty())
+          err = "";
       } else if (code.starts_with("{") && code.ends_with("}")) {
         auto r = parseAsmRegName(code.drop_front().drop_back());
         if (!r)
           asmError("unsupported register constraint '" + code.str() + "'");
         vetAsmFixedReg(*r, false);
-        op.kind = AsmOperand::Reg;
-        op.rc = r->first;
-        op.reg = r->second;
+        cand.kind = AsmOperand::Reg;
+        cand.rc = r->first;
+        cand.reg = r->second;
       } else if (!code.empty() && isdigit((unsigned char)code[0])) {
         unsigned tiedTo;
-        if (op.isOutput || code.getAsInteger(10, tiedTo) || tiedTo >= opNum ||
-            !plan.ops[tiedTo].isOutput)
+        if (cand.isOutput || code.getAsInteger(10, tiedTo) ||
+            tiedTo >= opNum || !plan.ops[tiedTo].isOutput)
           asmError("bad tied operand constraint '" + code.str() + "'");
         auto &o = plan.ops[tiedTo];
         if (o.kind != AsmOperand::Reg)
           asmError("only register operands can be tied");
-        if (o.ty != op.ty)
+        if (o.ty != cand.ty)
           asmError("tied operands of different types are not supported");
-        op.kind = o.kind;
-        op.rc = o.rc;
-        op.reg = o.reg;
-        op.nregs = o.nregs;
+        cand.kind = o.kind;
+        cand.rc = o.rc;
+        cand.reg = o.reg;
+        cand.nregs = o.nregs;
         // tied operands share a register by design
         tied = true;
       } else {
         continue;
       }
+      if (!err.empty()) {
+        whyNot = err;
+        continue;
+      }
+      op = cand;
       op.code = code.str();
       found = true;
       break;
     }
+    if (!found && !whyNot.empty())
+      asmError(whyNot);
     if (!found)
       asmError("unsupported constraint for operand " + to_string(opNum));
 
@@ -410,6 +446,9 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
         text += to_string(-op.imm);
       else if (op.kind == AsmOperand::Imm && mod == 's')
         text += to_string((32 - op.imm) & 31);
+      else if (op.kind == AsmOperand::Sym && (mod == 0 || mod == 'c' ||
+                                             mod == 'a'))
+        text += op.sym;
       else
         text += printAsmOperand(op, mod);
     }
@@ -468,7 +507,8 @@ Function *mc2llvm::liftInlineAsm(const AsmPlan &plan, FunctionType *fTy) {
 
   // place the inputs, and the addresses of memory operands
   for (auto &op : plan.ops)
-    if (op.argIdx >= 0 && op.kind != AsmOperand::Imm)
+    if (op.argIdx >= 0 &&
+        (op.kind == AsmOperand::Reg || op.kind == AsmOperand::Mem))
       writeAsmInput(op, liftedFn->getArg(op.argIdx));
 
   asmChecked = asmPreservedRegs();

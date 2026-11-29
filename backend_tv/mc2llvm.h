@@ -1134,9 +1134,11 @@ public:
 
   struct AsmOperand {
     // Reg is a group of nregs registers, starting at reg, in class rc.
-    // Mem is a memory operand, addressed by GPR reg. CondCode is an output
-    // that holds whether condition cond (an ISA-defined code) holds
-    enum Kind { Reg, Mem, Imm, CondCode } kind{Reg};
+    // Mem is a memory operand, addressed by GPR reg. Sym is the address of
+    // the global named sym. CondCode is an output that holds whether
+    // condition cond (an ISA-defined code) holds
+    enum Kind { Reg, Mem, Imm, Sym, CondCode } kind{Reg};
+    std::string sym;
     // the constraint code we chose for the operand
     std::string code;
     unsigned rc{0};

@@ -160,6 +160,11 @@ bool arm2llvm::classifyAsmConstraint(StringRef code, AsmOperand &op) {
     }
     return true;
   }
+  // S: a symbolic address
+  if (code == "S") {
+    op.kind = AsmOperand::Sym;
+    return true;
+  }
   if (code == "Q") {
     op.kind = AsmOperand::Mem;
     return true;
@@ -294,6 +299,11 @@ string arm2llvm::printAsmOperand(const AsmOperand &op, char mod) {
   case AsmOperand::Mem:
     if (mod == 0 || mod == 'a')
       return "[" + xName(op.reg) + "]";
+    break;
+  case AsmOperand::Sym:
+    // these modifiers print a symbol as is
+    if (StringRef("wxbhsdqz").contains(mod))
+      return op.sym;
     break;
   case AsmOperand::CondCode:
     break;

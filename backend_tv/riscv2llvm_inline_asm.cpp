@@ -146,6 +146,11 @@ bool riscv2llvm::classifyAsmConstraint(StringRef code, AsmOperand &op) {
       op.reg = 0;
     return true;
   }
+  // S: a symbolic address
+  if (code == "S") {
+    op.kind = AsmOperand::Sym;
+    return true;
+  }
   if (code == "A") {
     // RISC-V selects this the same way as m, as a base register and an
     // offset of zero
@@ -211,6 +216,13 @@ string riscv2llvm::printAsmOperand(const AsmOperand &op, char mod) {
   case AsmOperand::Mem:
     if (mod == 0)
       return string("0(") + gprNames[op.reg] + ")";
+    break;
+  case AsmOperand::Sym:
+    // z only changes how a zero immediate prints
+    if (mod == 'z')
+      return op.sym;
+    if (mod == 'i')
+      return "i";
     break;
   case AsmOperand::CondCode:
     break;
