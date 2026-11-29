@@ -1,6 +1,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/Support/LEB128.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCSymbol.h"
@@ -884,6 +885,13 @@ void mc2llvm::createStackMem() {
 pair<Function *, Function *> mc2llvm::run() {
   checkSupport(srcFn);
   nameGlobals(srcFn->getParent());
+  // inline asm in the target can push and pop without emitting CFI, so
+  // the CFI frame depth doesn't account for it; note this before the
+  // source's inline asm is rewritten away
+  bool hasInlineAsm = false;
+  for (auto &i : instructions(*srcFn))
+    if (auto *cb = dyn_cast<CallBase>(&i); cb && cb->isInlineAsm())
+      hasInlineAsm = true;
   // replace any inline asm in the source with lifted code; this has to
   // happen after the assembly was generated from the original source,
   // and after checkSupport(), which isn't meant to vet lifted code
@@ -895,6 +903,11 @@ pair<Function *, Function *> mc2llvm::run() {
   if (auto depth = frameDepthFromCFI()) {
     stackBytes = alignTo(*depth, 16);
     debug() << "stack frame depth from CFI: " << *depth << " bytes\n";
+    if (hasInlineAsm) {
+      stackBytes += fallbackStackBytes;
+      debug() << "inline asm present, adding " << fallbackStackBytes
+              << " bytes of stack\n";
+    }
   } else {
     stackBytes = fallbackStackBytes;
     debug() << "can't determine stack frame depth from CFI, using "
