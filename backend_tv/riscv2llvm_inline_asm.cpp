@@ -210,14 +210,17 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
     }
   }
 
-  auto pick = [&](RegClass rc) -> unsigned {
+  // compressed means one of the eight registers, x8-x15 or f8-f15, that
+  // compressed instructions can encode (the cr and cf constraints)
+  auto pick = [&](RegClass rc, bool compressed) -> unsigned {
+    auto ok = [&](unsigned r) { return !compressed || (r >= 8 && r <= 15); };
     if (rc == RegClass::GPR) {
       for (auto r : gprPool)
-        if (takenGPR.insert(r).second)
+        if (ok(r) && takenGPR.insert(r).second)
           return r;
     } else {
       for (auto r : fprPool)
-        if (takenFPR.insert(r).second)
+        if (ok(r) && takenFPR.insert(r).second)
           return r;
     }
     asmError("ran out of registers for operands");
@@ -252,16 +255,20 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
 
     // choose the first code we understand. any choice is as good as any
     // other, for a well-formed asm
-    bool found = false, tied = false;
+    bool found = false, tied = false, compressed = false;
     for (auto &codeStr : c.Codes) {
       StringRef code = codeStr;
-      if (code == "r") {
+      if (code == "r" || code == "cr") {
         op.kind = AsmOperand::GPR;
         op.reg = ~0U;
-      } else if (code == "f") {
+        compressed = code == "cr";
+      } else if (code == "f" || code == "cf") {
         op.kind = AsmOperand::FPR;
         op.reg = ~0U;
-      } else if (code == "m" || code == "A") {
+        compressed = code == "cf";
+      } else if (code == "m" || code == "o" || code == "A") {
+        // RISC-V selects all three the same way, as a base register and
+        // an offset of zero
         op.kind = AsmOperand::Mem;
         op.reg = ~0U;
       } else if (code == "i" || code == "n" || code == "I" || code == "J" ||
@@ -326,7 +333,8 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
 
     if (op.reg == ~0U)
       op.reg = pick(op.kind == AsmOperand::FPR ? RegClass::FPR
-                                               : RegClass::GPR);
+                                               : RegClass::GPR,
+                    compressed);
 
     if (op.kind == AsmOperand::GPR || op.kind == AsmOperand::FPR) {
       if (op.isOutput) {
