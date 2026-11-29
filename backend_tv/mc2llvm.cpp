@@ -774,6 +774,7 @@ void mc2llvm::parseAssembly() {
   Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), *InstPrinter,
                                        *MRI, sentinelNOP(), lineMap, out);
   Str->setUseAssemblerInfoForParsing(true);
+  Str->rejectDataInCode = inlineAsmMode;
 
   raw_ostream &OSRef = nulls();
   formatted_raw_ostream FOSRef(OSRef);

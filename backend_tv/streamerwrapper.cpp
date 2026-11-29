@@ -71,6 +71,7 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
 
 void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
                                       SMLoc Loc) {
+  checkDataInCode(".word, .dword, or similar");
   if (curSec.starts_with(".debug")) {
     debug() << "skipping emitValue in debug section\n";
     return;
@@ -248,6 +249,7 @@ void MCStreamerWrapper::emitCommonSymbol(MCSymbol *Symbol, uint64_t Size,
 }
 
 void MCStreamerWrapper::emitBytes(StringRef Data) {
+  checkDataInCode(".byte, .word, .ascii, or similar");
   auto len = Data.size();
   debug() << "[emitBytes " << len << " bytes]\n";
   for (unsigned i = 0; i < len; ++i) {
@@ -258,6 +260,7 @@ void MCStreamerWrapper::emitBytes(StringRef Data) {
 
 void MCStreamerWrapper::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
                                  SMLoc Loc) {
+  checkDataInCode(".space, .zero, or .fill");
   auto ce = dyn_cast<MCConstantExpr>(&NumBytes);
   if (ce) {
     assert(FillValue < 256);

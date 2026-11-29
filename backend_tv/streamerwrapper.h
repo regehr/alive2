@@ -149,6 +149,36 @@ public:
   MCFunction MF;
   unsigned cnt{0};
 
+  // set while parsing a source-side inline asm block. bytes emitted into
+  // a code section there would be executed as instructions, which the
+  // lifter can't see, so they're rejected rather than dropped
+  bool rejectDataInCode{false};
+  void checkDataInCode(const char *directive) {
+    auto *sec = getCurrentSectionOnly();
+    if (!rejectDataInCode || !sec || !sec->isText())
+      return;
+    *out << "\nERROR: inline asm: data (" << directive
+         << ") in a code section is not supported\n\n";
+    out->flush();
+    exit(-1);
+  }
+
+  virtual void emitULEB128Value(const llvm::MCExpr *Value) override {
+    checkDataInCode(".uleb128");
+  }
+
+  virtual void emitSLEB128Value(const llvm::MCExpr *Value) override {
+    checkDataInCode(".sleb128");
+  }
+
+  // .fill with a size; MCStreamer ignores these, and so do we, except in
+  // code
+  virtual void emitFill(const llvm::MCExpr &NumValues, int64_t Size,
+                        int64_t Expr, llvm::SMLoc Loc) override {
+    checkDataInCode(".fill");
+  }
+  using llvm::MCStreamer::emitFill;
+
   // The CFA directives, recorded in order, so the lifter can work out
   // how deep the function's stack frame goes. Register numbers are
   // DWARF numbers, as the asm parser delivers them.
