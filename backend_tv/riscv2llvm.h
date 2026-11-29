@@ -130,7 +130,8 @@ class riscv2llvm final : public mc2llvm {
   bool isIgnoredAsmClobber(llvm::StringRef name) override;
   std::vector<unsigned> asmRegPool(unsigned rc) override;
   bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) override;
-  bool asmImmInRange(llvm::StringRef code, llvm::ConstantInt *v) override;
+  std::optional<int64_t> asmImmediate(llvm::StringRef code,
+                                     llvm::ConstantInt *v) override;
   unsigned asmGroupSize(unsigned rc, llvm::Type *ty) override;
   std::string printAsmOperand(const AsmOperand &op, char mod) override;
   void createAsmMachineState() override;

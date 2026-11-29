@@ -206,7 +206,7 @@ bool arm2llvm::classifyAsmConstraint(StringRef code, AsmOperand &op) {
 }
 
 // following AArch64TargetLowering::LowerAsmOperandForConstraint
-bool arm2llvm::asmImmInRange(StringRef code, ConstantInt *v) {
+optional<int64_t> arm2llvm::asmImmediate(StringRef code, ConstantInt *v) {
   uint64_t val = v->getZExtValue();
   auto movable = [](uint64_t x, unsigned bits) {
     for (unsigned shift = 0; shift < bits; shift += 16)
@@ -214,28 +214,44 @@ bool arm2llvm::asmImmInRange(StringRef code, ConstantInt *v) {
         return true;
     return false;
   };
+  bool valid = true;
   switch (code[0]) {
   case 'z':
-    return v->isZero();
+    valid = v->isZero();
+    break;
   case 'I':
-    return isUInt<12>(val) || isShiftedUInt<12, 12>(val);
+    valid = isUInt<12>(val) || isShiftedUInt<12, 12>(val);
+    break;
   case 'J': {
-    uint64_t neg = -v->getSExtValue();
-    return isUInt<12>(neg) || isShiftedUInt<12, 12>(neg);
+    uint64_t neg = 0 - (uint64_t)v->getSExtValue();
+    valid = isUInt<12>(neg) || isShiftedUInt<12, 12>(neg);
+    break;
   }
   case 'K':
-    return AArch64_AM::isLogicalImmediate(val, 32);
+    valid = AArch64_AM::isLogicalImmediate(val, 32);
+    break;
   case 'L':
-    return AArch64_AM::isLogicalImmediate(val, 64);
+    valid = AArch64_AM::isLogicalImmediate(val, 64);
+    break;
   case 'M':
-    return isUInt<32>(val) && (AArch64_AM::isLogicalImmediate(val, 32) ||
+    valid = isUInt<32>(val) && (AArch64_AM::isLogicalImmediate(val, 32) ||
                                movable(val, 32) ||
                                movable(~(uint32_t)val & 0xFFFFFFFFULL, 32));
+    break;
   case 'N':
-    return AArch64_AM::isLogicalImmediate(val, 64) || movable(val, 64) ||
+    valid = AArch64_AM::isLogicalImmediate(val, 64) || movable(val, 64) ||
            movable(~val, 64);
+    break;
   }
-  return true;
+  if (!valid)
+    return nullopt;
+  // LowerAsmOperandForConstraint zero-extends I/K/L/M/N to i64;
+  // J and the generic immediate constraints use the signed value.
+  if (code.size() == 1 && StringRef("IKLMN").contains(code[0]))
+    return (int64_t)val;
+  if (code == "J")
+    return v->getSExtValue();
+  return mc2llvm::asmImmediate(code, v);
 }
 
 unsigned arm2llvm::asmGroupSize(unsigned rc, Type *ty) {

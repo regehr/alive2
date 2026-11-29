@@ -42,9 +42,9 @@
  * of its inputs -- which llc may legally put in the same register -- can
  * produce a false alarm. so can an asm that accesses memory it doesn't
  * declare, since llc may reorder memory accesses around it. the asm may
- * use the stack below the stack pointer, but its scratch stack is fresh
- * memory, so an asm that reaches above the stack pointer into its caller's
- * frame makes the source UB. a symbol operand must name a global with no
+ * use scratch memory at statically known offsets below the entry stack
+ * pointer. unknown offsets, accesses to the caller's frame, and escaping
+ * scratch addresses are rejected. a symbol operand must name a global with no
  * offset; it resolves to the source module's own global. asm goto is
  * supported: a branch to one of its labels leaves the asm there, and the
  * callbr becomes a switch on the exit the helper took. other control flow
@@ -54,6 +54,12 @@
 #include "backend_tv/mc2llvm.h"
 #include "llvm_util/llvm_optimizer.h"
 
+#include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/IR/ConstantRange.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -68,6 +74,43 @@
 using namespace std;
 using namespace lifter;
 using namespace llvm;
+
+namespace {
+
+// SCEV deliberately leaves ptrtoint/inttoptr opaque. For scratch sizing
+// we only need address bits, on our integral 64-bit targets. Interpret
+// those casts in the analysis without changing the lifted IR's provenance.
+class AsmStackAddresses : public SCEVRewriteVisitor<AsmStackAddresses> {
+  SmallPtrSet<const SCEV *, 16> active;
+
+public:
+  using SCEVRewriteVisitor::SCEVRewriteVisitor;
+
+  SCEVUse visit(SCEVUse s) {
+    if (!active.insert(s).second)
+      return s;
+    auto result = SCEVRewriteVisitor::visit(s);
+    active.erase(s);
+    return result;
+  }
+
+  SCEVUse visitUnknown(SCEVUseT<const SCEVUnknown *> s) {
+    if (auto *cast = dyn_cast<PtrToIntInst>(s->getValue());
+        cast && cast->getType()->isIntegerTy(64))
+      return visit(SE.getPtrToAddrExpr(SE.getSCEV(cast->getOperand(0))));
+    return s;
+  }
+
+  SCEVUse visitPtrToAddrExpr(SCEVUseT<const SCEVPtrToAddrExpr *> s) {
+    if (auto *unknown = dyn_cast<SCEVUnknown>(s->getOperand()))
+      if (auto *cast = dyn_cast<IntToPtrInst>(unknown->getValue());
+          cast && cast->getOperand(0)->getType()->isIntegerTy(64))
+        return visit(SE.getSCEV(cast->getOperand(0)));
+    return SCEVRewriteVisitor::visitPtrToAddrExpr(s);
+  }
+};
+
+} // namespace
 
 void mc2llvm::asmError(const string &msg) {
   *out << "\nERROR: inline asm: " << msg << "\n\n";
@@ -220,11 +263,12 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
       auto *ci = dyn_cast<ConstantInt>(CI.getArgOperand(o.argIdx));
       if (!ci)
         return "immediate operand " + to_string(opNum) + " is not a constant";
-      if (ci->getBitWidth() > 64 || !asmImmInRange(code, ci))
+      auto imm = ci->getBitWidth() <= 64 ? asmImmediate(code, ci) : nullopt;
+      if (!imm)
         return "immediate operand " + to_string(opNum) +
                " is out of range for its constraint";
       o.kind = AsmOperand::Imm;
-      o.imm = ci->getSExtValue();
+      o.imm = *imm;
       return "";
     };
     auto asSym = [&](AsmOperand &o) -> string {
@@ -561,6 +605,91 @@ Function *mc2llvm::liftInlineAsm(const AsmPlan &plan, FunctionType *fTy) {
   return liftedFn;
 }
 
+// A finite scratch stack is a modeling limit, not source UB. Promote the
+// register file, then examine every use of the scratch address BEFORE the
+// main optimization pipeline can exploit an out-of-bounds access. SROA
+// only promotes our register allocas; the scratch stack is still a call
+// to the opaque allocator. Size constant-offset accesses below entry SP,
+// and reject addresses that escape or whose offsets we cannot establish.
+void mc2llvm::sizeInlineAsmStack() {
+  auto err = llvm_util::optimize_module(*LiftedModule, "function(sroa)");
+  if (!err.empty())
+    asmError("promoting the inline asm register file failed: " + err);
+
+  DominatorTree DT(*liftedFn);
+  LoopInfo LI(DT);
+  AssumptionCache AC(*liftedFn);
+  TargetLibraryInfoImpl TLII(LiftedModule->getTargetTriple());
+  TargetLibraryInfo TLI(TLII);
+  ScalarEvolution SE(*liftedFn, TLI, AC, DT, LI);
+  AsmStackAddresses addresses(SE);
+  auto base = SE.getPtrToAddrExpr(SE.getSCEV(stackMem));
+  int64_t lowest = 0;
+  auto access = [&](Value *ptr, Type *ty) {
+    auto addr = addresses.visit(SE.getPtrToAddrExpr(SE.getSCEV(ptr)));
+    auto range = SE.getSignedRange(SE.getMinusSCEV(addr, base));
+    auto *offset = range.getSingleElement();
+    if (!offset || !offset->isSignedIntN(64))
+      asmError("cannot determine scratch-stack access bounds");
+    int64_t start = offset->getSExtValue();
+    auto size = DL.getTypeStoreSize(ty);
+    if (size.isScalable() || size.getFixedValue() > UINT32_MAX)
+      asmError("scratch-stack access is too large");
+    if (start > (int64_t)stackBytes - (int64_t)size.getFixedValue())
+      asmError("access above the inline asm's entry stack pointer is not "
+               "supported");
+    // Bound the allocation size and avoid overflow when negating start.
+    if (start < -(int64_t)UINT32_MAX)
+      asmError("scratch-stack requirement is too large");
+    lowest = min(lowest, start);
+  };
+
+  SmallPtrSet<Value *, 32> seen;
+  SmallVector<Value *, 32> worklist{stackMem};
+  while (!worklist.empty()) {
+    auto *v = worklist.pop_back_val();
+    if (!seen.insert(v).second)
+      continue;
+    for (auto *user : v->users()) {
+      auto *i = cast<Instruction>(user);
+      if (auto *load = dyn_cast<LoadInst>(i)) {
+        access(load->getPointerOperand(), load->getType());
+        // No scratch-derived address may be stored, so a load cannot
+        // recover one. Its result is ordinary data.
+        continue;
+      }
+      if (auto *store = dyn_cast<StoreInst>(i)) {
+        if (store->getValueOperand() == v)
+          asmError("escaping scratch-stack addresses are not supported");
+        access(store->getPointerOperand(), store->getValueOperand()->getType());
+        continue;
+      }
+      // Comparing addresses doesn't propagate an address to the result.
+      if (isa<ICmpInst>(i))
+        continue;
+      if (i->isTerminator() || i->mayReadOrWriteMemory() || isa<CallBase>(i))
+        asmError("escaping scratch-stack addresses are not supported");
+      worklist.push_back(i);
+    }
+  }
+
+  if (lowest == 0)
+    return;
+  uint64_t grow = alignTo((uint64_t)-lowest, 16);
+  stackBytes += grow;
+  stackSize = getUnsignedIntConst(stackBytes + 8 * numStackSlots, 64);
+  auto *alloc = cast<CallInst>(stackMem);
+  alloc->setArgOperand(0, stackSize);
+  // Move all existing addresses up by grow, including entry SP. Leave
+  // stackMem itself pointing at the allocation's actual base for fixup.
+  auto *shift = GetElementPtrInst::Create(
+      getIntTy(8), stackMem, {getUnsignedIntConst(grow, 64)}, "scratch.base",
+      alloc->getNextNode()->getIterator());
+  stackMem->replaceUsesWithIf(shift, [shift](Use &u) {
+    return u.getUser() != shift;
+  });
+}
+
 // an exit block: check the asm's contract and return its outputs, along
 // with which exit this is, for asm goto
 void mc2llvm::finishInlineAsm(const AsmPlan &plan, unsigned exit) {
@@ -683,6 +812,8 @@ void mc2llvm::rewriteInlineAsm(Function *fn) {
     auto sub = createInlineAsmLifter(
         fn, MemoryBuffer::getMemBufferCopy(plan.text, "inline asm"), noLines);
     auto *helper = sub->liftInlineAsm(plan, helperTy);
+    sub->sizeInlineAsmStack();
+    inlineAsmStackBytes = max(inlineAsmStackBytes, sub->stackBytes);
 
     debug() << "lifted inline asm:\n" << moduleToString(sub->LiftedModule);
     auto err = llvm_util::optimize_module(*sub->LiftedModule, optimizeTgt);

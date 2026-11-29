@@ -110,6 +110,8 @@ public:
   // determined statically. set in run(), once the assembly is parsed
   uint64_t stackBytes{0};
   static constexpr uint64_t fallbackStackBytes = 2048;
+  // Maximum scratch requirement of any source-side inline asm block.
+  uint64_t inlineAsmStackBytes{0};
 
   // number of 8-byte stack slots for parameters
   const unsigned numStackSlots = 32;
@@ -1194,6 +1196,7 @@ public:
   void rewriteInlineAsm(llvm::Function *fn);
   AsmPlan planInlineAsm(llvm::CallBase &CI);
   llvm::Function *liftInlineAsm(const AsmPlan &plan, llvm::FunctionType *fTy);
+  void sizeInlineAsmStack();
   void finishInlineAsm(const AsmPlan &plan, unsigned exit);
   llvm::Function *moveHelperToModule(llvm::Function *helper,
                                      llvm::Module *dest);
@@ -1230,9 +1233,12 @@ public:
   virtual bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) {
     return false;
   }
-  // is v acceptable for immediate constraint `code`?
-  virtual bool asmImmInRange(llvm::StringRef code, llvm::ConstantInt *v) {
-    return true;
+  // the immediate after constraint-specific extension, or no value if v
+  // doesn't fit. Both supported targets use ZeroOrOneBooleanContent;
+  // generic immediates other than i1 use sign extension.
+  virtual std::optional<int64_t> asmImmediate(llvm::StringRef code,
+                                             llvm::ConstantInt *v) {
+    return v->getBitWidth() == 1 ? v->getZExtValue() : v->getSExtValue();
   }
   // how many registers of class rc a value of type ty occupies, or 0 if
   // it can't go in that class

@@ -910,12 +910,15 @@ pair<Function *, Function *> mc2llvm::run() {
     stackBytes = alignTo(*depth, 16);
     debug() << "stack frame depth from CFI: " << *depth << " bytes\n";
     if (hasInlineAsm) {
-      stackBytes += fallbackStackBytes;
-      debug() << "inline asm present, adding " << fallbackStackBytes
+      auto scratch = max(fallbackStackBytes, inlineAsmStackBytes);
+      stackBytes += scratch;
+      debug() << "inline asm present, adding " << scratch
               << " bytes of stack\n";
     }
   } else {
-    stackBytes = fallbackStackBytes;
+    // The compiler's own frame still needs its fallback allowance in
+    // addition to any scratch used below SP by inline asm.
+    stackBytes = fallbackStackBytes + inlineAsmStackBytes;
     debug() << "can't determine stack frame depth from CFI, using "
             << stackBytes << " bytes\n";
     // when the depth is known, it already accounts for the allocas

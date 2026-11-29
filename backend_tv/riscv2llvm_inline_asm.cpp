@@ -164,14 +164,16 @@ bool riscv2llvm::classifyAsmConstraint(StringRef code, AsmOperand &op) {
   return false;
 }
 
-bool riscv2llvm::asmImmInRange(StringRef code, ConstantInt *v) {
-  if (code == "I")
-    return isInt<12>(v->getSExtValue());
-  if (code == "J")
-    return v->isZero();
+optional<int64_t> riscv2llvm::asmImmediate(StringRef code, ConstantInt *v) {
+  if ((code == "I" && !isInt<12>(v->getSExtValue())) ||
+      (code == "J" && !v->isZero()) ||
+      (code == "K" && !isUInt<5>(v->getZExtValue())))
+    return nullopt;
   if (code == "K")
-    return isUInt<5>(v->getZExtValue());
-  return true;
+    return (int64_t)v->getZExtValue();
+  if (code == "I")
+    return v->getSExtValue();
+  return mc2llvm::asmImmediate(code, v);
 }
 
 unsigned riscv2llvm::asmGroupSize(unsigned rc, Type *ty) {
