@@ -129,6 +129,16 @@ bool isFPRType(Type *ty) {
 
 } // namespace
 
+// the location of a vector operand, in the form the calling convention
+// code uses
+ArgLoc riscv2llvm::vectorGroupLoc(const AsmOperand &op) {
+  ArgLoc loc;
+  loc.kind = ArgLoc::VectorGroup;
+  for (unsigned i = 0; i < op.nregs; ++i)
+    loc.limbs.push_back(LimbLoc{true, op.reg + i, 0});
+  return loc;
+}
+
 void riscv2llvm::asmError(const string &msg) {
   *out << "\nERROR: inline asm: " << msg << "\n\n";
   out->flush();
@@ -147,7 +157,37 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
 
   AsmPlan plan;
   // registers we can't hand out to an operand
-  set<unsigned> takenGPR{0, 2, 3, 4, 8}, takenFPR;
+  set<unsigned> takenGPR{0, 2, 3, 4, 8}, takenFPR, takenVR;
+
+  // the type of each template operand, in order
+  vector<Type *> opTypes;
+  {
+    auto *retStruct = dyn_cast<StructType>(CI.getType());
+    unsigned nextArg = 0, nextRet = 0;
+    for (auto &c : constraints) {
+      if (c.Type == InlineAsm::isClobber || c.Type == InlineAsm::isLabel)
+        continue;
+      if (c.Type == InlineAsm::isOutput && !c.isIndirect) {
+        unsigned i = nextRet++;
+        opTypes.push_back(retStruct ? retStruct->getElementType(i)
+                                    : CI.getType());
+      } else {
+        opTypes.push_back(CI.getArgOperand(nextArg++)->getType());
+      }
+    }
+  }
+
+  // how many vector registers a value of this type occupies, or 0 if it
+  // isn't a vector LLVM maps directly onto a register group. this is the
+  // same sizing the calling convention uses
+  auto vectorRegs = [&](Type *ty) -> unsigned {
+    if (!ty->isVectorTy())
+      return 0;
+    auto loc = CCAssigner(CCAssigner::Target::RISCV64, DL,
+                          Type::getVoidTy(Ctx))
+                   .assignArg(ty);
+    return loc.kind == ArgLoc::VectorGroup ? loc.limbs.size() : 0;
+  };
 
   // registers the asm text names for itself: we must not pick one of
   // those, or the asm would see our operand where it expects its own
@@ -155,11 +195,17 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
   {
     string tok;
     auto flush = [&]() {
-      auto [rc, idx] = parseRegName(tok);
+      // v0.t is a mask operand
+      StringRef t(tok);
+      if (t.ends_with(".t"))
+        t = t.drop_back(2);
+      auto [rc, idx] = parseRegName(t);
       if (rc == RegClass::GPR)
         takenGPR.insert(idx);
       else if (rc == RegClass::FPR)
         takenFPR.insert(idx);
+      else if (rc == RegClass::VR)
+        takenVR.insert(idx);
       tok.clear();
     };
     for (char c : tmpl) {
@@ -173,7 +219,10 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
 
   // clobbers, and operands pinned to a register, take their registers
   // before we choose any
-  for (auto &c : constraints) {
+  for (unsigned i = 0, opNum = 0; i < constraints.size(); ++i) {
+    auto &c = constraints[i];
+    bool isOp = c.Type != InlineAsm::isClobber && c.Type != InlineAsm::isLabel;
+    unsigned thisOp = isOp ? opNum++ : ~0U;
     if (c.Codes.size() != 1)
       continue;
     StringRef code = c.Codes[0];
@@ -202,11 +251,17 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
         takenFPR.insert(idx);
       } else {
         plan.writableVR.insert(idx);
+        takenVR.insert(idx);
       }
     } else if (rc == RegClass::GPR) {
       takenGPR.insert(idx);
     } else if (rc == RegClass::FPR) {
       takenFPR.insert(idx);
+    } else if (rc == RegClass::VR) {
+      // a pinned group occupies as many registers as its type needs
+      unsigned n = std::max(1u, vectorRegs(opTypes[thisOp]));
+      for (unsigned r = idx; r < idx + n && r < 32; ++r)
+        takenVR.insert(r);
     }
   }
 
@@ -224,6 +279,26 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
           return r;
     }
     asmError("ran out of registers for operands");
+  };
+
+  // a group of n vector registers, starting at a multiple of n. v0 is
+  // left for masks, and the search starts at v8 so that small programs
+  // look like the ones llc writes
+  auto pickVR = [&](unsigned n) -> unsigned {
+    for (unsigned k = 0; k < 32; k += n) {
+      unsigned first = (8 + k) % 32;
+      if (first == 0)
+        continue;
+      bool free = true;
+      for (unsigned r = first; r < first + n; ++r)
+        free &= !takenVR.count(r);
+      if (!free)
+        continue;
+      for (unsigned r = first; r < first + n; ++r)
+        takenVR.insert(r);
+      return first;
+    }
+    asmError("ran out of vector registers for operands");
   };
 
   auto *retTy = CI.getType();
@@ -266,6 +341,11 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
         op.kind = AsmOperand::FPR;
         op.reg = ~0U;
         compressed = code == "cf";
+      } else if (code == "vr" || code == "vd" || code == "vm") {
+        // vr is any group; vd excludes v0, which we never hand out
+        // anyway; vm is v0, and holds a mask
+        op.kind = AsmOperand::VR;
+        op.reg = code == "vm" ? 0 : ~0U;
       } else if (code == "m" || code == "o" || code == "A") {
         // RISC-V selects all three the same way, as a base register and
         // an offset of zero
@@ -292,6 +372,8 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
           op.kind = AsmOperand::GPR;
         else if (rc == RegClass::FPR)
           op.kind = AsmOperand::FPR;
+        else if (rc == RegClass::VR)
+          op.kind = AsmOperand::VR;
         else
           asmError("unsupported register constraint '" + code.str() + "'");
         if (rc == RegClass::GPR && (idx == 0 || idx == 2 || idx == 3 || idx == 4))
@@ -302,10 +384,14 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
         if (op.isOutput || code.getAsInteger(10, tiedTo) || tiedTo >= opNum)
           asmError("bad tied operand constraint '" + code.str() + "'");
         auto &o = plan.ops[tiedTo];
-        if (o.kind != AsmOperand::GPR && o.kind != AsmOperand::FPR)
+        if (o.kind != AsmOperand::GPR && o.kind != AsmOperand::FPR &&
+            o.kind != AsmOperand::VR)
           asmError("only register operands can be tied");
+        if (o.ty != op.ty)
+          asmError("tied operands of different types are not supported");
         op.kind = o.kind;
         op.reg = o.reg;
+        op.nregs = o.nregs;
         // tied operands share a register by design
         tied = true;
       } else {
@@ -331,12 +417,33 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
       asmError("operand " + to_string(opNum) +
                " has a type that can't go in an FPR");
 
+    if (op.kind == AsmOperand::VR && !tied) {
+      op.nregs = vectorRegs(op.ty);
+      if (!op.nregs)
+        asmError("operand " + to_string(opNum) +
+                 " has a type that can't go in a vector register group");
+      if (op.reg != ~0U && op.reg % op.nregs)
+        asmError("vector operand " + to_string(opNum) +
+                 " is pinned to a misaligned register group");
+      if (op.reg == ~0U)
+        op.reg = pickVR(op.nregs);
+    }
+
     if (op.reg == ~0U)
       op.reg = pick(op.kind == AsmOperand::FPR ? RegClass::FPR
                                                : RegClass::GPR,
                     compressed);
 
-    if (op.kind == AsmOperand::GPR || op.kind == AsmOperand::FPR) {
+    if (op.kind == AsmOperand::VR) {
+      if (op.isOutput) {
+        if (!outputRegs.insert({op.kind, op.reg}).second)
+          asmError("two outputs share a register");
+        for (unsigned r = op.reg; r < op.reg + op.nregs; ++r)
+          plan.writableVR.insert(r);
+      } else if (!tied && !inputRegs.insert({op.kind, op.reg}).second) {
+        asmError("two inputs share a register");
+      }
+    } else if (op.kind == AsmOperand::GPR || op.kind == AsmOperand::FPR) {
       if (op.isOutput) {
         if (!outputRegs.insert({op.kind, op.reg}).second)
           asmError("two outputs share a register");
@@ -369,6 +476,10 @@ riscv2llvm::AsmPlan riscv2llvm::planInlineAsm(CallInst &CI) {
         return to_string(op.reg);
       break;
     }
+    case AsmOperand::VR:
+      if (mod == 0)
+        return "v" + to_string(op.reg);
+      break;
     case AsmOperand::Imm:
       if (mod == 0 || mod == 'c')
         return to_string(op.imm);
@@ -519,6 +630,12 @@ Function *riscv2llvm::liftInlineAsm(const AsmPlan &plan, FunctionType *fTy) {
     if (op.argIdx < 0 || op.kind == AsmOperand::Imm)
       continue;
     Value *arg = liftedFn->getArg(op.argIdx);
+    if (op.kind == AsmOperand::VR) {
+      // as a caller would leave a vector argument: in the low bits of its
+      // group, with the rest of the group unknown
+      writeVectorArg(arg, vectorGroupLoc(op));
+      continue;
+    }
     if (op.kind == AsmOperand::FPR) {
       updateFPReg(arg, RISCV::F0_Q + op.reg);
       continue;
@@ -573,7 +690,9 @@ void riscv2llvm::finishInlineAsm(const AsmPlan &plan) {
     if (op.retIdx < 0)
       continue;
     Value *v;
-    if (op.kind == AsmOperand::FPR) {
+    if (op.kind == AsmOperand::VR) {
+      v = readVectorRet(cast<VectorType>(op.ty), vectorGroupLoc(op));
+    } else if (op.kind == AsmOperand::FPR) {
       // on RISC-V, a value narrower than FLEN is held NaN-boxed, and llc
       // relies on that: it may move a half or float result with a wider
       // instruction, or return it as is. so an asm that leaves a narrow

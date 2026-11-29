@@ -123,9 +123,11 @@ class riscv2llvm final : public mc2llvm {
    * function with the asm's own type, and inlined back into the source.
    */
   struct AsmOperand {
-    // Mem is a memory operand, addressed by GPR `reg`
-    enum Kind { GPR, FPR, Mem, Imm } kind;
+    // Mem is a memory operand, addressed by GPR `reg`. VR is a vector
+    // register group: `nregs` registers starting at v`reg`
+    enum Kind { GPR, FPR, VR, Mem, Imm } kind;
     unsigned reg{0};
+    unsigned nregs{1};
     int64_t imm{0};
     llvm::Type *ty{nullptr};
     bool isOutput{false};
@@ -157,6 +159,7 @@ class riscv2llvm final : public mc2llvm {
   llvm::Function *moveHelperToModule(llvm::Function *helper,
                                      llvm::Module *dest);
   [[noreturn]] void asmError(const std::string &msg);
+  ArgLoc vectorGroupLoc(const AsmOperand &op);
 
   unsigned branchInst() override;
 
