@@ -1399,6 +1399,60 @@ void riscv2llvm::checkTypeSupport(Type *ty) {
   }
 }
 
+// the function attributes and module flags that the RISC-V backend
+// consults to generate something other than standard code; see
+// RISCVMachineFunctionInfo, RISCVFrameLowering, and RISCVAsmPrinter
+void riscv2llvm::checkCodegenSupport(Function *fn) {
+  auto reject = [&](const string &what) {
+    *out << "\nERROR: " << what << " not supported\n\n";
+    exit(-1);
+  };
+  // shadow stacks save the return address through gp (software) or with
+  // sspush/sspopchk (Zicfiss)
+  if (fn->hasFnAttribute(Attribute::ShadowCallStack))
+    reject("shadowcallstack");
+  if (fn->hasFnAttribute("hw-shadow-stack"))
+    reject("hw-shadow-stack");
+  // an interrupt handler saves every register it touches and returns with
+  // mret or sret
+  if (fn->hasFnAttribute("interrupt"))
+    reject("interrupt handlers are");
+  // no prologue or epilogue at all
+  if (fn->hasFnAttribute(Attribute::Naked))
+    reject("naked functions are");
+  // nops or an instrumentation call at the function entry
+  if (fn->hasFnAttribute("patchable-function-entry"))
+    reject("patchable-function-entry");
+  if (fn->hasFnAttribute("fentry-call"))
+    reject("fentry-call");
+  // stack probing loops in the prologue
+  if (fn->hasFnAttribute("probe-stack") ||
+      fn->hasFnAttribute("stack-probe-size"))
+    reject("stack probing");
+  // prologues and epilogues that call __riscv_save_N / __riscv_restore_N
+  if (fn->hasFnAttribute("target-features") &&
+      fn->getFnAttribute("target-features")
+          .getValueAsString()
+          .contains("+save-restore"))
+    reject("save-restore");
+
+  auto *M = fn->getParent();
+  auto flagSet = [&](StringRef name) {
+    auto *md = mdconst::extract_or_null<ConstantInt>(M->getModuleFlag(name));
+    return md && !md->isZero();
+  };
+  // landing pads (Zicfilp) and the return-address side of CFI
+  if (flagSet("cf-protection-branch"))
+    reject("cf-protection-branch");
+  if (flagSet("cf-protection-return"))
+    reject("cf-protection-return");
+  // a type hash before each function, and checks before indirect calls
+  if (flagSet("kcfi"))
+    reject("kcfi");
+  if (M->getModuleFlag("probe-stack") || M->getModuleFlag("stack-probe-size"))
+    reject("stack probing");
+}
+
 void riscv2llvm::checkCallingConv(Function *fn) {
   // riscv_vector_cc differs from C only in making v1-v7 and v24-v31
   // callee-saved. For the lifted function, doReturn() checks that; for a

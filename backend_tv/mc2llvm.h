@@ -1150,6 +1150,13 @@ public:
    */
   virtual void checkCallingConv(llvm::Function *fn) = 0;
   /*
+   * exit if the function being lifted, or its module, asks for codegen
+   * this lifter doesn't model: a non-standard prologue or epilogue, a
+   * shadow stack, landing pads, and the like. unlike checkCallingConv(),
+   * this isn't applied to callees
+   */
+  virtual void checkCodegenSupport(llvm::Function *fn) {}
+  /*
    * write a value back to the destination register of the instruction
    * currently being lifted, sign-extending to the register width if
    * asked to

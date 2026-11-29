@@ -34,7 +34,9 @@
  * so an asm that writes a non-earlyclobber output before it has read all
  * of its inputs -- which llc may legally put in the same register -- can
  * produce a false alarm. so can an asm that accesses memory it doesn't
- * declare, since llc may reorder memory accesses around it. vector
+ * declare, since llc may reorder memory accesses around it. an FP output
+ * narrower than 64 bits must be properly NaN-boxed when the asm finishes,
+ * or the source is UB. vector
  * operands, symbol operands, asm goto, and control flow out of the asm
  * block (calls, returns, branches to other labels) are rejected.
  */
@@ -564,8 +566,18 @@ void riscv2llvm::finishInlineAsm(const AsmPlan &plan) {
       continue;
     Value *v;
     if (op.kind == AsmOperand::FPR) {
-      // a narrow result is the low bits of its register, however they
-      // are boxed
+      // on RISC-V, a value narrower than FLEN is held NaN-boxed, and llc
+      // relies on that: it may move a half or float result with a wider
+      // instruction, or return it as is. so an asm that leaves a narrow
+      // result improperly boxed hasn't produced a value of that type,
+      // which makes the source UB. FLEN is 64; the backing register's
+      // upper 64 bits aren't architectural
+      auto width = getBitWidth(op.ty);
+      if (width < 64) {
+        auto bits = createLoad(i64ty, lookupFPReg(RISCV::F0_Q + op.reg));
+        auto mask = ConstantInt::get(Ctx, APInt::getHighBitsSet(64, 64 - width));
+        assertSame(createAnd(bits, mask), mask);
+      }
       v = readFromFPReg(RISCV::F0_Q + op.reg, op.ty);
     } else if (op.ty->isPointerTy()) {
       v = readFromReg(RISCV::X0 + op.reg, op.ty);

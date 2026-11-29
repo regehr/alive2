@@ -1208,6 +1208,7 @@ static string typeToString(Type *ty) {
 
 void mc2llvm::checkSupport(Function *srcFn) {
   checkCallingConv(srcFn);
+  checkCodegenSupport(srcFn);
   if (srcFn->getLinkage() ==
       GlobalValue::LinkageTypes::AvailableExternallyLinkage) {
     *out << "\nERROR: function has externally_available linkage type and won't "

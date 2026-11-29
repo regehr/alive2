@@ -111,6 +111,7 @@ class riscv2llvm final : public mc2llvm {
                              int64_t mode);
 
   void checkCallingConv(llvm::Function *fn) override;
+  void checkCodegenSupport(llvm::Function *fn) override;
 
   void platformInit() override;
   void createRegisterFile();
