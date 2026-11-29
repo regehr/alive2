@@ -145,8 +145,8 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
           asmError("unsupported clobber '" + name.str() + "'");
         continue;
       }
-      vetAsmFixedReg(*r, true);
-      plan.writable.insert(*r);
+      if (vetAsmFixedReg(*r, true))
+        plan.writable.insert(*r);
       taken.insert(*r);
     } else if (r) {
       // a pinned group occupies as many registers as its type needs
@@ -222,7 +222,9 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
                      " is out of range for its constraint");
           op.imm = ci->getSExtValue();
         }
-      } else if (code == "m") {
+      } else if (code == "m" || code == "o") {
+        // o, an offsettable address, is selected like m on the targets we
+        // support: a base register and an offset of zero
         op.kind = AsmOperand::Mem;
         op.rc = 0;
         op.reg = ~0U;

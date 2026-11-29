@@ -95,18 +95,22 @@ optional<mc2llvm::AsmReg> arm2llvm::parseAsmRegName(StringRef name) {
   return nullopt;
 }
 
-void arm2llvm::vetAsmFixedReg(AsmReg r, bool isClobber) {
+bool arm2llvm::vetAsmFixedReg(AsmReg r, bool isClobber) {
   if (r.first != AsmGPR)
-    return;
-  if (isClobber && r.second == AsmSP)
-    asmError("clobbering sp is not supported");
+    return true;
   if (!isClobber && (r.second == AsmSP || r.second == AsmZR))
     asmError("operands in sp or the zero register are not supported");
+  // llc reserves sp, so it ignores a clobber of it: the asm still has to
+  // leave sp as it found it
+  return r.second != AsmSP;
 }
 
-// memory, and status and control state that we don't check
+// memory, and status and control state that we don't check. dirflag and
+// flags are x86 names that front ends add to every asm, and that llc
+// ignores here
 bool arm2llvm::isIgnoredAsmClobber(StringRef name) {
-  static const set<string> ignored = {"memory", "cc", "nzcv", "fpsr", "fpcr"};
+  static const set<string> ignored = {"memory", "cc",      "nzcv", "fpsr",
+                                      "fpcr",   "dirflag", "flags"};
   return ignored.count(name.str());
 }
 
@@ -131,9 +135,17 @@ vector<unsigned> arm2llvm::asmRegPool(unsigned rc) {
 }
 
 bool arm2llvm::classifyAsmConstraint(StringRef code, AsmOperand &op) {
-  if (code == "r") {
+  if (code == "r" || code == "Uci" || code == "Ucj") {
     op.kind = AsmOperand::Reg;
     op.rc = AsmGPR;
+    // Uci and Ucj are the SME matrix index registers, w8-w11 and w12-w15
+    if (code == "Uci") {
+      op.regLo = 8;
+      op.regHi = 11;
+    } else if (code == "Ucj") {
+      op.regLo = 12;
+      op.regHi = 15;
+    }
     return true;
   }
   if (code == "w" || code == "x") {
@@ -224,8 +236,9 @@ bool arm2llvm::asmImmInRange(StringRef code, ConstantInt *v) {
 unsigned arm2llvm::asmGroupSize(unsigned rc, Type *ty) {
   if (ty->isScalableTy())
     return 0;
+  // a float or double can go in a GPR too, as its bits
   if (rc == AsmGPR)
-    return ty->isPointerTy() ||
+    return ty->isPointerTy() || ty->isFloatTy() || ty->isDoubleTy() ||
                    (ty->isIntegerTy() && ty->getIntegerBitWidth() <= 64)
                ? 1
                : 0;
@@ -254,6 +267,9 @@ string arm2llvm::printAsmOperand(const AsmOperand &op, char mod) {
         return xName(op.reg);
       if (mod == 'w')
         return wName(op.reg);
+      // AsmPrinter::PrintAsmOperand prints a register as an address
+      if (mod == 'a')
+        return "[" + xName(op.reg) + "]";
     } else {
       if (mod == 0)
         return "v" + to_string(op.reg);
@@ -311,6 +327,8 @@ void arm2llvm::writeAsmInput(const AsmOperand &op, Value *v) {
   // a GPR, or a memory operand's address. inline asm inputs are
   // any-extended: bits above the value are unknown
   auto *storage = RegFile[asmGPR(op.reg)];
+  if (v->getType()->isFloatingPointTy())
+    v = createBitCast(v, getIntTy(getBitWidth(v)));
   if (v->getType()->isIntegerTy() && getBitWidth(v) < 64) {
     auto width = getBitWidth(v);
     auto *i64 = getIntTy(64);
@@ -343,5 +361,7 @@ Value *arm2llvm::readAsmOutput(const AsmOperand &op) {
   auto *storage = RegFile[asmGPR(op.reg)];
   if (op.ty->isPointerTy())
     return createLoad(op.ty, storage);
-  return createTrunc(createLoad(getIntTy(64), storage), op.ty);
+  auto width = getBitWidth(op.ty);
+  Value *bits = createTrunc(createLoad(getIntTy(64), storage), getIntTy(width));
+  return op.ty->isIntegerTy() ? bits : createBitCast(bits, op.ty);
 }

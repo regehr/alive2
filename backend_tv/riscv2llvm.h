@@ -126,7 +126,7 @@ class riscv2llvm final : public mc2llvm {
       llvm::Function *fn, std::unique_ptr<llvm::MemoryBuffer> MB,
       std::unordered_map<unsigned, llvm::Instruction *> &lm) override;
   std::optional<AsmReg> parseAsmRegName(llvm::StringRef name) override;
-  void vetAsmFixedReg(AsmReg r, bool isClobber) override;
+  bool vetAsmFixedReg(AsmReg r, bool isClobber) override;
   bool isIgnoredAsmClobber(llvm::StringRef name) override;
   std::vector<unsigned> asmRegPool(unsigned rc) override;
   bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) override;

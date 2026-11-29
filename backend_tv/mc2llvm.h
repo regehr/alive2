@@ -1205,8 +1205,10 @@ public:
   virtual std::optional<AsmReg> parseAsmRegName(llvm::StringRef name) {
     return std::nullopt;
   }
-  // exit unless an operand (or, if isClobber, a clobber) may name r
-  virtual void vetAsmFixedReg(AsmReg r, bool isClobber) {}
+  // exit unless an operand (or, if isClobber, a clobber) may name r. for
+  // a clobber, return whether the asm may then modify r; a clobber of a
+  // register that llc reserves, and so ignores, leaves it checked
+  virtual bool vetAsmFixedReg(AsmReg r, bool isClobber) { return true; }
   // a clobber that isn't a register, and that we don't need to model
   virtual bool isIgnoredAsmClobber(llvm::StringRef name) { return false; }
   // the registers of class rc that we may hand out, in the order we

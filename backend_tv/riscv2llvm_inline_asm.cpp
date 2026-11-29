@@ -84,14 +84,15 @@ optional<mc2llvm::AsmReg> riscv2llvm::parseAsmRegName(StringRef name) {
   return nullopt;
 }
 
-void riscv2llvm::vetAsmFixedReg(AsmReg r, bool isClobber) {
+bool riscv2llvm::vetAsmFixedReg(AsmReg r, bool isClobber) {
   if (r.first != AsmGPR)
-    return;
+    return true;
   if (isClobber && (r.second == 2 || r.second == 3 || r.second == 4))
     asmError("clobbering sp, gp, or tp is not supported");
   if (!isClobber && (r.second == 0 || r.second == 2 || r.second == 3 ||
                      r.second == 4))
     asmError("operands in zero, sp, gp, or tp are not supported");
+  return true;
 }
 
 // memory, and control and status state that we don't check
@@ -145,8 +146,8 @@ bool riscv2llvm::classifyAsmConstraint(StringRef code, AsmOperand &op) {
       op.reg = 0;
     return true;
   }
-  if (code == "o" || code == "A") {
-    // RISC-V selects these the same way as m, as a base register and an
+  if (code == "A") {
+    // RISC-V selects this the same way as m, as a base register and an
     // offset of zero
     op.kind = AsmOperand::Mem;
     return true;
