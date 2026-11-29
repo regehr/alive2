@@ -111,8 +111,34 @@ class riscv2llvm final : public mc2llvm {
                              int64_t mode);
 
   void checkCallingConv(llvm::Function *fn) override;
+  void checkCodegenSupport(llvm::Function *fn) override;
 
   void platformInit() override;
+  void createRegisterFile();
+
+  /*
+   * source-side inline asm hooks (riscv2llvm_inline_asm.cpp); see
+   * mc2llvm_inline_asm.cpp. the register classes are GPRs (0), FPRs (1),
+   * and vector registers (2), whose groups hold LMUL > 1 values
+   */
+  enum AsmRegClass : unsigned { AsmGPR = 0, AsmFPR = 1, AsmVR = 2 };
+  std::unique_ptr<mc2llvm> createInlineAsmLifter(
+      llvm::Function *fn, std::unique_ptr<llvm::MemoryBuffer> MB,
+      std::unordered_map<unsigned, llvm::Instruction *> &lm) override;
+  std::optional<AsmReg> parseAsmRegName(llvm::StringRef name) override;
+  bool vetAsmFixedReg(AsmReg r, bool isClobber) override;
+  bool isIgnoredAsmClobber(llvm::StringRef name) override;
+  std::vector<unsigned> asmRegPool(unsigned rc) override;
+  bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) override;
+  std::optional<int64_t> asmImmediate(llvm::StringRef code,
+                                     llvm::ConstantInt *v) override;
+  unsigned asmGroupSize(unsigned rc, llvm::Type *ty) override;
+  std::string printAsmOperand(const AsmOperand &op, char mod) override;
+  void createAsmMachineState() override;
+  void writeAsmInput(const AsmOperand &op, llvm::Value *v) override;
+  std::vector<AsmCheckedReg> asmPreservedRegs() override;
+  llvm::Value *readAsmOutput(const AsmOperand &op) override;
+  ArgLoc vectorGroupLoc(const AsmOperand &op);
 
   unsigned branchInst() override;
 
@@ -345,6 +371,8 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *readVectorRet(llvm::VectorType *ty, const ArgLoc &loc);
 
 public:
+  bool supportsInlineAsm() const override { return true; }
+
   riscv2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
              std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
              std::ostream *out, const llvm::Target *Targ,

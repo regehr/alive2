@@ -3291,23 +3291,8 @@ Value *arm2llvm::regShift(Value *value, int encodedShift) {
 void arm2llvm::platformInit() {
   auto i8 = getIntTy(8);
 
-  // allocate storage for the main register file
-  for (unsigned Reg = AArch64::X0; Reg <= AArch64::X28; ++Reg) {
-    stringstream Name;
-    Name << "X" << Reg - AArch64::X0;
-    createRegStorage(Reg, 64, Name.str());
-    initialReg[Reg - AArch64::X0] = readFromRegOld(Reg);
-  }
+  createRegisterFile();
 
-  // Allocating storage for thirty-two 128 bit NEON registers
-  // https://developer.arm.com/documentation/den0024/a/AArch64-Floating-point-and-NEON?lang=en
-  for (unsigned Reg = AArch64::Q0; Reg <= AArch64::Q31; ++Reg) {
-    stringstream Name;
-    Name << "Q" << Reg - AArch64::Q0;
-    createRegStorage(Reg, 128, Name.str());
-  }
-
-  createRegStorage(AArch64::SP, 64, "SP");
   // load the base address for the stack memory; FIXME: this works
   // for accessing parameters but it doesn't support the general
   // case
@@ -3316,27 +3301,11 @@ void arm2llvm::platformInit() {
   createStore(paramBase, RegFile[AArch64::SP]);
   initialSP = readFromRegOld(AArch64::SP);
 
-  // FP is X29. Its incoming value belongs to the caller, not this frame.
-  createRegStorage(AArch64::FP, 64, "FP");
-  initialReg[29] = readFromRegOld(AArch64::FP);
-
   // LR is X30. A caller's return address is aligned to an A64 instruction.
-  createRegStorage(AArch64::LR, 64, "LR");
   auto returnAddress = createAnd(readFromRegOld(AArch64::LR),
                                  getSignedIntConst(-4, 64));
   createStore(returnAddress, RegFile[AArch64::LR]);
   initialReg[30] = returnAddress;
-
-  // initializing to zero makes loads from XZR work; stores are
-  // handled in updateReg()
-  createRegStorage(AArch64::XZR, 64, "XZR");
-  createStore(getUnsignedIntConst(0, 64), RegFile[AArch64::XZR]);
-
-  // allocate storage for PSTATE
-  createRegStorage(AArch64::N, 1, "N");
-  createRegStorage(AArch64::Z, 1, "Z");
-  createRegStorage(AArch64::C, 1, "C");
-  createRegStorage(AArch64::V, 1, "V");
 
   debug() << "about to do callee-side ABI stuff\n";
 
@@ -3384,6 +3353,47 @@ void arm2llvm::platformInit() {
   }
 
   debug() << "done with callee-side ABI stuff\n";
+}
+
+// create the architectural state, all of it holding unknown values except
+// for XZR. the entry values of registers that a return has to check are
+// recorded
+void arm2llvm::createRegisterFile() {
+  // allocate storage for the main register file
+  for (unsigned Reg = AArch64::X0; Reg <= AArch64::X28; ++Reg) {
+    stringstream Name;
+    Name << "X" << Reg - AArch64::X0;
+    createRegStorage(Reg, 64, Name.str());
+    initialReg[Reg - AArch64::X0] = readFromRegOld(Reg);
+  }
+
+  // Allocating storage for thirty-two 128 bit NEON registers
+  // https://developer.arm.com/documentation/den0024/a/AArch64-Floating-point-and-NEON?lang=en
+  for (unsigned Reg = AArch64::Q0; Reg <= AArch64::Q31; ++Reg) {
+    stringstream Name;
+    Name << "Q" << Reg - AArch64::Q0;
+    createRegStorage(Reg, 128, Name.str());
+  }
+
+  createRegStorage(AArch64::SP, 64, "SP");
+
+  // FP is X29. Its incoming value belongs to the caller, not this frame.
+  createRegStorage(AArch64::FP, 64, "FP");
+  initialReg[29] = readFromRegOld(AArch64::FP);
+
+  // LR is X30; platformInit() records its entry value
+  createRegStorage(AArch64::LR, 64, "LR");
+
+  // initializing to zero makes loads from XZR work; stores are
+  // handled in updateReg()
+  createRegStorage(AArch64::XZR, 64, "XZR");
+  createStore(getUnsignedIntConst(0, 64), RegFile[AArch64::XZR]);
+
+  // allocate storage for PSTATE
+  createRegStorage(AArch64::N, 1, "N");
+  createRegStorage(AArch64::Z, 1, "Z");
+  createRegStorage(AArch64::C, 1, "C");
+  createRegStorage(AArch64::V, 1, "V");
 }
 
 void arm2llvm::checkArgSupport(Argument &arg) {}

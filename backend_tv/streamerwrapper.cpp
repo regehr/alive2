@@ -71,6 +71,7 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
 
 void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
                                       SMLoc Loc) {
+  checkDataInCode(".word, .dword, or similar");
   if (curSec.starts_with(".debug")) {
     debug() << "skipping emitValue in debug section\n";
     return;
@@ -152,6 +153,12 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   std::string secName = sp.first->getName().str();
   std::string lab = Symbol->getName().str();
   debug() << "[emitLabel '" << lab << "' in section '" << secName << "']\n";
+
+  // define the symbol, as MCStreamer::emitLabel() would. the asm parser
+  // insists that directional labels -- 1: referenced as 1b or 1f, common
+  // in inline asm -- end up defined
+  if (Symbol->isUndefined() && !Symbol->isVariable())
+    Symbol->setFragment(&sp.first->getDummyFragment());
 
   if (secName.starts_with(".debug")) {
     debug() << "  skipping debug stuff\n";
@@ -242,6 +249,7 @@ void MCStreamerWrapper::emitCommonSymbol(MCSymbol *Symbol, uint64_t Size,
 }
 
 void MCStreamerWrapper::emitBytes(StringRef Data) {
+  checkDataInCode(".byte, .word, .ascii, or similar");
   auto len = Data.size();
   debug() << "[emitBytes " << len << " bytes]\n";
   for (unsigned i = 0; i < len; ++i) {
@@ -252,6 +260,7 @@ void MCStreamerWrapper::emitBytes(StringRef Data) {
 
 void MCStreamerWrapper::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
                                  SMLoc Loc) {
+  checkDataInCode(".space, .zero, or .fill");
   auto ce = dyn_cast<MCConstantExpr>(&NumBytes);
   if (ce) {
     assert(FillValue < 256);

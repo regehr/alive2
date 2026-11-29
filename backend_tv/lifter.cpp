@@ -106,6 +106,7 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
     exit(-1);
   }
 
+  lifter->optimizeTgt = optimize_tgt;
   auto [adjustedSrc, tgtFn] = lifter->run();
 
   auto tgtModule = tgtFn->getParent();

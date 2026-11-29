@@ -46,6 +46,7 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::AUTIASP:
   case AArch64::AUTIBSP:
   case AArch64::HINT:
+  case AArch64::NOP:
     break;
 
   // we're abusing this opcode as the sentinel for basic blocks,

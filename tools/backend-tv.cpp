@@ -292,8 +292,14 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
       for (auto &i : bb)
         i.eraseMetadataIf(Pred);
 
-    auto fn = llvm2alive(*srcFn, TLI.getTLI(*srcFn), /*isSrc=*/true);
-    if (!fn) {
+    // llvm2alive cannot read callbr. Inline asm goto is rewritten by the
+    // lifter after codegen, and compareFunctions checks the rewritten IR.
+    bool hasAsmGoto = llvm::any_of(llvm::instructions(*srcFn), [](auto &i) {
+      auto *cb = llvm::dyn_cast<llvm::CallBrInst>(&i);
+      return cb && cb->isInlineAsm();
+    });
+    if (!hasAsmGoto &&
+        !llvm2alive(*srcFn, TLI.getTLI(*srcFn), /*isSrc=*/true)) {
       *out << "Fatal error, exiting\n";
       exit(-1);
     }

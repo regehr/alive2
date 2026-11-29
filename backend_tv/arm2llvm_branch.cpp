@@ -104,6 +104,8 @@ void arm2llvm::lift_branch() {
   }
   if (dst) {
     createBranch(dst);
+  } else if (inlineAsmMode) {
+    asmError("a jump to a label outside the asm block is not supported");
   } else {
     // ok, if we don't have a destination block then we left this
     // dangling on purpose, with the assumption that it's a tail

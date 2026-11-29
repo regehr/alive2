@@ -182,6 +182,7 @@ void riscv2llvm::lift(MCInst &I) {
   enterVTypeBlock();
 
   auto opcode = I.getOpcode();
+
   // StringRef instStr = InstPrinter->getOpcodeName(opcode);
   auto newbb = BasicBlock::Create(Ctx, "lifter_" + nextName(), liftedFn);
   if (!LLVMBB->hasTerminator())
@@ -237,6 +238,8 @@ void riscv2llvm::lift(MCInst &I) {
     }
     if (dst) {
       createBranch(dst);
+    } else if (inlineAsmMode) {
+      asmError("a jump to a label outside the asm block is not supported");
     } else {
       // ok, if we don't have a destination block then we left this
       // dangling on purpose, with the assumption that it's a tail

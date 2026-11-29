@@ -1,6 +1,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/Support/LEB128.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCSymbol.h"
@@ -187,6 +188,28 @@ Constant *mc2llvm::lookupGlobal(const string &nm) {
   auto glob = LLVMglobals.find(name);
   if (glob != LLVMglobals.end())
     return glob->second;
+
+  if (inlineAsmMode) {
+    // declare the source module's symbol under its own name; see
+    // inlineAsmMode
+    auto *srcGV = srcFn->getParent()->getNamedValue(name);
+    Constant *g{nullptr};
+    if (auto *f = dyn_cast_or_null<Function>(srcGV)) {
+      g = Function::Create(f->getFunctionType(), GlobalValue::ExternalLinkage,
+                           name, LiftedModule);
+    } else if (auto *gv = dyn_cast_or_null<GlobalVariable>(srcGV)) {
+      g = new GlobalVariable(*LiftedModule, gv->getValueType(),
+                             gv->isConstant(), GlobalValue::ExternalLinkage,
+                             nullptr, name);
+    } else {
+      *out << "\nERROR: inline asm refers to symbol '" << name
+           << "', which is not a function or global variable of the source "
+              "module\n\n";
+      exit(-1);
+    }
+    LLVMglobals[name] = g;
+    return g;
+  }
 
   auto *g = lazyAddGlobal(name);
   assert(g);
@@ -737,14 +760,7 @@ void mc2llvm::createRegStorage(unsigned Reg, unsigned Width,
   RegFile[Reg] = A;
 }
 
-pair<Function *, Function *> mc2llvm::run() {
-  // liftedModule->setDataLayout(srcModule->getDataLayout());
-  // liftedModule->setTargetTriple(srcModule->getTargetTriple());
-
-  checkSupport(srcFn);
-  nameGlobals(srcFn->getParent());
-  srcFn = adjustSrc(srcFn);
-
+void mc2llvm::parseAssembly() {
   SrcMgr.AddNewSourceBuffer(std::move(MB), llvm::SMLoc());
 
   InstPrinter =
@@ -759,6 +775,7 @@ pair<Function *, Function *> mc2llvm::run() {
   Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), *InstPrinter,
                                        *MRI, sentinelNOP(), lineMap, out);
   Str->setUseAssemblerInfoForParsing(true);
+  Str->rejectDataInCode = inlineAsmMode;
 
   raw_ostream &OSRef = nulls();
   formatted_raw_ostream FOSRef(OSRef);
@@ -781,12 +798,127 @@ pair<Function *, Function *> mc2llvm::run() {
   Str->removeEmptyBlocks();
   Str->checkEntryBlock(branchInst());
   Str->generateSuccessors();
+}
+
+// create an LLVM basic block in liftedFn for each MC basic block
+vector<pair<BasicBlock *, MCBasicBlock *>> mc2llvm::createBlocks() {
+  vector<pair<BasicBlock *, MCBasicBlock *>> BBs;
+  long insts = 0;
+  for (auto &mbb : Str->MF.BBs) {
+    for (auto &inst [[maybe_unused]] : mbb.getInstrs())
+      ++insts;
+    auto bb = BasicBlock::Create(Ctx, mbb.getName(), liftedFn);
+    BBs.push_back(make_pair(bb, &mbb));
+  }
+  debug() << insts << " assembly instructions\n";
+  out->flush();
+  return BBs;
+}
+
+// lift the instructions of one MC basic block into its LLVM block. a block
+// that would need to fall through past the end of the code it belongs to
+// gets an unreachable terminator and is added to fallthroughBlocks, for
+// the caller to reject if it turns out to be reachable
+void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
+                        set<BasicBlock *> &fallthroughBlocks) {
+  LLVMBB = llvm_bb;
+  MCBB = mc_bb;
+  auto &mc_instrs = mc_bb->getInstrs();
+
+  // A final conditional branch has no modeled destination for its untaken
+  // path. A single successor must not make both outcomes take the branch.
+  if (MCBB == &Str->MF.BBs.back() &&
+      IA->isConditionalBranch(mc_instrs.back()))
+    fallthroughBlocks.insert(LLVMBB);
+
+  debug() << "entering new bb\n";
+
+  for (auto &inst : mc_instrs) {
+    // control has to stay inside an inline asm block and leave it at the
+    // end. this is checked before the backend sees the instruction, so it
+    // covers every path that lifts it (ASLP included, on AArch64)
+    if (inlineAsmMode &&
+        (IA->isCall(inst) || IA->isReturn(inst) || IA->isIndirectBranch(inst)))
+      asmError("calls, returns, and indirect jumps are not supported");
+    llvmInstNum = 0;
+    debug() << asmInstNum << " : about to lift opcode " << inst.getOpcode()
+            << " " << (string)InstPrinter->getOpcodeName(inst.getOpcode())
+            << "\n";
+    liftInst(inst);
+    debug() << "    lifted\n";
+    ++asmInstNum;
+  }
+
+  // machine code falls through but LLVM isn't allowed to
+  if (!LLVMBB->hasTerminator()) {
+    auto succs = MCBB->getSuccs().size();
+    if (succs == 0) {
+      // Supply a terminator for now, but reject any reachable fallthrough
+      // before optimization could exploit this unreachable.
+      fallthroughBlocks.insert(LLVMBB);
+      createUnreachable();
+    } else if (succs == 1) {
+      auto *dst = getBBByName(MCBB->getSuccs()[0]->getName());
+      createBranch(dst);
+    }
+  }
+}
+
+// allocate stackBytes of stack, plus the stack slots, in LLVMBB. the
+// memory comes from a custom allocator, which fixupOptimizedTgt() turns
+// into an alloca once optimization is done
+void mc2llvm::createStackMem() {
+  auto i64 = getIntTy(64);
+  auto *allocTy =
+      FunctionType::get(PointerType::get(Ctx, 0), {i64, i64}, false);
+  myAlloc = Function::Create(allocTy, GlobalValue::ExternalLinkage, 0,
+                             "myalloc", LiftedModule);
+  myAllocVH = WeakTrackingVH(myAlloc);
+  myAlloc->addRetAttr(Attribute::NonNull);
+  AttrBuilder B1(Ctx);
+  B1.addAllocKindAttr(AllocFnKind::Alloc);
+  B1.addAllocSizeAttr(0, {});
+  B1.addAttribute(Attribute::WillReturn);
+  myAlloc->addFnAttrs(B1);
+  myAlloc->addParamAttr(1, Attribute::AllocAlign);
+  myAlloc->addFnAttr("alloc-family", "backend-tv-alloc");
+  stackSize = getUnsignedIntConst(stackBytes + (8 * numStackSlots), 64);
+
+  stackMem = CallInst::Create(myAlloc, {stackSize, getUnsignedIntConst(16, 64)},
+                              "stack", LLVMBB);
+}
+
+pair<Function *, Function *> mc2llvm::run() {
+  checkSupport(srcFn);
+  nameGlobals(srcFn->getParent());
+  // inline asm in the target can push and pop without emitting CFI, so
+  // the CFI frame depth doesn't account for it; note this before the
+  // source's inline asm is rewritten away
+  bool hasInlineAsm = false;
+  for (auto &i : instructions(*srcFn))
+    if (auto *cb = dyn_cast<CallBase>(&i); cb && cb->isInlineAsm())
+      hasInlineAsm = true;
+  // replace any inline asm in the source with lifted code; this has to
+  // happen after the assembly was generated from the original source,
+  // and after checkSupport(), which isn't meant to vet lifted code
+  rewriteInlineAsm(srcFn);
+  srcFn = adjustSrc(srcFn);
+
+  parseAssembly();
 
   if (auto depth = frameDepthFromCFI()) {
     stackBytes = alignTo(*depth, 16);
     debug() << "stack frame depth from CFI: " << *depth << " bytes\n";
+    if (hasInlineAsm) {
+      auto scratch = max(fallbackStackBytes, inlineAsmStackBytes);
+      stackBytes += scratch;
+      debug() << "inline asm present, adding " << scratch
+              << " bytes of stack\n";
+    }
   } else {
-    stackBytes = fallbackStackBytes;
+    // The compiler's own frame still needs its fallback allowance in
+    // addition to any scratch used below SP by inline asm.
+    stackBytes = fallbackStackBytes + inlineAsmStackBytes;
     debug() << "can't determine stack frame depth from CFI, using "
             << stackBytes << " bytes\n";
     // when the depth is known, it already accounts for the allocas
@@ -804,7 +936,6 @@ pair<Function *, Function *> mc2llvm::run() {
   FunctionType *assertTy = FunctionType::get(Type::getVoidTy(Ctx), args, false);
   assertDecl = Function::Create(assertTy, Function::ExternalLinkage,
                                 "llvm.assert", LiftedModule);
-  auto i64 = getIntTy(64);
 
   // create a fresh function
   liftedFn =
@@ -827,82 +958,19 @@ pair<Function *, Function *> mc2llvm::run() {
   liftedFn->setMemoryEffects(MemoryEffects::unknown());
   liftedFn->removeFnAttr(Attribute::Speculatable);
 
-  // create LLVM-side basic blocks
-  vector<pair<BasicBlock *, MCBasicBlock *>> BBs;
-  {
-    long insts = 0;
-    for (auto &mbb : Str->MF.BBs) {
-      for (auto &inst [[maybe_unused]] : mbb.getInstrs())
-        ++insts;
-      auto bb = BasicBlock::Create(Ctx, mbb.getName(), liftedFn);
-      BBs.push_back(make_pair(bb, &mbb));
-    }
-    debug() << insts << " assembly instructions\n";
-    out->flush();
-  }
+  auto BBs = createBlocks();
 
   // default to adding instructions to the entry block
   LLVMBB = BBs[0].first;
 
-  auto *allocTy =
-      FunctionType::get(PointerType::get(Ctx, 0), {i64, i64}, false);
-  myAlloc = Function::Create(allocTy, GlobalValue::ExternalLinkage, 0,
-                             "myalloc", LiftedModule);
-  myAllocVH = WeakTrackingVH(myAlloc);
-  myAlloc->addRetAttr(Attribute::NonNull);
-  AttrBuilder B1(Ctx);
-  B1.addAllocKindAttr(AllocFnKind::Alloc);
-  B1.addAllocSizeAttr(0, {});
-  B1.addAttribute(Attribute::WillReturn);
-  myAlloc->addFnAttrs(B1);
-  myAlloc->addParamAttr(1, Attribute::AllocAlign);
-  myAlloc->addFnAttr("alloc-family", "backend-tv-alloc");
-  stackSize = getUnsignedIntConst(stackBytes + (8 * numStackSlots), 64);
-
-  stackMem = CallInst::Create(myAlloc, {stackSize, getUnsignedIntConst(16, 64)},
-                              "stack", LLVMBB);
+  createStackMem();
 
   platformInit();
 
   debug() << "\n\nlifting assembly instructions to LLVM\n";
 
-  for (auto &[llvm_bb, mc_bb] : BBs) {
-    LLVMBB = llvm_bb;
-    MCBB = mc_bb;
-    auto &mc_instrs = mc_bb->getInstrs();
-
-    // A final conditional branch has no modeled destination for its untaken
-    // path. A single successor must not make both outcomes take the branch.
-    if (MCBB == &Str->MF.BBs.back() &&
-        IA->isConditionalBranch(mc_instrs.back()))
-      fallthroughBlocks.insert(LLVMBB);
-
-    debug() << "entering new bb\n";
-
-    for (auto &inst : mc_instrs) {
-      llvmInstNum = 0;
-      debug() << asmInstNum << " : about to lift opcode " << inst.getOpcode()
-           << " " << (string)InstPrinter->getOpcodeName(inst.getOpcode())
-           << "\n";
-      liftInst(inst);
-      debug() << "    lifted\n";
-      ++asmInstNum;
-    }
-
-    // machine code falls through but LLVM isn't allowed to
-    if (!LLVMBB->hasTerminator()) {
-      auto succs = MCBB->getSuccs().size();
-      if (succs == 0) {
-        // Supply a terminator for now, but reject any reachable fallthrough
-        // below, before optimization could exploit this unreachable.
-        fallthroughBlocks.insert(LLVMBB);
-        createUnreachable();
-      } else if (succs == 1) {
-        auto *dst = getBBByName(MCBB->getSuccs()[0]->getName());
-        createBranch(dst);
-      }
-    }
-  }
+  for (auto &[llvm_bb, mc_bb] : BBs)
+    liftBlock(llvm_bb, mc_bb, fallthroughBlocks);
 
   // Labels after a return can leave unreachable trailing blocks. Use the
   // lifted CFG: generic MC instruction metadata does not recognize every
@@ -1009,7 +1077,7 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
       totalAllocas += allocSize->getFixedValue();
   }
   if (auto *cb = dyn_cast<CallBase>(&i)) {
-    if (isa<InlineAsm>(cb->getCalledOperand())) {
+    if (isa<InlineAsm>(cb->getCalledOperand()) && !supportsInlineAsm()) {
       *out << "\nERROR: inline assembly not supported\n\n";
       exit(-1);
     }
@@ -1170,6 +1238,7 @@ static string typeToString(Type *ty) {
 
 void mc2llvm::checkSupport(Function *srcFn) {
   checkCallingConv(srcFn);
+  checkCodegenSupport(srcFn);
   if (srcFn->getLinkage() ==
       GlobalValue::LinkageTypes::AvailableExternallyLinkage) {
     *out << "\nERROR: function has externally_available linkage type and won't "

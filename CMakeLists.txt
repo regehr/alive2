@@ -212,6 +212,7 @@ if (BUILD_LLVM_UTILS OR BUILD_TV)
     "backend_tv/abi.cpp"
     "backend_tv/lifter.cpp"
     "backend_tv/mc2llvm.cpp"
+    "backend_tv/mc2llvm_inline_asm.cpp"
     "backend_tv/run_backend.cpp"
     "backend_tv/streamerwrapper.cpp"
 
@@ -227,9 +228,11 @@ if (BUILD_LLVM_UTILS OR BUILD_TV)
     "backend_tv/arm2llvm_store.cpp"
     "backend_tv/arm2llvm_int_vec.cpp"
     "backend_tv/arm2llvm_fp_vec.cpp"
+    "backend_tv/arm2llvm_inline_asm.cpp"
 
     "backend_tv/riscv2llvm.cpp"
     "backend_tv/riscv2llvm_insns.cpp"
+    "backend_tv/riscv2llvm_inline_asm.cpp"
     "backend_tv/riscv2llvm_vector.cpp"
     "backend_tv/riscv2llvm_vector_fp.cpp"
 

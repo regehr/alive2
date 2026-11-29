@@ -94,12 +94,24 @@ public:
 
   const uint16_t NO_SPECIFIER = 0xfff;
 
+  // the pass pipeline used to optimize lifted code
+  std::string optimizeTgt{"O3"};
+
+  // true when this lifter is turning a source-side inline asm block into
+  // a helper function, rather than lifting the whole target function. in
+  // this mode, symbols resolve to declarations of the source module's
+  // globals, which are mapped back onto the real thing when the helper is
+  // moved into the source module
+  bool inlineAsmMode{false};
+
   // amount of stack available for use by the lifted function, in bytes:
   // the frame depth worked out from the CFA directives (see
   // frameDepthFromCFI()), or fallbackStackBytes when that can't be
   // determined statically. set in run(), once the assembly is parsed
   uint64_t stackBytes{0};
   static constexpr uint64_t fallbackStackBytes = 2048;
+  // Maximum scratch requirement of any source-side inline asm block.
+  uint64_t inlineAsmStackBytes{0};
 
   // number of 8-byte stack slots for parameters
   const unsigned numStackSlots = 32;
@@ -1027,6 +1039,12 @@ public:
   void liftInst(llvm::MCInst &I);
   void invalidateReg(unsigned Reg, unsigned Width);
   void createRegStorage(unsigned Reg, unsigned Width, const std::string &Name);
+  // the pieces of run() that lifting an inline asm block reuses
+  void parseAssembly();
+  std::vector<std::pair<llvm::BasicBlock *, MCBasicBlock *>> createBlocks();
+  void liftBlock(llvm::BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
+                 std::set<llvm::BasicBlock *> &fallthroughBlocks);
+  void createStackMem();
   std::pair<llvm::Function *, llvm::Function *> run();
   void avoidArgMD(llvm::CallInst *ci, const std::string &str);
   void checkInstSupport(llvm::Instruction &i, const llvm::DataLayout &DL,
@@ -1104,6 +1122,143 @@ public:
   // the source return type instead of widening it in adjustSrc.
   virtual bool needsReturnTypeWidening() const { return true; }
   /*
+   * source-side inline asm (mc2llvm_inline_asm.cpp). each inline asm call
+   * in the source is expanded into assembly text using registers of our
+   * choosing, lifted by a separate lifter instance into a helper function
+   * with the asm's own type, and inlined back into the source. the
+   * ISA-neutral parts live here; the hooks below supply the rest
+   */
+
+  // a register, as a register class (defined by each backend; class 0
+  // must be the general purpose registers, which memory operands use as
+  // their base) and an index within the class
+  using AsmReg = std::pair<unsigned, unsigned>;
+
+  struct AsmOperand {
+    // Reg is a group of nregs registers, starting at reg, in class rc.
+    // Mem is a memory operand, addressed by GPR reg. Sym is the address of
+    // the global named sym. CondCode is an output that holds whether
+    // condition cond (an ISA-defined code) holds. Label is asm goto's
+    // label number `label`
+    enum Kind { Reg, Mem, Imm, Sym, CondCode, Label } kind{Reg};
+    std::string sym;
+    unsigned label{0};
+    // the constraint code we chose for the operand
+    std::string code;
+    unsigned rc{0};
+    unsigned reg{~0U};
+    unsigned nregs{1};
+    // a register we pick must lie in [regLo, regHi]
+    unsigned regLo{0}, regHi{~0U};
+    int64_t imm{0};
+    unsigned cond{0};
+    llvm::Type *ty{nullptr};
+    bool isOutput{false};
+    // the call argument holding an input's value, or an indirect output's
+    // address
+    int argIdx{-1};
+    // a direct output's position in the asm's result
+    int retIdx{-1};
+  };
+
+  struct AsmPlan {
+    // the expanded assembly, ready to parse
+    std::string text;
+    // template operands, in order
+    std::vector<AsmOperand> ops;
+    // the asm's own result type
+    llvm::Type *asmRetTy{nullptr};
+    // asm goto's labels. the helper then has an exit for each, after the
+    // fallthrough exit, and returns the exit it took -- 0 for the
+    // fallthrough, k + 1 for label k -- along with the asm's result
+    unsigned numLabels{0};
+    // registers the asm is allowed to modify: its register outputs and its
+    // clobbers. every other register that asmPreservedRegs() lists must
+    // have its original value when the asm finishes
+    std::set<AsmReg> writable;
+  };
+
+  // a register whose value the asm must preserve unless it's writable:
+  // `width` bits loaded from `storage`
+  struct AsmCheckedReg {
+    AsmReg reg;
+    llvm::Value *storage;
+    unsigned width;
+    llvm::Value *entry{nullptr};
+  };
+
+  // in inline asm mode, the registers checked at the end of the asm, with
+  // their values as it begins
+  std::vector<AsmCheckedReg> asmChecked;
+
+  // replace every inline asm call in fn with lifted code; does nothing
+  // unless supportsInlineAsm()
+  void rewriteInlineAsm(llvm::Function *fn);
+  AsmPlan planInlineAsm(llvm::CallBase &CI);
+  llvm::Function *liftInlineAsm(const AsmPlan &plan, llvm::FunctionType *fTy);
+  void sizeInlineAsmStack();
+  void finishInlineAsm(const AsmPlan &plan, unsigned exit);
+  llvm::Function *moveHelperToModule(llvm::Function *helper,
+                                     llvm::Module *dest);
+  [[noreturn]] void asmError(const std::string &msg);
+
+  /*
+   * can this backend lift inline asm found in the source function? if
+   * so, it implements the hooks below
+   */
+  virtual bool supportsInlineAsm() const { return false; }
+  // a fresh lifter for this ISA, to lift the text of one asm block
+  virtual std::unique_ptr<mc2llvm>
+  createInlineAsmLifter(llvm::Function *fn,
+                        std::unique_ptr<llvm::MemoryBuffer> MB,
+                        std::unordered_map<unsigned, llvm::Instruction *> &lm) {
+    asmError("not supported on this target");
+  }
+  // a register name, as constraints and asm text spell it
+  virtual std::optional<AsmReg> parseAsmRegName(llvm::StringRef name) {
+    return std::nullopt;
+  }
+  // exit unless an operand (or, if isClobber, a clobber) may name r. for
+  // a clobber, return whether the asm may then modify r; a clobber of a
+  // register that llc reserves, and so ignores, leaves it checked
+  virtual bool vetAsmFixedReg(AsmReg r, bool isClobber) { return true; }
+  // a clobber that isn't a register, and that we don't need to model
+  virtual bool isIgnoredAsmClobber(llvm::StringRef name) { return false; }
+  // the registers of class rc that we may hand out, in the order we
+  // prefer them
+  virtual std::vector<unsigned> asmRegPool(unsigned rc) { return {}; }
+  // understand constraint code `code`, other than the generic ones
+  // ({reg}, a digit, m, i, n), filling in op's kind and, for a register,
+  // its class and range; or return false
+  virtual bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) {
+    return false;
+  }
+  // the immediate after constraint-specific extension, or no value if v
+  // doesn't fit. Both supported targets use ZeroOrOneBooleanContent;
+  // generic immediates other than i1 use sign extension.
+  virtual std::optional<int64_t> asmImmediate(llvm::StringRef code,
+                                             llvm::ConstantInt *v) {
+    return v->getBitWidth() == 1 ? v->getZExtValue() : v->getSExtValue();
+  }
+  // how many registers of class rc a value of type ty occupies, or 0 if
+  // it can't go in that class
+  virtual unsigned asmGroupSize(unsigned rc, llvm::Type *ty) { return 0; }
+  // how operand op is printed with modifier mod (0 for none), following
+  // the backend's AsmPrinter
+  virtual std::string printAsmOperand(const AsmOperand &op, char mod) {
+    asmError("operands are not supported");
+  }
+  // create the architectural state, with unknown values, except for
+  // registers that are always the same, such as a zero register
+  virtual void createAsmMachineState() {}
+  // place an input register operand's value, or a memory operand's
+  // address
+  virtual void writeAsmInput(const AsmOperand &op, llvm::Value *v) {}
+  // the registers that asm must preserve unless it declares them
+  virtual std::vector<AsmCheckedReg> asmPreservedRegs() { return {}; }
+  // the value of a direct output, as the asm leaves it
+  virtual llvm::Value *readAsmOutput(const AsmOperand &op) { return nullptr; }
+  /*
    * which calling convention CCAssigner should model for this backend
    */
   virtual CCAssigner::Target ccTarget() const = 0;
@@ -1127,6 +1282,13 @@ public:
    * exit unless this function's calling convention is supported
    */
   virtual void checkCallingConv(llvm::Function *fn) = 0;
+  /*
+   * exit if the function being lifted, or its module, asks for codegen
+   * this lifter doesn't model: a non-standard prologue or epilogue, a
+   * shadow stack, landing pads, and the like. unlike checkCallingConv(),
+   * this isn't applied to callees
+   */
+  virtual void checkCodegenSupport(llvm::Function *fn) {}
   /*
    * write a value back to the destination register of the instruction
    * currently being lifted, sign-extending to the register width if

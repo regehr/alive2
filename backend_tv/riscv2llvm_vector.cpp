@@ -141,6 +141,10 @@ optional<riscv2llvm::VConfig> riscv2llvm::decodeVType(uint64_t vtype) {
 
 // the vtype in effect for the current instruction, which must be known
 riscv2llvm::VConfig riscv2llvm::getVConfig() {
+  if (curVType < 0 && inlineAsmMode)
+    vectorError("inline asm: the vtype for this vector instruction is not "
+                "statically known; vtype is unknown when an asm starts, so "
+                "the asm needs a vset{i}vli on every path to it");
   if (curVType < 0)
     vectorError("the vtype for this vector instruction is not statically "
                 "known; it needs a vset{i}vli on every path to it from the "
