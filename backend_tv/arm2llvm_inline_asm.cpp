@@ -306,6 +306,7 @@ string arm2llvm::printAsmOperand(const AsmOperand &op, char mod) {
       return op.sym;
     break;
   case AsmOperand::CondCode:
+  case AsmOperand::Label:
     break;
   }
   asmError(string("unsupported operand modifier '") + mod + "'");

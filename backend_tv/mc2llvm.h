@@ -1136,9 +1136,11 @@ public:
     // Reg is a group of nregs registers, starting at reg, in class rc.
     // Mem is a memory operand, addressed by GPR reg. Sym is the address of
     // the global named sym. CondCode is an output that holds whether
-    // condition cond (an ISA-defined code) holds
-    enum Kind { Reg, Mem, Imm, Sym, CondCode } kind{Reg};
+    // condition cond (an ISA-defined code) holds. Label is asm goto's
+    // label number `label`
+    enum Kind { Reg, Mem, Imm, Sym, CondCode, Label } kind{Reg};
     std::string sym;
+    unsigned label{0};
     // the constraint code we chose for the operand
     std::string code;
     unsigned rc{0};
@@ -1162,6 +1164,12 @@ public:
     std::string text;
     // template operands, in order
     std::vector<AsmOperand> ops;
+    // the asm's own result type
+    llvm::Type *asmRetTy{nullptr};
+    // asm goto's labels. the helper then has an exit for each, after the
+    // fallthrough exit, and returns the exit it took -- 0 for the
+    // fallthrough, k + 1 for label k -- along with the asm's result
+    unsigned numLabels{0};
     // registers the asm is allowed to modify: its register outputs and its
     // clobbers. every other register that asmPreservedRegs() lists must
     // have its original value when the asm finishes
@@ -1184,9 +1192,9 @@ public:
   // replace every inline asm call in fn with lifted code; does nothing
   // unless supportsInlineAsm()
   void rewriteInlineAsm(llvm::Function *fn);
-  AsmPlan planInlineAsm(llvm::CallInst &CI);
+  AsmPlan planInlineAsm(llvm::CallBase &CI);
   llvm::Function *liftInlineAsm(const AsmPlan &plan, llvm::FunctionType *fTy);
-  void finishInlineAsm(const AsmPlan &plan);
+  void finishInlineAsm(const AsmPlan &plan, unsigned exit);
   llvm::Function *moveHelperToModule(llvm::Function *helper,
                                      llvm::Module *dest);
   [[noreturn]] void asmError(const std::string &msg);

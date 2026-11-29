@@ -225,6 +225,7 @@ string riscv2llvm::printAsmOperand(const AsmOperand &op, char mod) {
       return "i";
     break;
   case AsmOperand::CondCode:
+  case AsmOperand::Label:
     break;
   }
   asmError(string("unsupported operand modifier '") + mod + "'");

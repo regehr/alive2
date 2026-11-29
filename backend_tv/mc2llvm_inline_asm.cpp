@@ -45,9 +45,10 @@
  * use the stack below the stack pointer, but its scratch stack is fresh
  * memory, so an asm that reaches above the stack pointer into its caller's
  * frame makes the source UB. a symbol operand must name a global with no
- * offset; it resolves to the source module's own global. asm goto, and
- * control flow out of the asm block (calls, returns, branches to other
- * labels), are rejected.
+ * offset; it resolves to the source module's own global. asm goto is
+ * supported: a branch to one of its labels leaves the asm there, and the
+ * callbr becomes a switch on the exit the helper took. other control flow
+ * out of the asm block (calls, returns, branches elsewhere) is rejected.
  */
 
 #include "backend_tv/mc2llvm.h"
@@ -74,7 +75,7 @@ void mc2llvm::asmError(const string &msg) {
   exit(-1);
 }
 
-mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
+mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
   auto *IAsm = cast<InlineAsm>(CI.getCalledOperand());
   if (IAsm->getDialect() != InlineAsm::AD_ATT)
     asmError("only the default dialect is supported");
@@ -85,6 +86,7 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
   auto constraints = IAsm->ParseConstraints();
 
   AsmPlan plan;
+  plan.asmRetTy = CI.getType();
   // registers we can't hand out to an operand
   set<AsmReg> taken;
 
@@ -187,8 +189,14 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
   for (auto &c : constraints) {
     if (c.Type == InlineAsm::isClobber)
       continue;
-    if (c.Type == InlineAsm::isLabel)
-      asmError("asm goto is not supported");
+    if (c.Type == InlineAsm::isLabel) {
+      // asm goto's labels; see AsmPlan::numLabels
+      AsmOperand op;
+      op.kind = AsmOperand::Label;
+      op.label = plan.numLabels++;
+      plan.ops.push_back(op);
+      continue;
+    }
     if (c.isMultipleAlternative)
       asmError("multiple alternative constraints are not supported");
 
@@ -438,6 +446,12 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
     }
     if (inVariant()) {
       auto &op = plan.ops[val];
+      // a label prints as its block's symbol, whatever the modifier, as in
+      // EmitInlineAsmStr()
+      if (op.kind == AsmOperand::Label) {
+        text += ".Lasm_goto_" + to_string(op.label);
+        continue;
+      }
       if (op.kind == AsmOperand::CondCode)
         asmError("a condition code operand can't appear in the template");
       // the generic modifiers, which AsmPrinter::PrintAsmOperand handles
@@ -456,9 +470,12 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallInst &CI) {
     }
   }
 
-  // the labels give the lifter an entry block and an exit block; the exit
-  // block is where control leaves the asm
+  // the labels give the lifter an entry block and the exit blocks, where
+  // control leaves the asm: first the fallthrough exit, then one for each
+  // of asm goto's labels
   plan.text = "\t.text\n.Lasm_entry:\n" + text + "\n.Lasm_exit:\n";
+  for (unsigned k = 0; k < plan.numLabels; ++k)
+    plan.text += ".Lasm_goto_" + to_string(k) + ":\n";
   return plan;
 }
 
@@ -468,8 +485,15 @@ Function *mc2llvm::liftInlineAsm(const AsmPlan &plan, FunctionType *fTy) {
   parseAssembly();
 
   auto &MBBs = Str->MF.BBs;
-  if (MBBs.empty() || MBBs.back().getName() != ".Lasm_exit")
+  unsigned numExits = 1 + plan.numLabels;
+  auto exitName = [](unsigned e) {
+    return e == 0 ? string(".Lasm_exit") : ".Lasm_goto_" + to_string(e - 1);
+  };
+  if (MBBs.size() <= numExits)
     asmError("the asm must end in its code section");
+  for (unsigned e = 0; e < numExits; ++e)
+    if (MBBs[MBBs.size() - numExits + e].getName() != exitName(e))
+      asmError("the asm must end in its code section");
   // every branch has to land inside the asm block
   for (auto &mbb : MBBs) {
     for (auto &inst : mbb.getInstrs()) {
@@ -518,13 +542,15 @@ Function *mc2llvm::liftInlineAsm(const AsmPlan &plan, FunctionType *fTy) {
     r.entry = createLoad(getIntTy(r.width), r.storage);
 
   set<BasicBlock *> fallthroughBlocks;
-  for (unsigned i = 0; i + 1 < BBs.size(); ++i)
+  for (unsigned i = 0; i + numExits < BBs.size(); ++i)
     liftBlock(BBs[i].first, BBs[i].second, fallthroughBlocks);
   if (!fallthroughBlocks.empty())
     asmError("control can leave the asm block other than at its end");
 
-  LLVMBB = BBs.back().first;
-  finishInlineAsm(plan);
+  for (unsigned e = 0; e < numExits; ++e) {
+    LLVMBB = BBs[BBs.size() - numExits + e].first;
+    finishInlineAsm(plan, e);
+  }
 
   string err;
   raw_string_ostream ss(err);
@@ -535,8 +561,9 @@ Function *mc2llvm::liftInlineAsm(const AsmPlan &plan, FunctionType *fTy) {
   return liftedFn;
 }
 
-// the exit block: check the asm's contract and return its outputs
-void mc2llvm::finishInlineAsm(const AsmPlan &plan) {
+// an exit block: check the asm's contract and return its outputs, along
+// with which exit this is, for asm goto
+void mc2llvm::finishInlineAsm(const AsmPlan &plan, unsigned exit) {
   for (auto &r : asmChecked)
     if (!plan.writable.count(r.reg))
       assertSame(r.entry, createLoad(getIntTy(r.width), r.storage));
@@ -551,18 +578,32 @@ void mc2llvm::finishInlineAsm(const AsmPlan &plan) {
     results.push_back(v);
   }
 
-  auto *retTy = liftedFn->getReturnType();
-  if (retTy->isVoidTy()) {
-    createReturn(nullptr);
-  } else if (retTy->isStructTy()) {
+  // the asm's own result
+  auto *retTy = plan.asmRetTy;
+  Value *result = nullptr;
+  if (retTy->isStructTy()) {
     Value *agg = PoisonValue::get(retTy);
     for (unsigned i = 0; i < results.size(); ++i)
       agg = InsertValueInst::Create(agg, results[i], {i}, nextName(), LLVMBB);
-    createReturn(agg);
-  } else {
+    result = agg;
+  } else if (!retTy->isVoidTy()) {
     assert(results.size() == 1);
-    createReturn(results[0]);
+    result = results[0];
   }
+
+  if (plan.numLabels == 0) {
+    createReturn(result);
+    return;
+  }
+  auto *idx = getUnsignedIntConst(exit, 32);
+  if (!result) {
+    createReturn(idx);
+    return;
+  }
+  Value *pair = PoisonValue::get(liftedFn->getReturnType());
+  pair = InsertValueInst::Create(pair, result, {0}, nextName(), LLVMBB);
+  pair = InsertValueInst::Create(pair, idx, {1}, nextName(), LLVMBB);
+  createReturn(pair);
 }
 
 // copy the helper into the source module, pointing its references to
@@ -618,18 +659,30 @@ void mc2llvm::rewriteInlineAsm(Function *fn) {
         asms.push_back(cb);
 
   for (auto *cb : asms) {
-    auto *ci = dyn_cast<CallInst>(cb);
-    if (!ci)
-      asmError("asm goto is not supported");
-
-    auto plan = planInlineAsm(*ci);
+    auto plan = planInlineAsm(*cb);
     debug() << "\nlifting source-side inline asm, expanded as:\n"
             << plan.text << "\n";
+
+    auto *cbr = dyn_cast<CallBrInst>(cb);
+    unsigned numIndirect = cbr ? cbr->getNumIndirectDests() : 0;
+    if (plan.numLabels != numIndirect)
+      asmError("asm goto's labels don't match its indirect destinations");
+
+    // the helper's type: the asm's own, plus the exit it took, for asm goto
+    auto *asmTy = cb->getFunctionType();
+    auto *helperTy = asmTy;
+    if (plan.numLabels) {
+      auto *i32 = Type::getInt32Ty(Ctx);
+      auto *rTy = asmTy->getReturnType()->isVoidTy()
+                      ? (Type *)i32
+                      : StructType::get(Ctx, {asmTy->getReturnType(), i32});
+      helperTy = FunctionType::get(rTy, asmTy->params(), false);
+    }
 
     std::unordered_map<unsigned, Instruction *> noLines;
     auto sub = createInlineAsmLifter(
         fn, MemoryBuffer::getMemBufferCopy(plan.text, "inline asm"), noLines);
-    auto *helper = sub->liftInlineAsm(plan, ci->getFunctionType());
+    auto *helper = sub->liftInlineAsm(plan, helperTy);
 
     debug() << "lifted inline asm:\n" << moduleToString(sub->LiftedModule);
     auto err = llvm_util::optimize_module(*sub->LiftedModule, optimizeTgt);
@@ -648,10 +701,37 @@ void mc2llvm::rewriteInlineAsm(Function *fn) {
             << moduleToString(sub->LiftedModule);
 
     auto *moved = moveHelperToModule(helper, fn->getParent());
-    // the asm call's attributes (elementtype, memory effects) describe the
-    // asm, not the helper
-    ci->setAttributes(AttributeList());
-    ci->setCalledOperand(moved);
+    CallInst *ci = dyn_cast<CallInst>(cb);
+    if (ci) {
+      // the asm call's attributes (elementtype, memory effects) describe
+      // the asm, not the helper
+      ci->setAttributes(AttributeList());
+      ci->setCalledOperand(moved);
+    } else {
+      // asm goto: call the helper, then go where it says. the asm's
+      // result is available at every destination, as it is for callbr
+      SmallVector<Value *, 8> args(cbr->args());
+      ci = CallInst::Create(moved, args, "", cbr->getIterator());
+      Value *idx = ci;
+      if (!asmTy->getReturnType()->isVoidTy()) {
+        Value *result = ci;
+        if (numIndirect) {
+          result = ExtractValueInst::Create(ci, {0}, "", cbr->getIterator());
+          idx = ExtractValueInst::Create(ci, {1}, "", cbr->getIterator());
+        }
+        cbr->replaceAllUsesWith(result);
+      }
+      if (numIndirect) {
+        auto *sw = SwitchInst::Create(idx, cbr->getDefaultDest(), numIndirect,
+                                      cbr->getIterator());
+        for (unsigned k = 0; k < numIndirect; ++k)
+          sw->addCase(ConstantInt::get(Type::getInt32Ty(Ctx), k + 1),
+                      cbr->getIndirectDest(k));
+      } else {
+        UncondBrInst::Create(cbr->getDefaultDest(), cbr->getIterator());
+      }
+      cbr->eraseFromParent();
+    }
     InlineFunctionInfo IFI;
     auto res = InlineFunction(*ci, IFI);
     if (!res.isSuccess())
