@@ -857,6 +857,30 @@ void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
   }
 }
 
+// allocate stackBytes of stack, plus the stack slots, in LLVMBB. the
+// memory comes from a custom allocator, which fixupOptimizedTgt() turns
+// into an alloca once optimization is done
+void mc2llvm::createStackMem() {
+  auto i64 = getIntTy(64);
+  auto *allocTy =
+      FunctionType::get(PointerType::get(Ctx, 0), {i64, i64}, false);
+  myAlloc = Function::Create(allocTy, GlobalValue::ExternalLinkage, 0,
+                             "myalloc", LiftedModule);
+  myAllocVH = WeakTrackingVH(myAlloc);
+  myAlloc->addRetAttr(Attribute::NonNull);
+  AttrBuilder B1(Ctx);
+  B1.addAllocKindAttr(AllocFnKind::Alloc);
+  B1.addAllocSizeAttr(0, {});
+  B1.addAttribute(Attribute::WillReturn);
+  myAlloc->addFnAttrs(B1);
+  myAlloc->addParamAttr(1, Attribute::AllocAlign);
+  myAlloc->addFnAttr("alloc-family", "backend-tv-alloc");
+  stackSize = getUnsignedIntConst(stackBytes + (8 * numStackSlots), 64);
+
+  stackMem = CallInst::Create(myAlloc, {stackSize, getUnsignedIntConst(16, 64)},
+                              "stack", LLVMBB);
+}
+
 pair<Function *, Function *> mc2llvm::run() {
   checkSupport(srcFn);
   nameGlobals(srcFn->getParent());
@@ -890,7 +914,6 @@ pair<Function *, Function *> mc2llvm::run() {
   FunctionType *assertTy = FunctionType::get(Type::getVoidTy(Ctx), args, false);
   assertDecl = Function::Create(assertTy, Function::ExternalLinkage,
                                 "llvm.assert", LiftedModule);
-  auto i64 = getIntTy(64);
 
   // create a fresh function
   liftedFn =
@@ -918,23 +941,7 @@ pair<Function *, Function *> mc2llvm::run() {
   // default to adding instructions to the entry block
   LLVMBB = BBs[0].first;
 
-  auto *allocTy =
-      FunctionType::get(PointerType::get(Ctx, 0), {i64, i64}, false);
-  myAlloc = Function::Create(allocTy, GlobalValue::ExternalLinkage, 0,
-                             "myalloc", LiftedModule);
-  myAllocVH = WeakTrackingVH(myAlloc);
-  myAlloc->addRetAttr(Attribute::NonNull);
-  AttrBuilder B1(Ctx);
-  B1.addAllocKindAttr(AllocFnKind::Alloc);
-  B1.addAllocSizeAttr(0, {});
-  B1.addAttribute(Attribute::WillReturn);
-  myAlloc->addFnAttrs(B1);
-  myAlloc->addParamAttr(1, Attribute::AllocAlign);
-  myAlloc->addFnAttr("alloc-family", "backend-tv-alloc");
-  stackSize = getUnsignedIntConst(stackBytes + (8 * numStackSlots), 64);
-
-  stackMem = CallInst::Create(myAlloc, {stackSize, getUnsignedIntConst(16, 64)},
-                              "stack", LLVMBB);
+  createStackMem();
 
   platformInit();
 

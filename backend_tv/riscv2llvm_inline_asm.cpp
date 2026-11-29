@@ -22,7 +22,8 @@
  * 2. a fresh riscv2llvm instance, in inline asm mode, lifts that text into
  *    a helper function whose type is the asm's own type. the helper places
  *    the inputs in their registers -- leaving every other register holding
- *    an unknown value -- runs the lifted instructions, and collects the
+ *    an unknown value, except sp, which points to the top of a scratch
+ *    stack of its own -- runs the lifted instructions, and collects the
  *    outputs. before collecting them, it asserts that every register the
  *    asm doesn't declare as an output or clobber still holds its original
  *    value. an asm that breaks this contract makes the source UB
@@ -36,9 +37,11 @@
  * produce a false alarm. so can an asm that accesses memory it doesn't
  * declare, since llc may reorder memory accesses around it. an FP output
  * narrower than 64 bits must be properly NaN-boxed when the asm finishes,
- * or the source is UB. vector
- * operands, symbol operands, asm goto, and control flow out of the asm
- * block (calls, returns, branches to other labels) are rejected.
+ * or the source is UB. the asm may use the stack below sp, but its
+ * scratch stack is fresh memory, so an asm that reaches above sp into its
+ * caller's frame makes the source UB. symbol operands, asm goto, and
+ * control flow out of the asm block (calls, returns, branches to other
+ * labels) are rejected.
  */
 
 #include "backend_tv/mc2llvm.h"
@@ -622,7 +625,17 @@ Function *riscv2llvm::liftInlineAsm(const AsmPlan &plan, FunctionType *fTy) {
   auto BBs = createBlocks();
   LLVMBB = BBs[0].first;
 
+  // the asm may push and pop: give it a stack of its own, rather than
+  // leaving sp pointing nowhere. finishInlineAsm() checks that sp is back
+  // where it started
+  stackBytes = fallbackStackBytes;
+  createStackMem();
+
   createRegisterFile();
+
+  createStore(createGEP(getIntTy(8), stackMem,
+                        {getUnsignedIntConst(stackBytes, 64)}, ""),
+              RegFile[RISCV::X2]);
 
   // place the inputs, and the addresses of memory operands
   auto i64ty = getIntTy(64);
@@ -750,7 +763,12 @@ Function *riscv2llvm::moveHelperToModule(Function *helper, Module *dest) {
   }
   for (auto &g : src->globals()) {
     auto *d = dest->getNamedGlobal(g.getName());
-    assert(d && "lifted asm refers to a global the source doesn't have");
+    if (!d)
+      asmError("lifted asm refers to global '" + g.getName().str() +
+               "', which the source doesn't have");
+    if (d->getValueType() != g.getValueType())
+      asmError("lifted asm declares '" + g.getName().str() +
+               "' with the wrong type");
     VMap[&g] = d;
   }
 

@@ -1042,6 +1042,7 @@ public:
   std::vector<std::pair<llvm::BasicBlock *, MCBasicBlock *>> createBlocks();
   void liftBlock(llvm::BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
                  std::set<llvm::BasicBlock *> &fallthroughBlocks);
+  void createStackMem();
   std::pair<llvm::Function *, llvm::Function *> run();
   void avoidArgMD(llvm::CallInst *ci, const std::string &str);
   void checkInstSupport(llvm::Instruction &i, const llvm::DataLayout &DL,
