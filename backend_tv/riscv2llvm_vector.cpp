@@ -505,6 +505,46 @@ void riscv2llvm::liftVWholeRegLoadStore(unsigned nregs, unsigned EEW,
   }
 }
 
+// vlm.v vd, (rs1) / vsm.v vs3, (rs1)
+//
+// unmasked byte loads and stores of evl = ceil(vl / 8) bytes, with EMUL =
+// 1: the first evl bytes of the register are the mask bits for elements
+// 0 to vl - 1, rounded up to a whole byte. a load is always tail agnostic.
+// these respect vill (they depend on vtype through vl), so vtype has to be
+// known. with EEW = 8 there is no alignment requirement
+void riscv2llvm::liftVMaskLoadStore(bool isStore) {
+  getVConfig();
+  unsigned n = VLEN / 8;
+  auto vreg = vregRange(CurInst->getOperand(0).getReg()).first;
+  auto base = readFromRegOperand(1, PointerType::get(Ctx, 0));
+  // vl <= VLMAX <= VLEN, so evl <= VLEN / 8 and this does not overflow
+  auto evl = createRawLShr(createAdd(readVL(), getUnsignedIntConst(7, 64)),
+                           getUnsignedIntConst(3, 64));
+  auto inBody = createBodyMask(evl, n);
+
+  auto i8ty = getIntTy(8);
+  Value *data = isStore ? readVGroup(vreg, 8, 0)
+                        : static_cast<Value *>(
+                              PoisonValue::get(getVecTy(8, n)));
+  for (unsigned i = 0; i < n; ++i) {
+    auto addr = createGEP(i8ty, base, {getUnsignedIntConst(i, 64)},
+                          nextName());
+    auto isActive = createExtractElement(inBody, i);
+    // bytes past evl do not access memory; see liftVMemAccess()
+    auto ptr = createSelect(isActive, addr, vScratch);
+    if (isStore) {
+      createStore(createExtractElement(data, i), ptr);
+    } else {
+      auto loaded = createSelect(isActive, createLoad(i8ty, ptr),
+                                 getUnsignedIntConst(0, 8));
+      data = createInsertElement(data, loaded, i);
+    }
+  }
+  if (!isStore)
+    writeVGroup(vreg, 8, 0, data, evl, nullptr, /*tailAgnostic=*/true,
+                /*maskAgnostic=*/false);
+}
+
 /*
  * integer arithmetic
  *
@@ -757,6 +797,16 @@ Value *riscv2llvm::createVIntOp(VIntOp op, Value *a, Value *b) {
     return createFShl(a, a, b);
   case VIntOp::Ror:
     return createFShr(a, a, b);
+
+  // the result is clamped to the closest representable value
+  case VIntOp::SAddU:
+    return createUAddSat(a, b);
+  case VIntOp::SAdd:
+    return createSAddSat(a, b);
+  case VIntOp::SSubU:
+    return createUSubSat(a, b);
+  case VIntOp::SSub:
+    return createSSubSat(a, b);
   }
   assert(false && "unhandled VIntOp");
   return nullptr;
@@ -791,8 +841,25 @@ void riscv2llvm::liftVIntBinary(VIntOp op) {
                  op == VIntOp::Sra || op == VIntOp::Ror;
   auto a = readVGroup(srcs[0].first, S, L);
   auto b = readVOperand(2, cfg, zextImm);
-  writeVGroup(vopAt(0, S, L).first, S, L, createVIntOp(op, a, b), readVL(),
-              mask, cfg.tailAgnostic, cfg.maskAgnostic);
+  auto res = createVIntOp(op, a, b);
+  writeVGroup(vopAt(0, S, L).first, S, L, res, readVL(), mask,
+              cfg.tailAgnostic, cfg.maskAgnostic);
+
+  // vxsat is sticky: it is set if any active element saturated, and is
+  // otherwise left alone. an element saturated exactly when the clamped
+  // result differs from the wrapping one
+  bool isSat = op == VIntOp::SAddU || op == VIntOp::SAdd ||
+               op == VIntOp::SSubU || op == VIntOp::SSub;
+  if (isSat) {
+    bool isAdd = op == VIntOp::SAddU || op == VIntOp::SAdd;
+    auto wrapped = isAdd ? createAdd(a, b) : createSub(a, b);
+    auto sat = createAnd(createICmp(ICmpInst::ICMP_NE, res, wrapped),
+                         createActiveMask(mask, n));
+    auto any = createICmp(ICmpInst::ICMP_NE, createBitCast(sat, getIntTy(n)),
+                          getUnsignedIntConst(0, n));
+    auto vxsat = lookupVCSR(RISCV::VXSAT);
+    createStore(createOr(createLoad(getIntTy(1), vxsat), any), vxsat);
+  }
 }
 
 // vmsCC.vv vd, vs2, vs1, vm / .vx vd, vs2, rs1, vm / .vi vd, vs2, simm5, vm
@@ -1733,6 +1800,10 @@ bool riscv2llvm::liftVector(unsigned opcode) {
     VINT_VV_VX(VANDN, AndN)
     VINT_VV_VX(VROL, Rol)
     VINT_VV_VX_VI(VROR, Ror)
+    VINT_VV_VX_VI(VSADDU, SAddU)
+    VINT_VV_VX_VI(VSADD, SAdd)
+    VINT_VV_VX(VSSUBU, SSubU)
+    VINT_VV_VX(VSSUB, SSub)
 #undef VINT_VV_VX_VI
 #undef VINT_VV_VX
 #undef VINT_VI
@@ -2068,6 +2139,13 @@ bool riscv2llvm::liftVector(unsigned opcode) {
     WHOLE_REG_LOADS(8)
 #undef WHOLE_REG_LOADS
 #undef WHOLE_REG_LOAD
+
+  case RISCV::VLM_V:
+    liftVMaskLoadStore(false);
+    return true;
+  case RISCV::VSM_V:
+    liftVMaskLoadStore(true);
+    return true;
 
   case RISCV::VS1R_V:
     liftVWholeRegLoadStore(1, 8, true);

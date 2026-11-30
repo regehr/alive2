@@ -233,6 +233,7 @@ class riscv2llvm final : public mc2llvm {
   void assertVAligned(llvm::Value *ptr, unsigned bytes, llvm::Value *cond);
   void liftVSet(unsigned opcode);
   void liftVWholeRegLoadStore(unsigned nregs, unsigned EEW, bool isStore);
+  void liftVMaskLoadStore(bool isStore);
 
   // single-width integer arithmetic: vd[i] = vs2[i] op src[i]
   enum class VIntOp {
@@ -260,6 +261,11 @@ class riscv2llvm final : public mc2llvm {
     AndN,
     Rol,
     Ror,
+    // saturating add and subtract; these also set vxsat
+    SAddU,
+    SAdd,
+    SSubU,
+    SSub,
   };
   // a vector register operand, for checking the overlap rules: the first
   // register of its group, its EEW (1 for a mask), and its EMUL
