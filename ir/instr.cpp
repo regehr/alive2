@@ -4433,9 +4433,16 @@ static void add_volatile_input(const Type &ty, StateValue &&val,
     inputs.emplace_back(std::move(val));
 }
 
-static string volatile_kind(const char *op, const Value &ptr, const Type &ty) {
+// Events of different kinds never match, so the kind must include the types
+// of all inputs (as mangled function names do).
+using TypeList = initializer_list<reference_wrapper<const Type>>;
+
+static string volatile_kind(const char *op, TypeList tys) {
   ostringstream os;
-  os << op << '#' << ptr.getType() << '#' << ty;
+  os << op;
+  for (const Type &ty : tys) {
+    os << '#' << ty;
+  }
   return std::move(os).str();
 }
 
@@ -4462,7 +4469,8 @@ StateValue Load::toSMT(State &s) const {
   add_volatile_input(getType(),
                      StateValue::mkIf(deref, sv, getType().getDummyValue(false)),
                      inputs, ptr_inputs);
-  return s.addVolatileEvent(volatile_kind("load", *ptr, getType()),
+  return s.addVolatileEvent(volatile_kind("load",
+                                          { ptr->getType(), getType() }),
                             std::move(inputs), std::move(ptr_inputs),
                             getType());
 }
@@ -4532,7 +4540,8 @@ StateValue Store::toSMT(State &s) const {
   vector<PtrInput> ptr_inputs;
   ptr_inputs.emplace_back(StateValue(expr(p), true));
   add_volatile_input(val->getType(), StateValue(v), inputs, ptr_inputs);
-  s.addVolatileEvent(volatile_kind("store", *ptr, val->getType()),
+  s.addVolatileEvent(volatile_kind("store",
+                                   { ptr->getType(), val->getType() }),
                      std::move(inputs), std::move(ptr_inputs), Type::voidTy);
   s.getMemory().volatileStore(p, v, val->getType(), align, s.getUndefVars());
   return {};
@@ -4605,7 +4614,9 @@ StateValue Memset::toSMT(State &s) const {
   // The detailed access behavior of volatile memsets is not specified.
   // We model it as a single volatile event followed by a regular memset.
   if (is_volatile)
-    s.addVolatileEvent("memset", { sval, { expr(nbytes), true } },
+    s.addVolatileEvent(volatile_kind("memset",
+                                     { ptr->getType(), bytes->getType() }),
+                       { sval, { expr(nbytes), true } },
                        { StateValue(expr(vptr), true) }, Type::voidTy);
 
   s.getMemory().memset(vptr, sval, nbytes, align, s.getUndefVars());
@@ -4756,7 +4767,10 @@ StateValue Memcpy::toSMT(State &s) const {
   // See comment in Memset::toSMT.
   expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
   if (is_volatile)
-    s.addVolatileEvent(move ? "memmove" : "memcpy", { { expr(nbytes), true } },
+    s.addVolatileEvent(volatile_kind(move ? "memmove" : "memcpy",
+                                     { dst->getType(), src->getType(),
+                                       bytes->getType() }),
+                       { { expr(nbytes), true } },
                        { StateValue(expr(vdst), true),
                          StateValue(expr(vsrc), true) },
                        Type::voidTy);
