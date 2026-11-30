@@ -35,6 +35,7 @@ bool has_int2ptr = true;
 bool has_alloca = true;
 bool has_fncall = true;
 bool has_write_fncall = true;
+bool has_volatile = true;
 bool has_nocapture = true;
 bool has_noread = true;
 bool has_nowrite = true;

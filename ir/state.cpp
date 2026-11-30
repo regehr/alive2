@@ -1360,6 +1360,17 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
 
   analysis.ranges_fn_calls.inc(trace, memaccess);
 
+  // A function that may access inaccessible memory may perform volatile
+  // accesses, so it is part of the volatile trace as well. This ensures
+  // volatile accesses aren't reordered with such calls.
+  if (has_volatile && trace != volatile_trace_name &&
+      (!memaccess.canRead(MemoryAccess::Inaccessible).isFalse() ||
+       !memaccess.canWrite(MemoryAccess::Inaccessible).isFalse())) {
+    MemoryAccess access;
+    access.setCanOnlyWrite(MemoryAccess::Inaccessible);
+    analysis.ranges_fn_calls.inc(volatile_trace_name, access);
+  }
+
   return retval;
 }
 

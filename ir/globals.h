@@ -72,6 +72,9 @@ extern bool has_fncall;
 // has a function call that writes to global memory (not-inaccessible only)
 extern bool has_write_fncall;
 
+/// Whether there is a volatile memory access
+extern bool has_volatile;
+
 /// Whether any function argument (not function call arg) has the attribute
 extern bool has_nocapture;
 extern bool has_noread;
