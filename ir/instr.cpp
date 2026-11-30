@@ -4408,16 +4408,60 @@ void Load::rauw(const Value &what, Value &with) {
 }
 
 void Load::print(ostream &os) const {
-  os << getName() << " = load " << getType() << ", " << *ptr
-     << ", align " << align;
+  os << getName() << " = load " << (is_volatile ? "volatile " : "")
+     << getType() << ", " << *ptr << ", align " << align;
+}
+
+// Splits a value into the inputs of a volatile event.
+static void add_volatile_input(const Type &ty, StateValue &&val,
+                               vector<StateValue> &inputs,
+                               vector<PtrInput> &ptr_inputs) {
+  if (auto agg = ty.getAsAggregateType()) {
+    for (unsigned i = 0, e = agg->numElementsConst(); i != e; ++i) {
+      if (!agg->isPadding(i))
+        add_volatile_input(agg->getChild(i), agg->extract(val, i), inputs,
+                           ptr_inputs);
+    }
+    return;
+  }
+  if (ty.isPtrType())
+    ptr_inputs.emplace_back(std::move(val));
+  else
+    inputs.emplace_back(std::move(val));
+}
+
+static string volatile_kind(const char *op, const Value &ptr, const Type &ty) {
+  ostringstream os;
+  os << op << '#' << ptr.getType() << '#' << ty;
+  return std::move(os).str();
 }
 
 StateValue Load::toSMT(State &s) const {
-  auto &p = s.getWellDefinedPtr(*ptr);
+  // copy: the volatile event below may overwrite temporaries
+  expr p = s.getWellDefinedPtr(*ptr);
   check_can_load(s, p);
-  auto [sv, ub] = s.getMemory().load(p, getType(), align);
-  s.addUB(std::move(ub));
-  return sv;
+
+  if (!is_volatile) {
+    auto [sv, ub] = s.getMemory().load(p, getType(), align);
+    s.addUB(std::move(ub));
+    return sv;
+  }
+
+  // The result of a volatile load is target-specific, even for regular
+  // memory: e.g., an interrupt handler may have changed it. Hence, it is given
+  // by the volatile event.
+  // The memory contents are an input of the event so that stores to this
+  // location cannot be moved across the volatile load.
+  auto [sv, deref] = s.getMemory().volatileLoad(p, getType(), align);
+  vector<StateValue> inputs;
+  vector<PtrInput> ptr_inputs;
+  ptr_inputs.emplace_back(StateValue(expr(p), true));
+  add_volatile_input(getType(),
+                     StateValue::mkIf(deref, sv, getType().getDummyValue(false)),
+                     inputs, ptr_inputs);
+  return s.addVolatileEvent(volatile_kind("load", *ptr, getType()),
+                            std::move(inputs), std::move(ptr_inputs),
+                            getType());
 }
 
 expr Load::getTypeConstraints(const Function &f) const {
@@ -4426,7 +4470,8 @@ expr Load::getTypeConstraints(const Function &f) const {
 }
 
 unique_ptr<Instr> Load::dup(Function &f, const string &suffix) const {
-  return make_unique<Load>(getType(), getName() + suffix, *ptr, align);
+  return make_unique<Load>(getType(), getName() + suffix, *ptr, align,
+                           is_volatile);
 }
 
 
@@ -4455,7 +4500,8 @@ void Store::rauw(const Value &what, Value &with) {
 }
 
 void Store::print(ostream &os) const {
-  os << "store " << *val << ", " << *ptr << ", align " << align;
+  os << "store " << (is_volatile ? "volatile " : "") << *val << ", " << *ptr
+     << ", align " << align;
 }
 
 StateValue Store::toSMT(State &s) const {
@@ -4467,10 +4513,25 @@ StateValue Store::toSMT(State &s) const {
     return {};
   }
 
-  auto &p = s.getWellDefinedPtr(*ptr);
+  // copies: the volatile event below may overwrite temporaries
+  expr p = s.getWellDefinedPtr(*ptr);
   check_can_store(s, p);
-  auto &v = s[*val];
-  s.getMemory().store(p, v, val->getType(), align, s.getUndefVars());
+  StateValue v = s[*val];
+
+  if (!is_volatile) {
+    s.getMemory().store(p, v, val->getType(), align, s.getUndefVars());
+    return {};
+  }
+
+  // The event goes first: if the volatile store traps, memory is unchanged.
+  // A volatile store to regular memory writes the value as usual.
+  vector<StateValue> inputs;
+  vector<PtrInput> ptr_inputs;
+  ptr_inputs.emplace_back(StateValue(expr(p), true));
+  add_volatile_input(val->getType(), StateValue(v), inputs, ptr_inputs);
+  s.addVolatileEvent(volatile_kind("store", *ptr, val->getType()),
+                     std::move(inputs), std::move(ptr_inputs), Type::voidTy);
+  s.getMemory().volatileStore(p, v, val->getType(), align, s.getUndefVars());
   return {};
 }
 
@@ -4479,7 +4540,7 @@ expr Store::getTypeConstraints(const Function &f) const {
 }
 
 unique_ptr<Instr> Store::dup(Function &f, const string &suffix) const {
-  return make_unique<Store>(*ptr, *val, align);
+  return make_unique<Store>(*ptr, *val, align, is_volatile);
 }
 
 
@@ -4512,8 +4573,8 @@ void Memset::rauw(const Value &what, Value &with) {
 }
 
 void Memset::print(ostream &os) const {
-  os << tci << "memset " << *ptr << " align " << align << ", " << *val << ", "
-     << *bytes;
+  os << tci << "memset " << (is_volatile ? "volatile " : "") << *ptr
+     << " align " << align << ", " << *val << ", " << *bytes;
 }
 
 StateValue Memset::toSMT(State &s) const {
@@ -4535,8 +4596,16 @@ StateValue Memset::toSMT(State &s) const {
   check_can_store(s, vptr);
   tci.check(s, *this, { vptr });
 
-  s.getMemory().memset(vptr, s[*val].zextOrTrunc(8), vbytes, align,
-                       s.getUndefVars());
+  auto sval = s[*val].zextOrTrunc(8);
+  expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
+
+  // The detailed access behavior of volatile memsets is not specified.
+  // We model it as a single volatile event followed by a regular memset.
+  if (is_volatile)
+    s.addVolatileEvent("memset", { sval, { expr(nbytes), true } },
+                       { StateValue(expr(vptr), true) }, Type::voidTy);
+
+  s.getMemory().memset(vptr, sval, nbytes, align, s.getUndefVars());
   return {};
 }
 
@@ -4547,7 +4616,7 @@ expr Memset::getTypeConstraints(const Function &f) const {
 }
 
 unique_ptr<Instr> Memset::dup(Function &f, const string &suffix) const {
-  return make_unique<Memset>(*ptr, *val, *bytes, align, tci);
+  return make_unique<Memset>(*ptr, *val, *bytes, align, tci, is_volatile);
 }
 
 
@@ -4645,7 +4714,8 @@ void Memcpy::rauw(const Value &what, Value &with) {
 }
 
 void Memcpy::print(ostream &os) const {
-  os << tci << (move ? "memmove " : "memcpy ") << *dst << " align " << align_dst
+  os << tci << (move ? "memmove " : "memcpy ")
+     << (is_volatile ? "volatile " : "") << *dst << " align " << align_dst
      << ", " << *src << " align " << align_src << ", " << *bytes;
 }
 
@@ -4680,7 +4750,15 @@ StateValue Memcpy::toSMT(State &s) const {
   check_can_store(s, vdst);
   tci.check(s, *this, { vsrc, vdst });
 
-  s.getMemory().memcpy(vdst, vsrc, vbytes, align_dst, align_src, move);
+  // See comment in Memset::toSMT.
+  expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
+  if (is_volatile)
+    s.addVolatileEvent(move ? "memmove" : "memcpy", { { expr(nbytes), true } },
+                       { StateValue(expr(vdst), true),
+                         StateValue(expr(vsrc), true) },
+                       Type::voidTy);
+
+  s.getMemory().memcpy(vdst, vsrc, nbytes, align_dst, align_src, move);
   return {};
 }
 
@@ -4692,7 +4770,8 @@ expr Memcpy::getTypeConstraints(const Function &f) const {
 
 unique_ptr<Instr> Memcpy::dup(Function &f, const string &suffix) const {
   return
-    make_unique<Memcpy>(*dst, *src, *bytes, align_dst, align_src, move, tci);
+    make_unique<Memcpy>(*dst, *src, *bytes, align_dst, align_src, move, tci,
+                        is_volatile);
 }
 
 

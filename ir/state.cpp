@@ -731,12 +731,15 @@ void State::copyUBFrom(const BasicBlock &bb) {
 
   // Time-travel UB: anything that happens before a possibly non-returning call
   // can be moved up to the entry of the BB.
+  // Volatile accesses may trap, so they behave like non-returning calls.
   const Value *before_call = nullptr;
   for (auto &i : bb.instrs()) {
     if (auto *call = dynamic_cast<const FnCall*>(&i)) {
       if (!call->hasAttribute(FnAttrs::WillReturn))
         break;
     }
+    if (auto *mi = dynamic_cast<const MemInstr*>(&i); mi && mi->isVolatile())
+      break;
     before_call = &i;
   }
   if (!before_call)
@@ -1092,7 +1095,11 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
                  vector<PtrInput> &&ptr_inputs,
                  const Type &out_type, StateValue &&ret_arg,
                  const Type *ret_arg_ty, vector<StateValue> &&ret_args,
-                 const FnAttrs &attrs, unsigned indirect_call_hash) {
+                 const FnAttrs &attrs, unsigned indirect_call_hash,
+                 const string *trace_name, bool may_ub) {
+  // Calls with the same trace name share the inaccessible memory block and
+  // the call counter. By default, each function has its own trace.
+  const string &trace = trace_name ? *trace_name : name;
   bool noret   = attrs.has(FnAttrs::NoReturn);
   bool willret = attrs.has(FnAttrs::WillReturn);
   bool noundef = attrs.has(FnAttrs::NoUndef);
@@ -1172,7 +1179,7 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
   if (!memaccess.canOnlyRead(MemoryAccess::Inaccessible).isFalse() ||
       !memaccess.canOnlyWrite(MemoryAccess::Inaccessible).isFalse())
     inaccessible_bid
-      = inaccessiblemem_bids.try_emplace(name, inaccessiblemem_bids.size())
+      = inaccessiblemem_bids.try_emplace(trace, inaccessiblemem_bids.size())
                             .first->second;
 
   ValueAnalysis::FnCallRanges call_ranges;
@@ -1180,7 +1187,7 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
       !memaccess.canRead(MemoryAccess::Errno).isFalse() ||
       !memaccess.canRead(MemoryAccess::Other).isFalse())
     call_ranges = memaccess.canOnlyRead(MemoryAccess::Inaccessible).isTrue()
-                    ? analysis.ranges_fn_calls.project(name)
+                    ? analysis.ranges_fn_calls.project(trace)
                     : analysis.ranges_fn_calls;
 
   call_ranges.keep_only_writes();
@@ -1263,7 +1270,10 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
       }
 
       I->second
-        = { std::move(output), expr::mkFreshVar((name + "#ub").c_str(), false),
+        = { std::move(output),
+            // the condition under which the call is well defined
+            may_ub ? expr::mkFreshVar((name + "#ub").c_str(), false)
+                   : expr(true),
             (noret || willret)
               ? expr(noret)
               : expr::mkFreshVar((name + "#noreturn").c_str(), false),
@@ -1292,7 +1302,7 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
     ChoiceExpr<FnCallOutput> data;
 
     for (auto &[in, out] : fn_call_data[name]) {
-      auto refined = in.refinedBy(*this, name, inaccessible_bid, inputs,
+      auto refined = in.refinedBy(*this, trace, inaccessible_bid, inputs,
                                   ptr_inputs, call_ranges, memory, memaccess,
                                   noret, willret);
       data.add(ret_arg_ty ? out.replace(ret_arg) : out, std::move(refined));
@@ -1348,9 +1358,25 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
     }
   }
 
-  analysis.ranges_fn_calls.inc(name, memaccess);
+  analysis.ranges_fn_calls.inc(trace, memaccess);
 
   return retval;
+}
+
+const string State::volatile_trace_name = "#volatile";
+
+StateValue State::addVolatileEvent(const string &kind,
+                                   vector<StateValue> &&inputs,
+                                   vector<PtrInput> &&ptr_inputs,
+                                   const Type &out_type) {
+  // Volatile accesses only touch the volatile trace. Any effect on the
+  // accessed memory location is done by the caller.
+  FnAttrs attrs;
+  attrs.mem.setCanOnlyAccess(MemoryAccess::Inaccessible);
+  attrs.set(FnAttrs::NoFree);
+  return addFnCall(volatile_trace_name + '#' + kind, std::move(inputs),
+                   std::move(ptr_inputs), out_type, {}, nullptr, {}, attrs, 0,
+                   &volatile_trace_name, /*may_ub=*/false);
 }
 
 void State::doesApproximation(string &&name, optional<expr> e,

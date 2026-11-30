@@ -1277,8 +1277,8 @@ DataType Memory::data_type(const vector<pair<unsigned, expr>> &data,
 void Memory::store(const Pointer &ptr,
                    const vector<pair<unsigned, expr>> &data,
                    const set<expr> &undef, uint64_t align,
-                   DataType orig_type) {
-  if (data.empty())
+                   DataType orig_type, const expr &guard) {
+  if (data.empty() || guard.isFalse())
     return;
 
   for (auto &[offset, val] : data) {
@@ -1292,7 +1292,8 @@ void Memory::store(const Pointer &ptr,
   auto stored_ty_full = DataType(data_type(data, true) & orig_type);
 
   auto fn = [&](MemBlock &blk, const Pointer &ptr, unsigned bid, bool local,
-                expr &&cond) {
+                expr &&cond0) {
+    expr cond = cond0 && guard;
     auto mem = blk.val;
 
     uint64_t blk_size;
@@ -2490,6 +2491,36 @@ StateValue Memory::load(const Pointer &ptr, const Type &type, set<expr> &undef,
   }
 
   return val;
+}
+
+pair<StateValue, expr>
+Memory::volatileLoad(const expr &p, const Type &type, uint64_t align) {
+  assert(!memory_unused());
+  Pointer ptr(*this, p);
+  auto [deref, aligned]
+    = ptr.isDereferenceable(getStoreByteSize(type), align, false);
+  expr ok = deref() && aligned;
+  if (ok.isFalse())
+    return { type.getDummyValue(false), std::move(ok) };
+
+  set<expr> undef_vars;
+  auto ret = load(ptr, type, undef_vars, align);
+  return { state->rewriteUndef(std::move(ret), undef_vars), std::move(ok) };
+}
+
+expr Memory::volatileStore(const expr &p, const StateValue &v,
+                           const Type &type, uint64_t align,
+                           const set<expr> &undef_vars) {
+  assert(!memory_unused());
+  Pointer ptr(*this, p);
+  auto [deref, aligned]
+    = ptr.isDereferenceable(getStoreByteSize(type), align, true);
+  expr ok = deref() && aligned;
+
+  vector<pair<unsigned, expr>> to_store;
+  store(v, type, 0, to_store);
+  store(ptr, to_store, undef_vars, align, DATA_ANY, ok);
+  return ok;
 }
 
 pair<StateValue, pair<AndExpr, expr>>

@@ -251,7 +251,8 @@ class Memory {
   void store(const Pointer &ptr,
              const std::vector<std::pair<unsigned, smt::expr>> &data,
              const std::set<smt::expr> &undef, uint64_t align,
-             DataType orig_type = DATA_ANY);
+             DataType orig_type = DATA_ANY,
+             const smt::expr &guard = true);
   void store(const StateValue &val, const Type &type, unsigned offset,
              std::vector<std::pair<unsigned, smt::expr>> &data);
 
@@ -359,6 +360,14 @@ public:
   void free(const StateValue &ptr, bool unconstrained);
 
   static unsigned getStoreByteSize(const Type &ty);
+  // Volatile accesses never trigger UB. Memory is only accessed if ptr is
+  // dereferenceable; the returned expression tells whether that's the case.
+  std::pair<StateValue, smt::expr>
+    volatileLoad(const smt::expr &ptr, const Type &type, uint64_t align);
+  smt::expr volatileStore(const smt::expr &ptr, const StateValue &val,
+                          const Type &type, uint64_t align,
+                          const std::set<smt::expr> &undef_vars);
+
   void store(const smt::expr &ptr, const StateValue &val, const Type &type,
              uint64_t align, const std::set<smt::expr> &undef_vars);
   std::pair<StateValue, std::pair<smt::AndExpr, smt::expr>>

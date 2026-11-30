@@ -728,6 +728,9 @@ public:
   // already contains the offset.
   virtual uint64_t getMaxGEPOffset() const = 0;
 
+  // Whether this is a volatile memory access.
+  virtual bool isVolatile() const { return false; }
+
   struct ByteAccessInfo {
     bool doesIntLoad = false;
     bool doesIntStore = false;
@@ -971,13 +974,17 @@ public:
 class Load final : public MemInstr {
   Value *ptr;
   uint64_t align;
+  bool is_volatile;
 public:
-  Load(Type &type, std::string &&name, Value &ptr, uint64_t align)
-    : MemInstr(type, std::move(name)), ptr(&ptr), align(align) {}
+  Load(Type &type, std::string &&name, Value &ptr, uint64_t align,
+       bool is_volatile = false)
+    : MemInstr(type, std::move(name)), ptr(&ptr), align(align),
+      is_volatile(is_volatile) {}
 
   Value& getPtr() const { return *ptr; }
   uint64_t getAlign() const { return align; }
   void setAlign(uint64_t align) { this->align = align; }
+  bool isVolatile() const override { return is_volatile; }
 
   std::pair<uint64_t, uint64_t> getMaxAllocSize() const override;
   uint64_t getMaxAccessSize() const override;
@@ -998,14 +1005,17 @@ public:
 class Store final : public MemInstr {
   Value *ptr, *val;
   uint64_t align;
+  bool is_volatile;
 public:
-  Store(Value &ptr, Value &val, uint64_t align)
-    : MemInstr(Type::voidTy, "store"), ptr(&ptr), val(&val), align(align) {}
+  Store(Value &ptr, Value &val, uint64_t align, bool is_volatile = false)
+    : MemInstr(Type::voidTy, "store"), ptr(&ptr), val(&val), align(align),
+      is_volatile(is_volatile) {}
 
   Value& getValue() const { return *val; }
   Value& getPtr() const { return *ptr; }
   uint64_t getAlign() const { return align; }
   void setAlign(uint64_t align) { this->align = align; }
+  bool isVolatile() const override { return is_volatile; }
 
   std::pair<uint64_t, uint64_t> getMaxAllocSize() const override;
   uint64_t getMaxAccessSize() const override;
@@ -1028,16 +1038,19 @@ class Memset final : public MemInstr {
   Value *ptr, *val, *bytes;
   uint64_t align;
   TailCallInfo tci;
+  bool is_volatile;
 
 public:
-  Memset(Value &ptr, Value &val, Value &bytes, uint64_t align, TailCallInfo tci)
+  Memset(Value &ptr, Value &val, Value &bytes, uint64_t align, TailCallInfo tci,
+         bool is_volatile = false)
       : MemInstr(Type::voidTy, "memset"), ptr(&ptr), val(&val), bytes(&bytes),
-        align(align), tci(tci) {}
+        align(align), tci(tci), is_volatile(is_volatile) {}
 
   Value& getPtr() const { return *ptr; }
   Value& getBytes() const { return *bytes; }
   uint64_t getAlign() const { return align; }
   void setAlign(uint64_t align) { this->align = align; }
+  bool isVolatile() const override { return is_volatile; }
 
   std::pair<uint64_t, uint64_t> getMaxAllocSize() const override;
   uint64_t getMaxAccessSize() const override;
@@ -1087,12 +1100,15 @@ class Memcpy final : public MemInstr {
   uint64_t align_dst, align_src;
   bool move;
   TailCallInfo tci;
+  bool is_volatile;
 
 public:
   Memcpy(Value &dst, Value &src, Value &bytes, uint64_t align_dst,
-         uint64_t align_src, bool move, TailCallInfo tci)
+         uint64_t align_src, bool move, TailCallInfo tci,
+         bool is_volatile = false)
       : MemInstr(Type::voidTy, "memcpy"), dst(&dst), src(&src), bytes(&bytes),
-        align_dst(align_dst), align_src(align_src), move(move), tci(tci) {}
+        align_dst(align_dst), align_src(align_src), move(move), tci(tci),
+        is_volatile(is_volatile) {}
 
   Value& getSrc() const { return *src; }
   Value& getDst() const { return *dst; }
@@ -1102,6 +1118,7 @@ public:
   void setSrcAlign(uint64_t align) { align_src = align; }
   void setDstAlign(uint64_t align) { align_dst = align; }
   bool isMove() const { return move; }
+  bool isVolatile() const override { return is_volatile; }
 
   std::pair<uint64_t, uint64_t> getMaxAllocSize() const override;
   uint64_t getMaxAccessSize() const override;

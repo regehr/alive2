@@ -885,7 +885,10 @@ expr Pointer::isWritable() const {
   if (has_null_block && null_is_dereferenceable)
     non_local |= bid == 0;
 
-  non_local &= expr::mkUF("#is_writable", {bid}, expr(false));
+  // Non-constant globals are writable; other blocks (e.g., those pointed to by
+  // inputs) may not be.
+  non_local &= isWritableGlobal() ||
+               expr::mkUF("#is_writable", {bid}, expr(false));
 
   // check for non-writable byval blocks (which are non-local)
   for (auto [byval, is_const] : m.byval_blks) {

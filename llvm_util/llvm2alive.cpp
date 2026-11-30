@@ -498,20 +498,18 @@ public:
     auto ptr = get_operand(i.getRawDest());
     auto val = get_operand(i.getValue());
     auto bytes = get_operand(i.getLength());
-    // TODO: add isvolatile
     if (!ptr || !val || !bytes)
       return error(i);
 
     return make_unique<Memset>(*ptr, *val, *bytes,
                                i.getDestAlign().valueOrOne().value(),
-                               parse_fn_tailcall(i));
+                               parse_fn_tailcall(i), i.isVolatile());
   }
 
   RetTy visitMemTransferInst(llvm::MemTransferInst &i) {
     auto dst = get_operand(i.getRawDest());
     auto src = get_operand(i.getRawSource());
     auto bytes = get_operand(i.getLength());
-    // TODO: add isvolatile
     if (!dst || !src || !bytes)
       return error(i);
 
@@ -519,7 +517,7 @@ public:
                                i.getDestAlign().valueOrOne().value(),
                                i.getSourceAlign().valueOrOne().value(),
                                isa<llvm::MemMoveInst>(&i),
-                               parse_fn_tailcall(i));
+                               parse_fn_tailcall(i), i.isVolatile());
   }
 
   RetTy visitICmpInst(llvm::ICmpInst &i) {
@@ -682,24 +680,25 @@ public:
   }
 
   RetTy visitLoadInst(llvm::LoadInst &i) {
-    // TODO: Add support for isVolatile(), getOrdering()
-    if (!i.isSimple())
+    // TODO: Add support for getOrdering()
+    if (i.isAtomic())
       return error(i);
     PARSE_UNOP();
-    return
-      make_unique<Load>(*ty, value_name(i), *val, alignment(i, i.getType()));
+    return make_unique<Load>(*ty, value_name(i), *val,
+                             alignment(i, i.getType()), i.isVolatile());
   }
 
   RetTy visitStoreInst(llvm::StoreInst &i) {
-    // TODO: Add support for isVolatile(), getOrdering()
-    if (!i.isSimple())
+    // TODO: Add support for getOrdering()
+    if (i.isAtomic())
       return error(i);
     auto val = get_operand(i.getValueOperand());
     auto ptr = get_operand(i.getPointerOperand());
     if (!val || !ptr)
       return error(i);
     return make_unique<Store>(*ptr, *val,
-                              alignment(i, i.getValueOperand()->getType()));
+                              alignment(i, i.getValueOperand()->getType()),
+                              i.isVolatile());
   }
 
   RetTy visitPHINode(llvm::PHINode &i) {

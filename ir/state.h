@@ -314,7 +314,19 @@ public:
               const Type &out_type,
               StateValue &&ret_arg, const Type *ret_arg_ty,
               std::vector<StateValue> &&ret_args, const FnAttrs &attrs,
-              unsigned indirect_call_hash);
+              unsigned indirect_call_hash,
+              const std::string *trace_name = nullptr, bool may_ub = true);
+
+  // Volatile accesses are modeled as calls to opaque functions that share a
+  // single trace (an inaccessible memory block). Thus, the number and order
+  // of volatile accesses must be preserved. Volatile accesses may trap,
+  // but they never trigger UB.
+  // kind identifies the shape of the access (e.g., load + type).
+  StateValue addVolatileEvent(const std::string &kind,
+                              std::vector<StateValue> &&inputs,
+                              std::vector<PtrInput> &&ptr_inputs,
+                              const Type &out_type);
+  static const std::string volatile_trace_name;
 
   auto& getVarArgsData() { return var_args_data.data; }
 

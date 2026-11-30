@@ -334,6 +334,12 @@ static bool error(Errors &errs, State &src_state, State &tgt_state,
         }
       }
 
+      if (auto mi = dynamic_cast<const MemInstr*>(var);
+          mi && mi->isVolatile() && m.eval(val.return_domain).isFalse()) {
+        s << *var << " = volatile access trapped!\n";
+        break;
+      }
+
       if (auto call = dynamic_cast<const FnCall*>(var)) {
         if (m.eval(val.return_domain).isFalse()) {
           s << *var << " = function did not return!\n";
@@ -939,7 +945,10 @@ static unsigned returns_nonlocal(const Instr &inst,
     rets_nonloc = true;
   }
   else if (auto load = dynamic_cast<const Load *>(&inst)) {
-    if (may_be_nonlocal(&load->getPtr())) {
+    // volatile loads return fresh values, like function calls
+    if (load->isVolatile()) {
+      rets_nonloc = true;
+    } else if (may_be_nonlocal(&load->getPtr())) {
       rets_nonloc = cache.emplace(collect_gep_offsets(load->getPtr())).second;
     }
   }
@@ -1189,6 +1198,15 @@ static void calculateAndInitConstants(Transform &t) {
       }
 
       if (auto *mi = dynamic_cast<const MemInstr *>(&i)) {
+        // Volatile accesses are encoded as calls that share a single
+        // inaccessible memory block.
+        if (mi->isVolatile()) {
+          has_fncall = true;
+          if (inaccessiblememonly_fns.emplace(State::volatile_trace_name)
+                .second)
+            ++num_inaccessiblememonly_fns;
+        }
+
         auto [alloc, align] = mi->getMaxAllocSize();
         max_alloc_size      = max(max_alloc_size, alloc);
         loc_alloc_aligned_size = add_saturate(loc_alloc_aligned_size,
