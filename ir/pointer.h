@@ -160,8 +160,11 @@ public:
   Pointer setIsBasedOnArg() const;
 
   smt::expr refined(const Pointer &other) const;
+  // volatile: the pointer is the address of a volatile access, which only
+  // touches the accessed bytes, not the whole object
   smt::expr fninputRefined(const Pointer &other, std::set<smt::expr> &undef,
-                           const smt::expr &byval_bytes) const;
+                           const smt::expr &byval_bytes,
+                           bool is_volatile = false) const;
 
   const Memory& getMemory() const { return m; }
 

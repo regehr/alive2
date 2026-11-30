@@ -847,7 +847,7 @@ expr Pointer::refined(const Pointer &other) const {
 }
 
 expr Pointer::fninputRefined(const Pointer &other, set<expr> &undef,
-                             const expr &byval_bytes) const {
+                             const expr &byval_bytes, bool is_volatile) const {
   bool is_asm = other.m.isAsmMode();
   auto [p1l, d1] = toLogicalLocal();
   auto [p2l, d2] = other.toLogicalLocal();
@@ -856,8 +856,13 @@ expr Pointer::fninputRefined(const Pointer &other, set<expr> &undef,
   if (!byval_bytes.isZero())
     return true;
 
+  // A volatile access only touches the accessed bytes, not the whole object,
+  // and the address of a local isn't observable. Hence, stack objects may be
+  // shrunk, split, or rebased (e.g., by SROA). If the accessed bytes change,
+  // later reads of them differ (plain loads trigger UB, volatile loads pass a
+  // different value to their event).
   expr local = d2 && (p2l.isLocal() || p2l.isByval()) &&
-               at_least_same_offseting(p1l, p2l, false);
+               at_least_same_offseting(p1l, p2l, is_volatile);
 
   if (is_asm)
     local &= isLogical() == other.isLogical();

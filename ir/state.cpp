@@ -1007,7 +1007,8 @@ expr State::FnCallInput::refinedBy(
     auto &ptr2 = args_ptr2[i];
     expr eq_val = Pointer(m, ptr1.val.value)
                     .fninputRefined(Pointer(m2, ptr2.val.value),
-                                    undef_vars, ptr2.byval);
+                                    undef_vars, ptr2.byval,
+                                    callee == State::volatile_trace_name);
     refines.add(ptr1.val.non_poison.implies(ptr2.val.non_poison &&
                                             eq_val &&
                                             ptr1.implies_attrs(ptr2)));
