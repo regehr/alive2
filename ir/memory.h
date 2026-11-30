@@ -260,7 +260,12 @@ class Memory {
                    const smt::expr &bytes,
                    const std::vector<std::pair<unsigned, smt::expr>> &data,
                    const std::set<smt::expr> &undef, uint64_t align,
-                   bool full_write = false, DataType orig_type = DATA_ANY);
+                   bool full_write = false, DataType orig_type = DATA_ANY,
+                   const smt::expr &guard = true);
+  void memcpy(Pointer &dst, Pointer &src, const smt::expr &bytesize,
+              uint64_t align_dst, uint64_t align_src,
+              const smt::expr &guard, const smt::expr &src_ok,
+              const smt::expr &token);
 
   // to implement the 'initializes' parameter attribute
   smt::expr hasStored(const Pointer &p, const smt::expr &bytes) const;
@@ -380,7 +385,7 @@ public:
   void memset(const smt::expr &ptr, const StateValue &val,
               const smt::expr &bytesize, uint64_t align,
               const std::set<smt::expr> &undef_vars, bool deref_check = true,
-              bool full_write = false);
+              bool full_write = false, const smt::expr &guard = true);
 
   void memset_pattern(const smt::expr &ptr, const smt::expr &pattern,
                       const smt::expr &bytesize, unsigned pattern_length);
@@ -388,6 +393,19 @@ public:
   void memcpy(const smt::expr &dst, const smt::expr &src,
               const smt::expr &bytesize, uint64_t align_dst, uint64_t align_src,
               bool move);
+
+  // Like the volatile loads and stores, these never trigger UB due to
+  // non-dereferenceable pointers, and they only write to dst if it is
+  // dereferenceable.
+  void volatileMemset(const smt::expr &ptr, const StateValue &val,
+                      const smt::expr &bytesize, uint64_t align,
+                      const std::set<smt::expr> &undef_vars);
+  // If src is not dereferenceable, the bytes written to dst are
+  // target-specific. They are a function of token, an output of the volatile
+  // event, so that they are the same in source and target.
+  void volatileMemcpy(const smt::expr &dst, const smt::expr &src,
+                      const smt::expr &bytesize, uint64_t align_dst,
+                      uint64_t align_src, bool move, const smt::expr &token);
 
   // full copy of memory blocks
   void copy(const Pointer &src, const Pointer &dst);

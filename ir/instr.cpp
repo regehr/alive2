@@ -4611,15 +4611,19 @@ StateValue Memset::toSMT(State &s) const {
   auto sval = s[*val].zextOrTrunc(8);
   expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
 
-  // The detailed access behavior of volatile memsets is not specified.
-  // We model it as a single volatile event followed by a regular memset.
-  if (is_volatile)
-    s.addVolatileEvent(volatile_kind("memset",
-                                     { ptr->getType(), bytes->getType() }),
-                       { sval, { expr(nbytes), true } },
-                       { StateValue(expr(vptr), true) }, Type::voidTy);
+  if (!is_volatile) {
+    s.getMemory().memset(vptr, sval, nbytes, align, s.getUndefVars());
+    return {};
+  }
 
-  s.getMemory().memset(vptr, sval, nbytes, align, s.getUndefVars());
+  // The detailed access behavior of volatile memsets is not specified.
+  // We model it as a single volatile event followed by a memset that, like
+  // a volatile store, only writes if dst is dereferenceable.
+  s.addVolatileEvent(volatile_kind("memset",
+                                   { ptr->getType(), bytes->getType() }),
+                     { sval, { expr(nbytes), true } },
+                     { StateValue(expr(vptr), true) }, Type::voidTy);
+  s.getMemory().volatileMemset(vptr, sval, nbytes, align, s.getUndefVars());
   return {};
 }
 
@@ -4764,18 +4768,26 @@ StateValue Memcpy::toSMT(State &s) const {
   check_can_store(s, vdst);
   tci.check(s, *this, { vsrc, vdst });
 
-  // See comment in Memset::toSMT.
-  expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
-  if (is_volatile)
-    s.addVolatileEvent(volatile_kind(move ? "memmove" : "memcpy",
-                                     { dst->getType(), src->getType(),
-                                       bytes->getType() }),
-                       { { expr(nbytes), true } },
-                       { StateValue(expr(vdst), true),
-                         StateValue(expr(vsrc), true) },
-                       Type::voidTy);
+  if (!is_volatile) {
+    s.getMemory().memcpy(vdst, vsrc, vbytes, align_dst, align_src, move);
+    return {};
+  }
 
-  s.getMemory().memcpy(vdst, vsrc, nbytes, align_dst, align_src, move);
+  // See comment in Memset::toSMT. If src is not dereferenceable (e.g., it's
+  // MMIO), the copied bytes are target-specific. They are determined by a
+  // token returned by the event, so they match between source and target.
+  static IntType token_ty("i64", 64);
+  expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
+  auto token
+    = s.addVolatileEvent(volatile_kind(move ? "memmove" : "memcpy",
+                                       { dst->getType(), src->getType(),
+                                         bytes->getType() }),
+                         { { expr(nbytes), true } },
+                         { StateValue(expr(vdst), true),
+                           StateValue(expr(vsrc), true) },
+                         token_ty);
+  s.getMemory().volatileMemcpy(vdst, vsrc, nbytes, align_dst, align_src, move,
+                               token.value);
   return {};
 }
 

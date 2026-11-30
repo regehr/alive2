@@ -1346,8 +1346,11 @@ void Memory::storeLambda(const Pointer &ptr, const expr &offset,
                          const expr &bytes,
                          const vector<pair<unsigned, expr>> &data,
                          const set<expr> &undef, uint64_t align,
-                         bool full_write, DataType orig_type) {
+                         bool full_write, DataType orig_type,
+                         const expr &guard) {
   assert(!state->isInitializationPhase());
+  if (guard.isFalse())
+    return;
 
   bool val_no_offset = data.size() == 1 && !data[0].second.vars().count(offset);
   auto stored_ty = DataType(data_type(data, false) & orig_type);
@@ -1359,7 +1362,8 @@ void Memory::storeLambda(const Pointer &ptr, const expr &offset,
   }
 
   auto fn = [&](MemBlock &blk, const Pointer &ptr, unsigned bid, bool local,
-                expr &&cond) {
+                expr &&cond0) {
+    expr cond = cond0 && guard;
     auto orig_val = ::raw_load(blk.val, offset);
 
     // optimization: full rewrite
@@ -2547,7 +2551,7 @@ TypedByte Memory::raw_load(const Pointer &p) {
 
 void Memory::memset(const expr &p, const StateValue &val, const expr &bytesize,
                     uint64_t align, const set<expr> &undef_vars,
-                    bool deref_check, bool full_write) {
+                    bool deref_check, bool full_write, const expr &guard) {
   assert(!memory_unused());
   assert(!val.isValid() || val.bits() == 8);
   unsigned bytesz = bits_byte / 8;
@@ -2571,12 +2575,21 @@ void Memory::memset(const expr &p, const StateValue &val, const expr &bytesize,
     for (unsigned i = 0; i < n; i += bytesz) {
       to_store.emplace_back(i, raw_byte);
     }
-    store(ptr, to_store, undef_vars, align);
+    store(ptr, to_store, undef_vars, align, DATA_ANY, guard);
   } else {
     expr offset = expr::mkQVar(0, Pointer::bitsShortOffset());
     storeLambda(ptr, offset, bytesize, {{0, raw_byte}}, undef_vars, align,
-                full_write);
+                full_write, DATA_ANY, guard);
   }
+}
+
+void Memory::volatileMemset(const expr &p, const StateValue &val,
+                            const expr &bytesize, uint64_t align,
+                            const set<expr> &undef_vars) {
+  Pointer ptr(*this, p);
+  auto [deref, aligned] = ptr.isDereferenceable(bytesize, align, true, false);
+  memset(p, val, bytesize, align, undef_vars, false, false,
+         deref() && aligned);
 }
 
 void Memory::memset_pattern(const expr &ptr0, const expr &pattern0,
@@ -2619,17 +2632,54 @@ void Memory::memset_pattern(const expr &ptr0, const expr &pattern0,
 void Memory::memcpy(const expr &d, const expr &s, const expr &bytesize,
                     uint64_t align_dst, uint64_t align_src, bool is_move) {
   assert(!memory_unused());
-  unsigned bytesz = bits_byte / 8;
-
   Pointer dst(*this, d), src(*this, s);
   state->addUB(dst.isDereferenceable(bytesize, align_dst, true, false));
   state->addUB(src.isDereferenceable(bytesize, align_src, false, false));
   if (!is_move)
     src.isDisjointOrEqual(bytesize, dst, bytesize);
 
+  memcpy(dst, src, bytesize, align_dst, align_src, true, true, expr());
+}
+
+void Memory::volatileMemcpy(const expr &d, const expr &s, const expr &bytesize,
+                            uint64_t align_dst, uint64_t align_src,
+                            bool is_move, const expr &token) {
+  assert(!memory_unused());
+  Pointer dst(*this, d), src(*this, s);
+  auto [dst_deref, dst_aligned]
+    = dst.isDereferenceable(bytesize, align_dst, true, false);
+  auto [src_deref, src_aligned]
+    = src.isDereferenceable(bytesize, align_src, false, false);
+  // The overlap restriction is not about dereferenceability, so it stays.
+  if (!is_move)
+    src.isDisjointOrEqual(bytesize, dst, bytesize);
+
+  memcpy(dst, src, bytesize, align_dst, align_src, dst_deref() && dst_aligned,
+         src_deref() && src_aligned, token);
+}
+
+// Copies bytes from src to dst if guard holds. If src_ok doesn't hold, the
+// copied bytes are given by a function of token and the byte index instead.
+void Memory::memcpy(Pointer &dst, Pointer &src, const expr &bytesize,
+                    uint64_t align_dst, uint64_t align_src, const expr &guard,
+                    const expr &src_ok, const expr &token) {
+  unsigned bytesz = bits_byte / 8;
+
   // copy to itself
-  if ((src == dst).isTrue())
+  if ((src == dst).isTrue() || guard.isFalse())
     return;
+
+  // The fallback bytes are non-poison integers: target-specific data has no
+  // provenance.
+  auto fallback = [&](const expr &idx, expr &&byte, unsigned &type) {
+    if (src_ok.isTrue())
+      return std::move(byte);
+    expr val = expr::mkUF("#volatile_memcpy_byte", { token, idx },
+                          expr::mkUInt(0, bits_byte));
+    Byte int_byte(*this, { std::move(val), true }, 0, 0);
+    type |= DATA_INT;
+    return expr::mkIf(src_ok, byte, std::move(int_byte)());
+  };
 
   uint64_t n;
   if (bytesize.isUInt(n) && (n / bytesz) <= 4) {
@@ -2638,17 +2688,23 @@ void Memory::memcpy(const expr &d, const expr &s, const expr &bytesize,
     unsigned i = 0;
     unsigned type = DATA_NONE;
     for (auto &byte : load(src, n, undef, align_src)) {
-      to_store.emplace_back(i++ * bytesz, std::move(byte.byte)());
       type |= byte.type;
+      expr idx = expr::mkUInt(i >> Pointer::zeroBitsShortOffset(),
+                              Pointer::bitsShortOffset());
+      to_store.emplace_back(i, fallback(idx, std::move(byte.byte)(), type));
+      i += bytesz;
     }
-    store(dst, to_store, undef, align_dst, DataType(type));
+    store(dst, to_store, undef, align_dst, DataType(type), guard);
   } else {
     expr offset = expr::mkQVar(0, Pointer::bitsShortOffset());
-    Pointer ptr_src = src + (offset - dst.getShortOffset());
+    expr idx = offset - dst.getShortOffset();
+    Pointer ptr_src = src + idx;
     set<expr> undef;
     auto byte = raw_load(ptr_src, undef);
-    storeLambda(dst, offset, bytesize, {{0, std::move(byte.byte)()}}, undef,
-                align_dst, false, byte.type);
+    unsigned type = byte.type;
+    expr val = fallback(idx, std::move(byte.byte)(), type);
+    storeLambda(dst, offset, bytesize, {{0, std::move(val)}}, undef,
+                align_dst, false, DataType(type), guard);
   }
 }
 
