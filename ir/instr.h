@@ -1220,7 +1220,6 @@ public:
   uint64_t getAlign() const;
   bool isIndirect() const { return fnptr != nullptr; }
   void setTailCallSite(TailCallInfo tci) { this->tci = tci; }
-  // The name under which State records calls to this function.
   std::string getMangledName(bool indirect) const;
 
   std::pair<uint64_t, uint64_t> getMaxAllocSize() const override;
@@ -1355,6 +1354,64 @@ public:
     : Instr(type, std::move(name)), v1(&v1), v2(&v2), mask(std::move(mask)) {}
   
   const auto& getMask() const { return mask; }
+  std::vector<Value*> operands() const override;
+  bool propagatesPoison() const override;
+  bool hasSideEffects() const override;
+  void rauw(const Value &what, Value &with) override;
+  void print(std::ostream &os) const override;
+  StateValue toSMT(State &s) const override;
+  smt::expr getTypeConstraints(const Function &f) const override;
+  std::unique_ptr<Instr>
+    dup(Function &f, const std::string &suffix) const override;
+};
+
+
+class VectorInterleave final : public Instr {
+public:
+  enum Op { Interleave, Deinterleave };
+
+private:
+  std::vector<Value*> ops;
+  unsigned factor;
+  Op op;
+
+public:
+  VectorInterleave(Type &type, std::string &&name, std::vector<Value*> &&ops,
+                   unsigned factor, Op op)
+    : Instr(type, std::move(name)), ops(std::move(ops)), factor(factor),
+      op(op) {}
+
+  Op getOp() const { return op; }
+  unsigned getFactor() const { return factor; }
+  std::vector<Value*> operands() const override;
+  bool propagatesPoison() const override;
+  bool hasSideEffects() const override;
+  void rauw(const Value &what, Value &with) override;
+  void print(std::ostream &os) const override;
+  StateValue toSMT(State &s) const override;
+  smt::expr getTypeConstraints(const Function &f) const override;
+  std::unique_ptr<Instr>
+    dup(Function &f, const std::string &suffix) const override;
+};
+
+
+// llvm.vector.splice.left / llvm.vector.splice.right, which take a
+// (possibly non-constant) i32 offset
+class VectorSplice final : public Instr {
+public:
+  enum Dir { Left, Right };
+
+private:
+  Value *v1, *v2, *offset;
+  Dir dir;
+
+public:
+  VectorSplice(Type &type, std::string &&name, Value &v1, Value &v2,
+               Value &offset, Dir dir)
+    : Instr(type, std::move(name)), v1(&v1), v2(&v2), offset(&offset),
+      dir(dir) {}
+
+  Dir getDir() const { return dir; }
   std::vector<Value*> operands() const override;
   bool propagatesPoison() const override;
   bool hasSideEffects() const override;
