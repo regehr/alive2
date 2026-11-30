@@ -29,6 +29,10 @@ using namespace llvm;
 static constexpr int64_t CSR_VL = 0xC20;
 static constexpr int64_t CSR_VTYPE = 0xC21;
 static constexpr int64_t CSR_VLENB = 0xC22;
+// CSR numbers of the read-write fixed-point CSRs
+static constexpr int64_t CSR_VXSAT = 0x009;
+static constexpr int64_t CSR_VXRM = 0x00A;
+static constexpr int64_t CSR_VCSR = 0x00F;
 
 void riscv2llvm::vectorError(const string &msg) {
   out->flush();
@@ -853,13 +857,198 @@ void riscv2llvm::liftVIntBinary(VIntOp op) {
   if (isSat) {
     bool isAdd = op == VIntOp::SAddU || op == VIntOp::SAdd;
     auto wrapped = isAdd ? createAdd(a, b) : createSub(a, b);
-    auto sat = createAnd(createICmp(ICmpInst::ICMP_NE, res, wrapped),
-                         createActiveMask(mask, n));
-    auto any = createICmp(ICmpInst::ICMP_NE, createBitCast(sat, getIntTy(n)),
-                          getUnsignedIntConst(0, n));
-    auto vxsat = lookupVCSR(RISCV::VXSAT);
-    createStore(createOr(createLoad(getIntTy(1), vxsat), any), vxsat);
+    orIntoVXSAT(createICmp(ICmpInst::ICMP_NE, res, wrapped),
+                createActiveMask(mask, n));
   }
+}
+
+/*
+ * fixed-point support: the vxrm rounding mode and the sticky vxsat flag.
+ * both are unspecified on function entry and after a call
+ */
+
+// vxsat is sticky: set it if any lane in `saturated` is also in `active`,
+// and otherwise leave it alone
+void riscv2llvm::orIntoVXSAT(Value *saturated, Value *active) {
+  unsigned n = cast<FixedVectorType>(saturated->getType())->getNumElements();
+  auto sat = createAnd(saturated, active);
+  auto any = createICmp(ICmpInst::ICMP_NE, createBitCast(sat, getIntTy(n)),
+                        getUnsignedIntConst(0, n));
+  auto vxsat = lookupVCSR(RISCV::VXSAT);
+  createStore(createOr(createLoad(getIntTy(1), vxsat), any), vxsat);
+}
+
+/*
+ * roundoff_unsigned(v, d) / roundoff_signed(v, d) from the spec: v shifted
+ * right by d, plus a rounding increment r chosen by vxrm:
+ *
+ *   0 rnu  r = v[d-1]
+ *   1 rne  r = v[d-1] & (v[d-2:0] != 0 | v[d])
+ *   2 rdn  r = 0
+ *   3 rod  r = !v[d] & v[d-1:0] != 0
+ *
+ * bits below bit 0 are zero, so r = 0 when d = 0. `v` and `d` are vectors
+ * of the same iW type, and every lane of `d` must be less than W. the
+ * addition is done in W bits, so the caller has to make W wide enough for
+ * whatever overflow the instruction cares about
+ */
+Value *riscv2llvm::createVRoundoff(Value *v, Value *d, bool isSigned) {
+  auto *vecTy = cast<FixedVectorType>(v->getType());
+  unsigned n = vecTy->getNumElements();
+  auto zero = Constant::getNullValue(vecTy);
+  auto one = ConstantInt::get(vecTy, 1);
+  auto falses = Constant::getNullValue(getVecTy(1, n));
+  auto bitSet = [&](Value *x) {
+    return createICmp(ICmpInst::ICMP_NE, createAnd(x, one), zero);
+  };
+  // whether any of the low k bits of v is set; k < W
+  auto lowNonZero = [&](Value *k) {
+    auto lowMask = createSub(createRawShl(one, k), one);
+    return createICmp(ICmpInst::ICMP_NE, createAnd(v, lowMask), zero);
+  };
+
+  auto shifted = isSigned ? createRawAShr(v, d) : createRawLShr(v, d);
+  auto dIsZero = createICmp(ICmpInst::ICMP_EQ, d, zero);
+  // d - 1, or 0 when d = 0, which makes v[d-2:0] empty for d <= 1
+  auto dm1 = createSelect(dIsZero, zero, createSub(d, one));
+  auto bitDm1 = createSelect(dIsZero, falses, bitSet(createRawLShr(v, dm1)));
+  // v[d] is the low bit of the shifted value, for either kind of shift
+  auto bitD = bitSet(shifted);
+
+  auto rnu = bitDm1;
+  auto rne = createAnd(bitDm1, createOr(lowNonZero(dm1), bitD));
+  auto rod = createAnd(createNot(bitD), lowNonZero(d));
+  auto vxrm = createLoad(getIntTy(2), lookupVCSR(RISCV::VXRM));
+  auto mode = [&](unsigned m) {
+    return createICmp(ICmpInst::ICMP_EQ, vxrm, getUnsignedIntConst(m, 2));
+  };
+  auto r = createSelect(
+      mode(0), rnu,
+      createSelect(mode(1), rne, createSelect(mode(2), falses, rod)));
+  return createAdd(shifted, createZExt(r, vecTy));
+}
+
+// csrrw / csrrs / csrrc rd, csr, rs1 and csrrwi / csrrsi / csrrci rd, csr,
+// uimm5 on vxsat, vxrm, and vcsr, which holds vxrm in bits 2:1 and vxsat
+// in bit 0. the spec says the bits above these fields should be written as
+// zeros; they are dropped here. returns false for any other CSR
+bool riscv2llvm::liftVFixedPointCSR(unsigned opcode) {
+  auto csr = CurInst->getOperand(1).getImm();
+  if (csr != CSR_VXSAT && csr != CSR_VXRM && csr != CSR_VCSR)
+    return false;
+  auto i64ty = getIntTy(64);
+  auto vxrmPtr = lookupVCSR(RISCV::VXRM);
+  auto vxsatPtr = lookupVCSR(RISCV::VXSAT);
+  auto vxrm = createZExt(createLoad(getIntTy(2), vxrmPtr), i64ty);
+  auto vxsat = createZExt(createLoad(getIntTy(1), vxsatPtr), i64ty);
+  Value *old;
+  if (csr == CSR_VXRM)
+    old = vxrm;
+  else if (csr == CSR_VXSAT)
+    old = vxsat;
+  else
+    old = createOr(createRawShl(vxrm, getUnsignedIntConst(1, 64)), vxsat);
+
+  bool isImm = opcode == RISCV::CSRRWI || opcode == RISCV::CSRRSI ||
+               opcode == RISCV::CSRRCI;
+  // read the source before rd is written, since they can be the same
+  Value *src = isImm
+                   ? getUnsignedIntConst(CurInst->getOperand(2).getImm(), 64)
+                   : readFromRegOperand(2, i64ty);
+  Value *val;
+  switch (opcode) {
+  case RISCV::CSRRW:
+  case RISCV::CSRRWI:
+    val = src;
+    break;
+  case RISCV::CSRRS:
+  case RISCV::CSRRSI:
+    val = createOr(old, src);
+    break;
+  default:
+    val = createAnd(old, createNot(src));
+    break;
+  }
+
+  if (csr == CSR_VXRM) {
+    createStore(createTrunc(val, getIntTy(2)), vxrmPtr);
+  } else if (csr == CSR_VXSAT) {
+    createStore(createTrunc(val, getIntTy(1)), vxsatPtr);
+  } else {
+    createStore(createTrunc(val, getIntTy(1)), vxsatPtr);
+    createStore(createTrunc(createRawLShr(val, getUnsignedIntConst(1, 64)),
+                            getIntTy(2)),
+                vxrmPtr);
+  }
+  updateReg(old, CurInst->getOperand(0).getReg());
+  return true;
+}
+
+// vaaddu / vaadd / vasubu / vasub .vv vd, vs2, vs1, vm / .vx vd, vs2, rs1,
+// vm: roundoff(vs2[i] +/- src[i], 1). the sum or difference is formed in
+// SEW + 1 bits, which is exact for the adds; for the subtracts, overflow
+// wraps, which is what truncating back to SEW bits does
+void riscv2llvm::liftVAveraging(bool isSub, bool isSigned) {
+  auto cfg = getVConfig();
+  auto n = numVElts(cfg.SEW, cfg.LMULLog2);
+  auto S = cfg.SEW;
+  auto L = cfg.LMULLog2;
+  auto mask = readVMaskOperand(3, n);
+  vector<VOperand> srcs{vopAt(1, S, L)};
+  addVSrc(srcs, 2, S, L);
+  // every operand has EEW = SEW, so no overlap forces agnostic
+  checkVOverlap(vopAt(0, S, L), srcs, mask != nullptr);
+  auto a = createVExt(readVGroup(srcs[0].first, S, L), S + 1, isSigned);
+  auto b = createVExt(readVOperand(2, cfg, /*zextImm=*/false), S + 1,
+                      isSigned);
+  auto v = isSub ? createSub(a, b) : createAdd(a, b);
+  auto rounded =
+      createVRoundoff(v, ConstantInt::get(v->getType(), 1), isSigned);
+  writeVGroup(vopAt(0, S, L).first, S, L,
+              createTrunc(rounded, getVecTy(S, n)), readVL(), mask,
+              cfg.tailAgnostic, cfg.maskAgnostic);
+}
+
+// vnclipu / vnclip .wv vd, vs2, vs1, vm / .wx vd, vs2, rs1, vm / .wi vd,
+// vs2, uimm, vm: clip(roundoff(wide vs2[i], amount)), using the low
+// lg2(2 * SEW) bits of the amount. the rounded value is clamped to the
+// unsigned or signed SEW-bit range, and vxsat is set if any active element
+// was clamped. the rounding cannot overflow 2 * SEW bits: when the amount
+// is zero there is no increment, and otherwise the shift frees a bit
+void riscv2llvm::liftVNarrowClip(bool isSigned) {
+  auto cfg = getVConfig();
+  checkVWidenable(cfg);
+  auto n = numVElts(cfg.SEW, cfg.LMULLog2);
+  auto S = cfg.SEW, W = 2 * cfg.SEW;
+  auto L = cfg.LMULLog2, WL = cfg.LMULLog2 + 1;
+  auto mask = readVMaskOperand(3, n);
+  vector<VOperand> srcs{vopAt(1, W, WL)};
+  addVSrc(srcs, 2, S, L);
+  auto vd = vopAt(0, S, L);
+  bool agnostic = checkVOverlap(vd, srcs, mask != nullptr);
+  auto wideTy = getVecTy(W, n);
+  auto a = readVGroup(srcs[0].first, W, WL);
+  auto amt = createVExt(readVOperand(2, cfg, /*zextImm=*/true), W,
+                        /*isSigned=*/false);
+  auto d = createAnd(amt, ConstantInt::get(wideTy, W - 1));
+  auto rounded = createVRoundoff(a, d, isSigned);
+
+  Value *clipped, *saturated;
+  if (isSigned) {
+    auto hi = ConstantInt::get(wideTy, APInt::getSignedMaxValue(S).sext(W));
+    auto lo = ConstantInt::get(wideTy, APInt::getSignedMinValue(S).sext(W));
+    saturated = createOr(createICmp(ICmpInst::ICMP_SGT, rounded, hi),
+                         createICmp(ICmpInst::ICMP_SLT, rounded, lo));
+    clipped = createSMin(createSMax(rounded, lo), hi);
+  } else {
+    auto hi = ConstantInt::get(wideTy, APInt::getMaxValue(S).zext(W));
+    saturated = createICmp(ICmpInst::ICMP_UGT, rounded, hi);
+    clipped = createUMin(rounded, hi);
+  }
+  writeVGroup(vd.first, S, L, createTrunc(clipped, getVecTy(S, n)), readVL(),
+              mask, cfg.tailAgnostic || agnostic,
+              cfg.maskAgnostic || agnostic);
+  orIntoVXSAT(saturated, createActiveMask(mask, n));
 }
 
 // vmsCC.vv vd, vs2, vs1, vm / .vx vd, vs2, rs1, vm / .vi vd, vs2, simm5, vm
@@ -1718,8 +1907,19 @@ bool riscv2llvm::liftVector(unsigned opcode) {
     liftVSet(opcode);
     return true;
 
-  // csrr rd, csr; only the read-only vector CSRs are supported for now
+  // any access to the fixed-point CSRs
+  case RISCV::CSRRW:
+  case RISCV::CSRRC:
+  case RISCV::CSRRWI:
+  case RISCV::CSRRSI:
+  case RISCV::CSRRCI:
+    return liftVFixedPointCSR(opcode);
+
+  // csrr rd, csr on the read-only vector CSRs, or any csrrs on the
+  // fixed-point ones
   case RISCV::CSRRS: {
+    if (liftVFixedPointCSR(opcode))
+      return true;
     if (CurInst->getOperand(2).getReg() != RISCV::X0)
       return false;
     auto csr = CurInst->getOperand(1).getImm();
@@ -1840,6 +2040,36 @@ bool riscv2llvm::liftVector(unsigned opcode) {
   case RISCV::VMERGE_VXM:
   case RISCV::VMERGE_VIM:
     liftVMerge();
+    return true;
+
+  // averaging add and subtract
+  case RISCV::VAADDU_VV:
+  case RISCV::VAADDU_VX:
+    liftVAveraging(/*isSub=*/false, /*isSigned=*/false);
+    return true;
+  case RISCV::VAADD_VV:
+  case RISCV::VAADD_VX:
+    liftVAveraging(/*isSub=*/false, /*isSigned=*/true);
+    return true;
+  case RISCV::VASUBU_VV:
+  case RISCV::VASUBU_VX:
+    liftVAveraging(/*isSub=*/true, /*isSigned=*/false);
+    return true;
+  case RISCV::VASUB_VV:
+  case RISCV::VASUB_VX:
+    liftVAveraging(/*isSub=*/true, /*isSigned=*/true);
+    return true;
+
+  // narrowing fixed-point clip
+  case RISCV::VNCLIPU_WV:
+  case RISCV::VNCLIPU_WX:
+  case RISCV::VNCLIPU_WI:
+    liftVNarrowClip(/*isSigned=*/false);
+    return true;
+  case RISCV::VNCLIP_WV:
+  case RISCV::VNCLIP_WX:
+  case RISCV::VNCLIP_WI:
+    liftVNarrowClip(/*isSigned=*/true);
     return true;
 
 #define VWIDE(NAME, OP, WIDEVS2)                                               \

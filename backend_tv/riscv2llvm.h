@@ -302,6 +302,13 @@ class riscv2llvm final : public mc2llvm {
   enum class VUnaryOp { Brev, Brev8, Rev8, Clz, Ctz, Cpop };
   void liftVIntUnary(VUnaryOp op);
   void liftVNarrowShift(bool isArith);
+
+  // fixed-point arithmetic: the vxrm rounding mode and the vxsat flag
+  bool liftVFixedPointCSR(unsigned opcode);
+  llvm::Value *createVRoundoff(llvm::Value *v, llvm::Value *d, bool isSigned);
+  void orIntoVXSAT(llvm::Value *saturated, llvm::Value *active);
+  void liftVAveraging(bool isSub, bool isSigned);
+  void liftVNarrowClip(bool isSigned);
   void liftVMulAdd(VMacOp op);
   void liftVWidenMulAdd(bool s1Signed, bool s2Signed);
   void liftVAdcSbc(bool isSub);
