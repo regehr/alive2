@@ -10,6 +10,7 @@
 #include "backend_tv/lifter.h"
 #include "backend_tv/mc2llvm.h"
 
+#include <functional>
 #include <regex>
 
 using namespace std;
@@ -1033,13 +1034,19 @@ void mc2llvm::avoidArgMD(CallInst *ci, const string &str) {
 
 void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
                                set<Type *> &typeSet) {
-  typeSet.insert(i.getType());
+  // a type and everything nested in it: a value of a struct type can be
+  // loaded and stored whole, so its element types might never show up on
+  // their own, yet the backend must still be able to handle them
+  std::function<void(Type *)> addType = [&](Type *ty) {
+    if (!typeSet.insert(ty).second)
+      return;
+    for (auto *sub : ty->subtypes())
+      addType(sub);
+  };
+  addType(i.getType());
   for (auto &op : i.operands()) {
     auto *ty = op.get()->getType();
-    typeSet.insert(ty);
-    if (auto *vty = dyn_cast<VectorType>(ty)) {
-      typeSet.insert(vty->getElementType());
-    }
+    addType(ty);
     if (auto *pty = dyn_cast<PointerType>(ty)) {
       if (pty->getAddressSpace() != 0) {
         *out << "\nERROR: address spaces other than 0 are unsupported\n\n";

@@ -312,8 +312,9 @@ ArgLoc CCAssigner::assignRet(Type *ty) {
 
   if (auto *vTy = dyn_cast<VectorType>(ty); vTy && target == Target::RISCV64)
     return assignRVVGroup(vTy, /*isRet=*/true);
-  if (isa<ScalableVectorType>(ty)) {
-    // AArch64 SVE is not modeled
+  if (ty->isScalableTy()) {
+    // AArch64 SVE is not modeled, and neither are aggregates holding
+    // scalable vectors, which have no fixed size to ask DL for
     loc.kind = ArgLoc::Unsupported;
     return loc;
   }
@@ -357,6 +358,9 @@ ArgLoc CCAssigner::assignRet(Type *ty) {
 }
 
 ArgLoc CCAssigner::assignArg(Type *ty) {
+  // aggregates holding scalable vectors are not modeled on either target
+  if (ty->isScalableTy() && !isa<ScalableVectorType>(ty))
+    return ArgLoc{ArgLoc::Unsupported};
   switch (target) {
   case Target::AArch64:
     // SVE is not modeled

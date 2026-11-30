@@ -239,7 +239,9 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
         }
 
   // Alive2's type conversion rejects these without saying why, which
-  // leaves only "Fatal error, exiting"; catch them here to give a reason
+  // leaves only "Fatal error, exiting"; catch them here to give a reason.
+  // Some types also crash llc, so they must be caught before codegen,
+  // which runs before the lifter's own checks.
   {
     std::function<const char *(llvm::Type *)> badType =
         [&](llvm::Type *T) -> const char * {
@@ -247,12 +249,27 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
         return PT->getAddressSpace() != 0
                    ? "pointers in non-zero address spaces not supported"
                    : nullptr;
-      if (auto *ST = llvm::dyn_cast<llvm::StructType>(T)) {
-        if (ST->isOpaque())
-          return nullptr;
-        if (ST->isScalableTy())
-          return "structs containing scalable vectors not supported";
+      // RVV with RVA23U64 has no legal scalable vectors of these, and llc
+      // aborts trying to scalarize them. This includes vectors that only
+      // appear inside an aggregate, such as a struct that is just loaded
+      // and stored.
+      if (auto *SVT = llvm::dyn_cast<llvm::ScalableVectorType>(T);
+          SVT && opt_backend == "riscv64") {
+        auto *Elt = SVT->getElementType();
+        if (auto *IT = llvm::dyn_cast<llvm::IntegerType>(Elt)) {
+          unsigned W = IT->getBitWidth();
+          if (W != 1 && W != 8 && W != 16 && W != 32 && W != 64)
+            return "scalable vectors of integers other than i1, i8, i16, "
+                   "i32, and i64 are not supported";
+        } else if (Elt->isFloatingPointTy() && !Elt->isHalfTy() &&
+                   !Elt->isFloatTy() && !Elt->isDoubleTy()) {
+          // same wording as the lifter's checkVectorElt()
+          return "only vectors of integers, half, float, and double are "
+                 "supported";
+        }
       }
+      if (auto *ST = llvm::dyn_cast<llvm::StructType>(T); ST && ST->isOpaque())
+        return nullptr;
       for (auto *Sub : T->subtypes())
         if (auto *msg = badType(Sub))
           return msg;
