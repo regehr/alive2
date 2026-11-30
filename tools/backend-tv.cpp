@@ -252,9 +252,9 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
       // RVV with RVA23U64 has no legal scalable vectors of these, and llc
       // aborts trying to scalarize them. This includes vectors that only
       // appear inside an aggregate, such as a struct that is just loaded
-      // and stored.
+      // and stored. With -asm-input there is no codegen to protect.
       if (auto *SVT = llvm::dyn_cast<llvm::ScalableVectorType>(T);
-          SVT && opt_backend == "riscv64") {
+          SVT && opt_backend == "riscv64" && opt_asm_input == "") {
         auto *Elt = SVT->getElementType();
         if (auto *IT = llvm::dyn_cast<llvm::IntegerType>(Elt)) {
           unsigned W = IT->getBitWidth();

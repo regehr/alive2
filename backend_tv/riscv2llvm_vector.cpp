@@ -1051,6 +1051,60 @@ void riscv2llvm::liftVNarrowClip(bool isSigned) {
   orIntoVXSAT(saturated, createActiveMask(mask, n));
 }
 
+// vsmul.vv vd, vs2, vs1, vm / .vx vd, vs2, rs1, vm:
+// clip(roundoff_signed(vs2[i] * src[i], SEW - 1)). the product is formed
+// in 2 * SEW bits, where it always fits, and so does the rounded value:
+// the shift frees SEW - 1 bits. only INT_MIN * INT_MIN, whose rounded
+// value is 2^(SEW-1), saturates, which sets vxsat
+void riscv2llvm::liftVFracMul() {
+  auto cfg = getVConfig();
+  auto n = numVElts(cfg.SEW, cfg.LMULLog2);
+  auto S = cfg.SEW, W = 2 * cfg.SEW;
+  auto L = cfg.LMULLog2;
+  auto mask = readVMaskOperand(3, n);
+  vector<VOperand> srcs{vopAt(1, S, L)};
+  addVSrc(srcs, 2, S, L);
+  // every operand has EEW = SEW, so no overlap forces agnostic
+  checkVOverlap(vopAt(0, S, L), srcs, mask != nullptr);
+  auto wideTy = getVecTy(W, n);
+  auto a = createVExt(readVGroup(srcs[0].first, S, L), W, /*isSigned=*/true);
+  auto b = createVExt(readVOperand(2, cfg, /*zextImm=*/false), W,
+                      /*isSigned=*/true);
+  auto rounded = createVRoundoff(createMul(a, b),
+                                 ConstantInt::get(wideTy, S - 1),
+                                 /*isSigned=*/true);
+  // the result is never below INT_MIN, so only the upper bound can clip
+  auto hi = ConstantInt::get(wideTy, APInt::getSignedMaxValue(S).sext(W));
+  auto saturated = createICmp(ICmpInst::ICMP_SGT, rounded, hi);
+  auto clipped = createSMin(rounded, hi);
+  writeVGroup(vopAt(0, S, L).first, S, L,
+              createTrunc(clipped, getVecTy(S, n)), readVL(), mask,
+              cfg.tailAgnostic, cfg.maskAgnostic);
+  orIntoVXSAT(saturated, createActiveMask(mask, n));
+}
+
+// vssrl / vssra .vv vd, vs2, vs1, vm / .vx vd, vs2, rs1, vm / .vi vd, vs2,
+// uimm, vm: roundoff(vs2[i], amount), using the low lg2(SEW) bits of the
+// amount. this cannot overflow SEW bits: when the amount is zero there is
+// no increment, and otherwise the shift frees a bit. nothing saturates, so
+// vxsat is untouched
+void riscv2llvm::liftVScalingShift(bool isArith) {
+  auto cfg = getVConfig();
+  auto n = numVElts(cfg.SEW, cfg.LMULLog2);
+  auto S = cfg.SEW;
+  auto L = cfg.LMULLog2;
+  auto mask = readVMaskOperand(3, n);
+  vector<VOperand> srcs{vopAt(1, S, L)};
+  addVSrc(srcs, 2, S, L);
+  // every operand has EEW = SEW, so no overlap forces agnostic
+  checkVOverlap(vopAt(0, S, L), srcs, mask != nullptr);
+  auto a = readVGroup(srcs[0].first, S, L);
+  auto amt = readVOperand(2, cfg, /*zextImm=*/true);
+  auto d = createAnd(amt, ConstantInt::get(amt->getType(), S - 1));
+  writeVGroup(vopAt(0, S, L).first, S, L, createVRoundoff(a, d, isArith),
+              readVL(), mask, cfg.tailAgnostic, cfg.maskAgnostic);
+}
+
 // vmsCC.vv vd, vs2, vs1, vm / .vx vd, vs2, rs1, vm / .vi vd, vs2, simm5, vm
 //
 // the result is a mask, so the destination is a single register and is
@@ -2058,6 +2112,22 @@ bool riscv2llvm::liftVector(unsigned opcode) {
   case RISCV::VASUB_VV:
   case RISCV::VASUB_VX:
     liftVAveraging(/*isSub=*/true, /*isSigned=*/true);
+    return true;
+
+  // fractional multiply and scaling shifts
+  case RISCV::VSMUL_VV:
+  case RISCV::VSMUL_VX:
+    liftVFracMul();
+    return true;
+  case RISCV::VSSRL_VV:
+  case RISCV::VSSRL_VX:
+  case RISCV::VSSRL_VI:
+    liftVScalingShift(/*isArith=*/false);
+    return true;
+  case RISCV::VSSRA_VV:
+  case RISCV::VSSRA_VX:
+  case RISCV::VSSRA_VI:
+    liftVScalingShift(/*isArith=*/true);
     return true;
 
   // narrowing fixed-point clip

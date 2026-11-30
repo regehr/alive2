@@ -309,6 +309,8 @@ class riscv2llvm final : public mc2llvm {
   void orIntoVXSAT(llvm::Value *saturated, llvm::Value *active);
   void liftVAveraging(bool isSub, bool isSigned);
   void liftVNarrowClip(bool isSigned);
+  void liftVFracMul();
+  void liftVScalingShift(bool isArith);
   void liftVMulAdd(VMacOp op);
   void liftVWidenMulAdd(bool s1Signed, bool s2Signed);
   void liftVAdcSbc(bool isSub);
