@@ -728,7 +728,6 @@ public:
   // already contains the offset.
   virtual uint64_t getMaxGEPOffset() const = 0;
 
-  // Whether this is a volatile memory access.
   virtual bool isVolatile() const { return false; }
 
   struct ByteAccessInfo {
