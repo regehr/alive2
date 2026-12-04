@@ -947,7 +947,9 @@ void State::addUnreachable() {
 }
 
 expr State::FnCallInput::refines(const FnCallInput &rhs) const {
-  if (rhs.memaccess.canReadSomething().isTrue() &&
+  // The access may be symbolic (e.g., indirect calls), so compare memory
+  // unless the call surely doesn't read it.
+  if (!rhs.memaccess.canReadSomething().isFalse() &&
       (fncall_ranges != rhs.fncall_ranges || is_neq(m <=> rhs.m)))
     return false;
 
@@ -1016,7 +1018,10 @@ expr State::FnCallInput::refinedBy(
   for (auto &v : undef_vars)
     s.addFnQuantVar(v);
 
-  if (memaccess2.canReadSomething().isTrue()) {
+  // The access may be symbolic (e.g., indirect calls), so compare memory
+  // unless the call surely doesn't read it.
+  expr can_read = memaccess2.canReadSomething();
+  if (!can_read.isFalse()) {
     bool argmemonly = memaccess2.canOnlyRead(MemoryAccess::Args).isTrue();
     vector<PtrInput> dummy1, dummy2;
     auto restrict_ptrs = argmemonly ? &args_ptr : nullptr;
@@ -1034,7 +1039,7 @@ expr State::FnCallInput::refinedBy(
       restrict_ptrs2 = &dummy2;
     }
     auto data = m.refined(m2, true, restrict_ptrs, restrict_ptrs2);
-    refines.add(get<0>(data));
+    refines.add(can_read.implies(get<0>(data)));
     for (auto &v : get<2>(data))
       s.addFnQuantVar(v);
   }
