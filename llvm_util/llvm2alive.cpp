@@ -505,7 +505,8 @@ public:
 
     return make_unique<Memset>(*ptr, *val, *bytes,
                                i.getDestAlign().valueOrOne().value(),
-                               parse_fn_tailcall(i));
+                               parse_fn_tailcall(i),
+                               i.paramHasAttr(0, llvm::Attribute::NoUndef));
   }
 
   RetTy visitMemTransferInst(llvm::MemTransferInst &i) {
@@ -520,7 +521,9 @@ public:
                                i.getDestAlign().valueOrOne().value(),
                                i.getSourceAlign().valueOrOne().value(),
                                isa<llvm::MemMoveInst>(&i),
-                               parse_fn_tailcall(i));
+                               parse_fn_tailcall(i),
+                               i.paramHasAttr(0, llvm::Attribute::NoUndef),
+                               i.paramHasAttr(1, llvm::Attribute::NoUndef));
   }
 
   RetTy visitICmpInst(llvm::ICmpInst &i) {

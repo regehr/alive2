@@ -2615,7 +2615,9 @@ void FnCall::print(ostream &os) const {
   os << ')' << attrs;
 }
 
-static void check_can_load(State &s, const expr &p0) {
+// 'cond' guards the check; e.g., a zero-length memcpy accesses no memory
+static void check_can_load(State &s, const expr &p0,
+                           const expr &cond = true) {
   auto &attrs = s.getFn().getFnAttrs();
   if (attrs.mem.canReadAnything())
     return;
@@ -2632,11 +2634,12 @@ static void check_can_load(State &s, const expr &p0) {
   (attrs.mem.canRead(MemoryAccess::Args) ? readable : nonreadable)
     |= p.isBasedOnArg();
 
-  s.addUB(std::move(readable));
-  s.addUB(!nonreadable);
+  s.addUB(cond.implies(readable));
+  s.addUB(cond.implies(!nonreadable));
 }
 
-static void check_can_store(State &s, const expr &p0) {
+static void check_can_store(State &s, const expr &p0,
+                            const expr &cond = true) {
   if (s.isInitializationPhase())
     return;
 
@@ -2654,8 +2657,8 @@ static void check_can_store(State &s, const expr &p0) {
   (attrs.mem.canWrite(MemoryAccess::Args) ? writable : nonwritable)
     |= p.isBasedOnArg();
 
-  s.addUB(std::move(writable));
-  s.addUB(!nonwritable);
+  s.addUB(cond.implies(writable));
+  s.addUB(cond.implies(!nonwritable));
 }
 
 static void unpack_inputs(State &s, Value &argv, Type &ty,
@@ -4515,27 +4518,38 @@ void Memset::rauw(const Value &what, Value &with) {
 }
 
 void Memset::print(ostream &os) const {
-  os << tci << "memset " << *ptr << " align " << align << ", " << *val << ", "
-     << *bytes;
+  os << tci << "memset " << *ptr << " align " << align;
+  if (ptr_noundef)
+    os << " noundef";
+  os << ", " << *val << ", " << *bytes;
+}
+
+// Pointer operand of memset/memcpy/memmove. Per LangRef, if the length is
+// zero, the call is a no-op modulo argument attributes: the pointer may be
+// poison/undef/unaligned, unless it is marked noundef.
+static expr get_mem_intrinsic_ptr(State &s, const Value &ptr,
+                                  const expr &vbytes, uint64_t align,
+                                  bool noundef) {
+  uint64_t n;
+  if (noundef || (vbytes.isUInt(n) && n > 0)) {
+    expr p = s.getWellDefinedPtr(ptr);
+    // align + noundef: must be aligned even if length is zero
+    if (noundef)
+      s.addGuardableUB(Pointer(s.getMemory(), p).isAligned(align));
+    return p;
+  }
+  auto &sv_ptr  = s[ptr];
+  auto &sv_ptr2 = s[ptr];
+  // disallow poison & undef ptrs if length is non-zero
+  s.addGuardableUB((vbytes != 0).implies(sv_ptr.non_poison &&
+                                         sv_ptr.value == sv_ptr2.value));
+  return sv_ptr.value;
 }
 
 StateValue Memset::toSMT(State &s) const {
   auto &vbytes = s.getAndAddPoisonUB(*bytes, true).value;
-
-  uint64_t n;
-  expr vptr;
-  if (vbytes.isUInt(n) && n > 0) {
-    vptr = s.getWellDefinedPtr(*ptr);
-  } else {
-    auto &sv_ptr = s[*ptr];
-    auto &sv_ptr2 = s[*ptr];
-    // can't be poison even if bytes=0 as address must be aligned regardless
-    s.addGuardableUB(expr(sv_ptr.non_poison));
-    // disallow undef ptrs
-    s.addGuardableUB((vbytes != 0).implies(sv_ptr.value == sv_ptr2.value));
-    vptr = sv_ptr.value;
-  }
-  check_can_store(s, vptr);
+  expr vptr = get_mem_intrinsic_ptr(s, *ptr, vbytes, align, ptr_noundef);
+  check_can_store(s, vptr, vbytes != 0);
   tci.check(s, *this, { vptr });
 
   s.getMemory().memset(vptr, s[*val].zextOrTrunc(8), vbytes, align,
@@ -4550,7 +4564,7 @@ expr Memset::getTypeConstraints(const Function &f) const {
 }
 
 unique_ptr<Instr> Memset::dup(Function &f, const string &suffix) const {
-  return make_unique<Memset>(*ptr, *val, *bytes, align, tci);
+  return make_unique<Memset>(*ptr, *val, *bytes, align, tci, ptr_noundef);
 }
 
 
@@ -4648,39 +4662,26 @@ void Memcpy::rauw(const Value &what, Value &with) {
 }
 
 void Memcpy::print(ostream &os) const {
-  os << tci << (move ? "memmove " : "memcpy ") << *dst << " align " << align_dst
-     << ", " << *src << " align " << align_src << ", " << *bytes;
+  os << tci << (move ? "memmove " : "memcpy ") << *dst << " align " << align_dst;
+  if (dst_noundef)
+    os << " noundef";
+  os << ", " << *src << " align " << align_src;
+  if (src_noundef)
+    os << " noundef";
+  os << ", " << *bytes;
 }
 
 StateValue Memcpy::toSMT(State &s) const {
   auto &vbytes = s.getAndAddPoisonUB(*bytes, true).value;
-
-  uint64_t n;
-  expr vsrc, vdst;
-  if (align_dst || (vbytes.isUInt(n) && n > 0)) {
-    vdst = s.getWellDefinedPtr(*dst);
-  } else {
-    auto &sv_dst = s[*dst];
-    auto &sv_dst2 = s[*dst];
-    s.addGuardableUB((vbytes != 0).implies(sv_dst.implies(sv_dst2)));
-    vdst = sv_dst.value;
-  }
-
-  if (align_src || (vbytes.isUInt(n) && n > 0)) {
-    vsrc = s.getWellDefinedPtr(*src);
-  } else {
-    auto &sv_src = s[*src];
-    auto &sv_src2 = s[*src];
-    s.addGuardableUB((vbytes != 0).implies(sv_src.implies(sv_src2)));
-    vsrc = sv_src.value;
-  }
+  expr vdst = get_mem_intrinsic_ptr(s, *dst, vbytes, align_dst, dst_noundef);
+  expr vsrc = get_mem_intrinsic_ptr(s, *src, vbytes, align_src, src_noundef);
 
   if (vbytes.bits() > bits_size_t)
     s.addUB(
       vbytes.ule(expr::IntUMax(bits_size_t).zext(vbytes.bits() - bits_size_t)));
 
-  check_can_load(s, vsrc);
-  check_can_store(s, vdst);
+  check_can_load(s, vsrc, vbytes != 0);
+  check_can_store(s, vdst, vbytes != 0);
   tci.check(s, *this, { vsrc, vdst });
 
   s.getMemory().memcpy(vdst, vsrc, vbytes, align_dst, align_src, move);
@@ -4695,7 +4696,8 @@ expr Memcpy::getTypeConstraints(const Function &f) const {
 
 unique_ptr<Instr> Memcpy::dup(Function &f, const string &suffix) const {
   return
-    make_unique<Memcpy>(*dst, *src, *bytes, align_dst, align_src, move, tci);
+    make_unique<Memcpy>(*dst, *src, *bytes, align_dst, align_src, move, tci,
+                        dst_noundef, src_noundef);
 }
 
 

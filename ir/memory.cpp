@@ -2521,8 +2521,13 @@ void Memory::memset(const expr &p, const StateValue &val, const expr &bytesize,
   assert(!val.isValid() || val.bits() == 8);
   unsigned bytesz = bits_byte / 8;
   Pointer ptr(*this, p);
-  if (deref_check)
-    state->addUB(ptr.isDereferenceable(bytesize, align, true, false));
+  if (deref_check) {
+    auto [deref, aligned]
+      = ptr.isDereferenceable(bytesize, align, true, false);
+    state->addUB(std::move(deref));
+    // alignment is only required if the length is non-zero
+    state->addGuardableUB(bytesize == 0 || aligned);
+  }
 
   auto wval = val;
   for (unsigned i = 1; i < bytesz; ++i) {
@@ -2591,8 +2596,19 @@ void Memory::memcpy(const expr &d, const expr &s, const expr &bytesize,
   unsigned bytesz = bits_byte / 8;
 
   Pointer dst(*this, d), src(*this, s);
-  state->addUB(dst.isDereferenceable(bytesize, align_dst, true, false));
-  state->addUB(src.isDereferenceable(bytesize, align_src, false, false));
+  // alignment is only required if the length is non-zero
+  {
+    auto [deref, aligned]
+      = dst.isDereferenceable(bytesize, align_dst, true, false);
+    state->addUB(std::move(deref));
+    state->addGuardableUB(bytesize == 0 || aligned);
+  }
+  {
+    auto [deref, aligned]
+      = src.isDereferenceable(bytesize, align_src, false, false);
+    state->addUB(std::move(deref));
+    state->addGuardableUB(bytesize == 0 || aligned);
+  }
   if (!is_move)
     src.isDisjointOrEqual(bytesize, dst, bytesize);
 

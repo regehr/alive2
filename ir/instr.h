@@ -1028,11 +1028,13 @@ class Memset final : public MemInstr {
   Value *ptr, *val, *bytes;
   uint64_t align;
   TailCallInfo tci;
+  bool ptr_noundef;
 
 public:
-  Memset(Value &ptr, Value &val, Value &bytes, uint64_t align, TailCallInfo tci)
+  Memset(Value &ptr, Value &val, Value &bytes, uint64_t align, TailCallInfo tci,
+         bool ptr_noundef = false)
       : MemInstr(Type::voidTy, "memset"), ptr(&ptr), val(&val), bytes(&bytes),
-        align(align), tci(tci) {}
+        align(align), tci(tci), ptr_noundef(ptr_noundef) {}
 
   Value& getPtr() const { return *ptr; }
   Value& getBytes() const { return *bytes; }
@@ -1087,12 +1089,15 @@ class Memcpy final : public MemInstr {
   uint64_t align_dst, align_src;
   bool move;
   TailCallInfo tci;
+  bool dst_noundef, src_noundef;
 
 public:
   Memcpy(Value &dst, Value &src, Value &bytes, uint64_t align_dst,
-         uint64_t align_src, bool move, TailCallInfo tci)
+         uint64_t align_src, bool move, TailCallInfo tci,
+         bool dst_noundef = false, bool src_noundef = false)
       : MemInstr(Type::voidTy, "memcpy"), dst(&dst), src(&src), bytes(&bytes),
-        align_dst(align_dst), align_src(align_src), move(move), tci(tci) {}
+        align_dst(align_dst), align_src(align_src), move(move), tci(tci),
+        dst_noundef(dst_noundef), src_noundef(src_noundef) {}
 
   Value& getSrc() const { return *src; }
   Value& getDst() const { return *dst; }
