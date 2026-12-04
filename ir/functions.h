@@ -15,6 +15,10 @@ struct PtrInput {
   smt::expr noread = false;
   smt::expr nowrite = false;
   smt::expr nocapture = false;
+  // If valid, the call observes the bytes [val, val + observed_bytes) when
+  // observed_cond holds (e.g., a volatile memcpy reads its source bytes).
+  smt::expr observed_bytes;
+  smt::expr observed_cond;
 
   PtrInput(unsigned idx, StateValue &&val, smt::expr &&byval,
            smt::expr &&noread, smt::expr &&nowrite, smt::expr &&nocapture) :

@@ -1013,6 +1013,13 @@ expr State::FnCallInput::refinedBy(
                                             eq_val &&
                                             ptr1.implies_attrs(ptr2)));
 
+    if (ptr1.observed_bytes.isValid()) {
+      assert(ptr2.observed_bytes.isValid());
+      refines.add((ptr1.val.non_poison && ptr1.observed_cond).implies(
+        m.bytesRefined(ptr1.val.value, m2, ptr2.val.value, ptr1.observed_bytes,
+                       undef_vars)));
+    }
+
     if (!refines)
       return false;
   }

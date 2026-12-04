@@ -2656,6 +2656,13 @@ void Memory::memcpy(const expr &d, const expr &s, const expr &bytesize,
   memcpy(dst, src, bytesize, align_dst, align_src, true, true, expr());
 }
 
+expr Memory::volatileReadable(const expr &p, const expr &bytesize,
+                              uint64_t align) {
+  Pointer ptr(*this, p);
+  auto [deref, aligned] = ptr.isDereferenceable(bytesize, align, false, false);
+  return deref() && aligned;
+}
+
 void Memory::volatileMemcpy(const expr &d, const expr &s, const expr &bytesize,
                             uint64_t align_dst, uint64_t align_src,
                             bool is_move, const expr &token) {
@@ -2663,14 +2670,12 @@ void Memory::volatileMemcpy(const expr &d, const expr &s, const expr &bytesize,
   Pointer dst(*this, d), src(*this, s);
   auto [dst_deref, dst_aligned]
     = dst.isDereferenceable(bytesize, align_dst, true, false, true);
-  auto [src_deref, src_aligned]
-    = src.isDereferenceable(bytesize, align_src, false, false);
   // The overlap restriction is not about dereferenceability, so it stays.
   if (!is_move)
     src.isDisjointOrEqual(bytesize, dst, bytesize);
 
   memcpy(dst, src, bytesize, align_dst, align_src, dst_deref() && dst_aligned,
-         src_deref() && src_aligned, token);
+         volatileReadable(s, bytesize, align_src), token);
 }
 
 // Copies bytes from src to dst if guard holds. If src_ok doesn't hold, the
@@ -2865,6 +2870,40 @@ expr Memory::blockValRefined(const Pointer &src, const Memory &tgt,
       return cnstr;
     return src.getOffsetSizet().ult(src.blockSizeOffsetT()).implies(cnstr);
   }
+}
+
+expr Memory::bytesRefined(const expr &p, const Memory &other, const expr &q,
+                          const expr &bytes, set<expr> &undef) const {
+  // loads don't change memory
+  auto &m1 = const_cast<Memory&>(*this);
+  auto &m2 = const_cast<Memory&>(other);
+  unsigned bytesz = bits_byte / 8;
+
+  auto refined_at = [&](const expr &offset) {
+    TypedByte byte1 = m1.raw_load(Pointer(m1, p) + offset, undef);
+    set<expr> undef2; // target's undef variables are not quantified
+    TypedByte byte2 = m2.raw_load(Pointer(m2, q) + offset, undef2);
+    return byte1.refined(byte2);
+  };
+
+  uint64_t n;
+  if (bytes.isUInt(n) && (n / bytesz) <= 8) {
+    AndExpr ret;
+    for (uint64_t i = 0; i < n; i += bytesz) {
+      ret.add(refined_at(expr::mkUInt(i, bits_size_t)));
+    }
+    return ret();
+  }
+
+  // As in refined(), check a single offset that is a function of the
+  // quantified variables, such that it can point to any unrefined byte.
+  auto qvars = state->getQuantVars();
+  qvars.insert(state->getNondetVars().begin(), state->getNondetVars().end());
+  vector<expr> vars(qvars.begin(), qvars.end());
+  expr offset = expr::mkUF("#idx_bytes_refined", vars,
+                           expr::mkUInt(0, bits_size_t)) *
+                expr::mkUInt(bytesz, bits_size_t);
+  return offset.ult(bytes.zextOrTrunc(bits_size_t)).implies(refined_at(offset));
 }
 
 tuple<expr, Pointer, set<expr>>

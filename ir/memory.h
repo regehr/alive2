@@ -400,6 +400,10 @@ public:
   void volatileMemset(const smt::expr &ptr, const StateValue &val,
                       const smt::expr &bytesize, uint64_t align,
                       const std::set<smt::expr> &undef_vars);
+  // Whether the bytes a volatile memcpy reads from ptr are in regular memory.
+  // If not, they are target-specific.
+  smt::expr volatileReadable(const smt::expr &ptr, const smt::expr &bytesize,
+                             uint64_t align);
   // If src is not dereferenceable, the bytes written to dst are
   // target-specific. They are a function of token, an output of the volatile
   // event, so that they are the same in source and target.
@@ -409,6 +413,12 @@ public:
 
   // full copy of memory blocks
   void copy(const Pointer &src, const Pointer &dst);
+
+  // Whether the bytes [p, p + bytes) in this memory are refined by the bytes
+  // [q, q + bytes) in other.
+  smt::expr bytesRefined(const smt::expr &p, const Memory &other,
+                         const smt::expr &q, const smt::expr &bytes,
+                         std::set<smt::expr> &undef) const;
 
   smt::expr ptr2int(const smt::expr &ptr, bool escape = true);
   smt::expr int2ptr(const smt::expr &val);

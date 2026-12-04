@@ -4759,14 +4759,21 @@ StateValue Memcpy::toSMT(State &s) const {
   if (is_volatile) {
     static IntType token_ty("i64", 64);
     expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
+    // The bytes read from regular memory are observable, e.g., when they are
+    // copied to MMIO.
+    PtrInput src_input(StateValue(expr(vsrc), true));
+    src_input.observed_bytes = nbytes;
+    src_input.observed_cond
+      = s.getMemory().volatileReadable(vsrc, nbytes, align_src);
+    vector<PtrInput> ptr_inputs;
+    ptr_inputs.emplace_back(StateValue(expr(vdst), true));
+    ptr_inputs.emplace_back(std::move(src_input));
     auto token
       = s.addVolatileEvent(volatile_kind(move ? "memmove" : "memcpy",
-					 { dst->getType(), src->getType(),
-					   bytes->getType() }),
-			   { { expr(nbytes), true } },
-			   { StateValue(expr(vdst), true),
-			     StateValue(expr(vsrc), true) },
-			   token_ty);
+                                         { dst->getType(), src->getType(),
+                                           bytes->getType() }),
+                           { { expr(nbytes), true } }, std::move(ptr_inputs),
+                           token_ty);
     s.getMemory().volatileMemcpy(vdst, vsrc, nbytes, align_dst, align_src, move,
 				 token.value);
     return {};
