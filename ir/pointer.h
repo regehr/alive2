@@ -128,15 +128,18 @@ public:
   smt::expr isAligned(const smt::expr &align);
   std::pair<smt::AndExpr, smt::expr>
   isDereferenceable(uint64_t bytes, uint64_t align, bool iswrite = false,
-                    bool ignore_accessability = false);
+                    bool ignore_accessability = false,
+                    bool is_volatile = false);
   std::pair<smt::AndExpr, smt::expr>
   isDereferenceable(const smt::expr &bytes, uint64_t align, bool iswrite,
-                    bool ignore_accessability = false);
+                    bool ignore_accessability = false,
+                    bool is_volatile = false);
 
   void isDisjointOrEqual(const smt::expr &len1, const Pointer &ptr2,
                          const smt::expr &len2) const;
   smt::expr isBlockAlive() const;
-  smt::expr isWritable() const;
+  // is_volatile: the write is a volatile access
+  smt::expr isWritable(bool is_volatile = false) const;
   smt::expr isByval() const;
 
   enum AllocType {

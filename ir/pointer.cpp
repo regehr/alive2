@@ -534,14 +534,15 @@ expr Pointer::isAligned(const expr &align) {
 // When bytes is 0, pointer is always dereferenceable
 pair<AndExpr, expr>
 Pointer::isDereferenceable(const expr &bytes0, uint64_t align,
-                           bool iswrite, bool ignore_accessability) {
+                           bool iswrite, bool ignore_accessability,
+                           bool is_volatile) {
   bool is_asm = m.state->isAsmMode();
   expr bytes = bytes0.zextOrTrunc(bits_for_offset);
 
   auto block_constraints = [&](const Pointer &p) {
     expr ret = p.isBlockAlive();
     if (iswrite)
-      ret &= p.isWritable() && !p.isNoWrite();
+      ret &= p.isWritable(is_volatile) && !p.isNoWrite();
     else if (!ignore_accessability)
       ret &= !p.isNoRead();
 
@@ -732,9 +733,10 @@ Pointer::isDereferenceable(const expr &bytes0, uint64_t align,
 
 pair<AndExpr, expr>
 Pointer::isDereferenceable(uint64_t bytes, uint64_t align,
-                           bool iswrite, bool ignore_accessability) {
+                           bool iswrite, bool ignore_accessability,
+                           bool is_volatile) {
   return isDereferenceable(expr::mkUInt(bytes, bits_size_t), align, iswrite,
-                           ignore_accessability);
+                           ignore_accessability, is_volatile);
 }
 
 // This function assumes that both begin + len don't overflow
@@ -880,7 +882,7 @@ expr Pointer::fninputRefined(const Pointer &other, set<expr> &undef,
                  expr::mkIf(d1 && p1l.isLocal(), local, nonlocal)));
 }
 
-expr Pointer::isWritable() const {
+expr Pointer::isWritable(bool is_volatile) const {
   auto bid = getShortBid();
   expr non_local
     = num_consts_src == 1 ? bid != has_null_block :
@@ -890,10 +892,14 @@ expr Pointer::isWritable() const {
   if (has_null_block && null_is_dereferenceable)
     non_local |= bid == 0;
 
-  // Non-constant globals are writable; other blocks (e.g., those pointed to by
-  // inputs) may not be.
-  non_local &= isWritableGlobal() ||
-               expr::mkUF("#is_writable", {bid}, expr(false));
+  // Besides read-only memory, #is_writable also stands for LangRef's ban on
+  // introducing stores to memory that might not otherwise be stored to.
+  // Volatile writes can't be introduced (the volatile trace must match), so
+  // for them all non-constant globals are writable.
+  expr writable = expr::mkUF("#is_writable", {bid}, expr(false));
+  if (is_volatile)
+    writable |= isWritableGlobal();
+  non_local &= writable;
 
   // check for non-writable byval blocks (which are non-local)
   for (auto [byval, is_const] : m.byval_blks) {

@@ -2532,7 +2532,7 @@ expr Memory::volatileStore(const expr &p, const StateValue &v,
   assert(!memory_unused());
   Pointer ptr(*this, p);
   auto [deref, aligned]
-    = ptr.isDereferenceable(getStoreByteSize(type), align, true);
+    = ptr.isDereferenceable(getStoreByteSize(type), align, true, false, true);
   expr ok = deref() && aligned;
 
   vector<pair<unsigned, expr>> to_store;
@@ -2601,7 +2601,8 @@ void Memory::volatileMemset(const expr &p, const StateValue &val,
                             const expr &bytesize, uint64_t align,
                             const set<expr> &undef_vars) {
   Pointer ptr(*this, p);
-  auto [deref, aligned] = ptr.isDereferenceable(bytesize, align, true, false);
+  auto [deref, aligned]
+    = ptr.isDereferenceable(bytesize, align, true, false, true);
   memset(p, val, bytesize, align, undef_vars, false, false,
          deref() && aligned);
 }
@@ -2661,7 +2662,7 @@ void Memory::volatileMemcpy(const expr &d, const expr &s, const expr &bytesize,
   assert(!memory_unused());
   Pointer dst(*this, d), src(*this, s);
   auto [dst_deref, dst_aligned]
-    = dst.isDereferenceable(bytesize, align_dst, true, false);
+    = dst.isDereferenceable(bytesize, align_dst, true, false, true);
   auto [src_deref, src_aligned]
     = src.isDereferenceable(bytesize, align_src, false, false);
   // The overlap restriction is not about dereferenceability, so it stays.
