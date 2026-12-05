@@ -1387,6 +1387,10 @@ static void calculateAndInitConstants(Transform &t) {
 
 namespace tools {
 
+void calculateAndInitConstants(Transform &t) {
+  ::calculateAndInitConstants(t);
+}
+
 TransformVerify::TransformVerify(Transform &t, bool check_each_var)
   : t(t), check_each_var(check_each_var) {
   if (check_each_var) {

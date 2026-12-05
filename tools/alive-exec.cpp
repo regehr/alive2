@@ -46,18 +46,28 @@ StateValue eval(const Result &r, const StateValue &v) {
 }
 
 StateValue exec(llvm::Function &F, llvm::TargetLibraryInfoWrapperPass &TLI) {
+  // The memory model is sized from a src/tgt pair; we execute a single
+  // function, so use two translations of it as both src and tgt.
   auto Func = llvm2alive(F, TLI.getTLI(F), true);
-  if (!Func) {
+  auto FuncTgt = Func
+                   ? llvm2alive(F, TLI.getTLI(F), false, Func->getGlobalVars())
+                   : nullopt;
+  if (!Func || !FuncTgt) {
     cerr << "ERROR: Could not translate '" << F.getName().str()
          << "' to Alive IR\n";
     return {};
   }
 
+  Transform t;
+  t.src = std::move(*Func);
+  t.tgt = std::move(*FuncTgt);
+  auto &Fn = t.src;
+
   if (!config::quiet)
-    Func->print(cout << "\n----------------------------------------\n");
+    Fn.print(cout << "\n----------------------------------------\n");
 
   {
-    TypingAssignments types{Func->getTypeConstraints()};
+    TypingAssignments types{Fn.getTypeConstraints()};
     if (!types) {
       cerr << "Internal ERROR: program doesn't type check!\n\n";
       return {};
@@ -84,14 +94,16 @@ StateValue exec(llvm::Function &F, llvm::TargetLibraryInfoWrapperPass &TLI) {
   };
 
   try {
-    State state(*Func, true);
+    calculateAndInitConstants(t);
+    State::resetGlobals();
+    State state(Fn, true);
     sym_exec_init(state);
 
-    const BasicBlock *curr_bb = &Func->getFirstBB();
+    const BasicBlock *curr_bb = &Fn.getFirstBB();
 
     // #init block has been executed already by sym_exec_init
     if (curr_bb->getName() == "#init") {
-      curr_bb = &Func->getBB(1);
+      curr_bb = &Fn.getBB(1);
     }
     state.startBB(*curr_bb);
 

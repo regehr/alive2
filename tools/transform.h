@@ -53,6 +53,10 @@ public:
 };
 
 
+// Initialize the memory model's global parameters for the given transform.
+void calculateAndInitConstants(Transform &t);
+
+
 class TransformVerify {
   Transform &t;
   std::unordered_map<std::string, const IR::Instr*> tgt_instrs;
