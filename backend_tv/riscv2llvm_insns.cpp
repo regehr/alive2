@@ -15,6 +15,7 @@
 #include <vector>
 
 #define GET_INSTRINFO_ENUM
+#define GET_INSTRINFO_MC_HELPER_DECLS
 #include "Target/RISCV/RISCVGenInstrInfo.inc"
 
 #define GET_SUBTARGETINFO_ENUM
