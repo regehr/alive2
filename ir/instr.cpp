@@ -669,8 +669,8 @@ void FpBinOp::print(ostream &os) const {
   case FMul:     str = "fmul "; break;
   case FDiv:     str = "fdiv "; break;
   case FRem:     str = "frem "; break;
-  case FMax:     str = "fmax "; break;
-  case FMin:     str = "fmin "; break;
+  case FMaxnum:  str = "fmaxnum "; break;
+  case FMinnum:  str = "fminnum "; break;
   case FMaximum: str = "fmaximum "; break;
   case FMinimum: str = "fminimum "; break;
   case FMaximumnum: str = "fmaximumnum "; break;
@@ -682,30 +682,6 @@ void FpBinOp::print(ostream &os) const {
     os << ", rounding=" << rm;
   if (!ex.ignore())
     os << ", exceptions=" << ex;
-}
-
-static expr fmin_fmax(State &s, const expr &a, const expr &b, const expr &rm,
-                      bool min) {
-  expr ndet = s.getFreshNondetVar("maxminnondet", true);
-  expr cmp = min ? a.fole(b) : a.foge(b);
-  return expr::mkIf(a.isNaN(), b,
-                    expr::mkIf(b.isNaN(), a,
-                               expr::mkIf(a.foeq(b),
-                                          expr::mkIf(ndet, a, b),
-                                          expr::mkIf(cmp, a, b))));
-}
-
-static expr fminimum_fmaximum(State &s, const expr &a, const expr &b,
-                              const expr &rm, bool min) {
-  expr zpos = expr::mkNumber("0", a), zneg = expr::mkNumber("-0", a);
-  expr cmp = min ? a.fole(b) : a.foge(b);
-  expr neg_cond = min ? (a.isFPNegative() || b.isFPNegative())
-                      : (a.isFPNegative() && b.isFPNegative());
-  expr e = expr::mkIf(a.isFPZero() && b.isFPZero(),
-                      expr::mkIf(neg_cond, zneg, zpos),
-                      expr::mkIf(cmp, a, b));
-
-  return expr::mkIf(a.isNaN(), a, expr::mkIf(b.isNaN(), b, e));
 }
 
 static expr any_fp_zero(State &s, expr v) {
@@ -904,9 +880,52 @@ static StateValue fm_poison(State &s, expr a, const expr &ap,
                    ty, fmath, rm, bitwise, flags_in_only, to_ty, 1);
 }
 
+static StateValue fp_minmax(State &s, FpBinOp::Op op, const StateValue &a,
+                            const StateValue &b, const Type &ty,
+                            FastMathFlags fmath, FpRoundingMode rm) {
+  bool is_min = op == FpBinOp::FMinnum || op == FpBinOp::FMinimum ||
+                op == FpBinOp::FMinimumnum;
+  bool propagate_nan = op == FpBinOp::FMinimum || op == FpBinOp::FMaximum;
+  bool nsz = fmath.flags & FastMathFlags::NSZ;
+  fmath.flags &= ~FastMathFlags::NSZ;
+  const FloatType &fpty = *ty.getAsFloatType();
+
+  // minnum/maxnum with an sNaN operand may non-deterministically return NaN
+  // or the other operand.
+  expr any_snan = false;
+  if (op == FpBinOp::FMinnum || op == FpBinOp::FMaxnum)
+    any_snan = fpty.isNaN(a.value, true) || fpty.isNaN(b.value, true);
+
+  auto fn = [&](const expr &x, const expr &y, const expr &rm) {
+    // -0.0 < +0.0, unless nsz is set. nsz has special semantics on these
+    // intrinsics that only makes the sign nondet when there is exactly one -0.0
+    // and one +0.0 input. Otherwise, nsz has no effect.
+    expr res_is_zero = x.isFPZero() && y.isFPZero();
+    expr zero_is_neg = expr::mkIf(x.isFPNegative() == y.isFPNegative(),
+                                  x.isFPNegative(),
+                                  nsz ? s.getFreshNondetVar("nszminmax", true)
+                                      : expr(is_min));
+    expr num = expr::mkIf(res_is_zero,
+                          expr::mkIf(zero_is_neg, expr::mkNumber("-0", x),
+                                                  expr::mkNumber("0", x)),
+                          expr::mkIf(is_min ? x.fole(y) : x.foge(y), x, y));
+
+    expr res = propagate_nan
+                 ? expr::mkIf(x.isNaN() || y.isNaN(), expr::mkNaN(x), num)
+                 : expr::mkIf(x.isNaN(), y, expr::mkIf(y.isNaN(), x, num));
+
+    if (any_snan.isFalse())
+      return res;
+    expr pick_snan = any_snan && s.getFreshNondetVar("snanminmax", true);
+    return expr::mkIf(pick_snan, expr::mkNaN(x), res);
+  };
+  return fm_poison(s, a.value, a.non_poison, b.value, b.non_poison, fn, ty,
+                   fmath, rm, false);
+}
+
 StateValue FpBinOp::toSMT(State &s) const {
   function<expr(const expr&, const expr&, const expr&)> fn;
-  bool bitwise = false;
+  bool bitwise = false, minmax = false;
 
   switch (op) {
   case FAdd:
@@ -947,33 +966,13 @@ StateValue FpBinOp::toSMT(State &s) const {
     };
     break;
 
-  case FMin:
-  case FMax:
-    fn = [&](const expr &a, const expr &b, const expr &rm) {
-      return fmin_fmax(s, a, b, rm, op == FMin);
-    };
-    break;
-
-  case FMinimum:
+  case FMaxnum:
+  case FMinnum:
   case FMaximum:
-    fn = [&](const expr &a, const expr &b, const expr &rm) {
-      return fminimum_fmaximum(s, a, b, rm, op == FMinimum);
-    };
-    break;
-
-  case FMinimumnum:
+  case FMinimum:
   case FMaximumnum:
-    fn = [&](const expr &a, const expr &b, const expr &rm) {
-      expr zpos = expr::mkNumber("0", a), zneg = expr::mkNumber("-0", a);
-      expr cmp = op == FMinimumnum ? a.fole(b) : a.foge(b);
-      expr neg_cond = op == FMinimumnum ? (a.isFPNegative() || b.isFPNegative())
-                                        : (a.isFPNegative() && b.isFPNegative());
-      expr e = expr::mkIf(a.isFPZero() && b.isFPZero(),
-                          expr::mkIf(neg_cond, zneg, zpos),
-                          expr::mkIf(cmp, a, b));
-
-      return expr::mkIf(a.isNaN(), b, expr::mkIf(b.isNaN(), a, e));
-    };
+  case FMinimumnum:
+    minmax = true;
     break;
 
   case CopySign:
@@ -985,8 +984,9 @@ StateValue FpBinOp::toSMT(State &s) const {
   }
 
   auto scalar = [&](const auto &a, const auto &b, const Type &ty) {
-    return fm_poison(s, a.value, a.non_poison, b.value, b.non_poison, fn,
-                     ty, fmath, rm, bitwise);
+    return minmax ? fp_minmax(s, op, a, b, ty, fmath, rm)
+                  : fm_poison(s, a.value, a.non_poison, b.value, b.non_poison,
+                              fn, ty, fmath, rm, bitwise);
   };
 
   auto &a = s[*lhs];
@@ -1142,8 +1142,9 @@ static Value* dup_aggregate(Function &f, Value *val) {
     for (auto v : agg->getVals()) {
       elems.emplace_back(dup_aggregate(f, v));
     }
-    auto agg_new
-      = make_unique<AggregateValue>(agg->getType(), std::move(elems));
+    auto agg_new = make_unique<AggregateValue>(agg->getType(),
+                                               std::move(elems),
+                                               agg->isSplat());
     auto ret = agg_new.get();
     f.addAggregate(std::move(agg_new));
     return ret;
@@ -1468,38 +1469,50 @@ void FpUnaryReductionOp::print(ostream &os) const {
 }
 
 StateValue FpUnaryReductionOp::toSMT(State &s) const {
-  function<expr(const expr &, const expr &, const expr &)> fn;
-
+  FpBinOp::Op bop;
   switch (op) {
-  case FMin:
-  case FMax:
-    fn = [&](const expr &a, const expr &b, const expr &rm) {
-      return fmin_fmax(s, a, b, rm, op == FMin);
-    };
-    break;
-  case FMinimum:
-  case FMaximum:
-    fn = [&](const expr &a, const expr &b, const expr &rm) {
-      return fminimum_fmaximum(s, a, b, rm, op == FMinimum);
-    };
-    break;
-  default:
-    UNREACHABLE();
+  case FMin:     bop = FpBinOp::FMinnum; break;
+  case FMax:     bop = FpBinOp::FMaxnum; break;
+  case FMinimum: bop = FpBinOp::FMinimum; break;
+  case FMaximum: bop = FpBinOp::FMaximum; break;
   }
 
-  auto &v = s[*val];
-  auto vty = val->getType().getAsAggregateType();
-  StateValue res;
+  auto &vec = s[*val];
+  auto vecty = val->getType().getAsAggregateType();
+  const FloatType &fpty = *getType().getAsFloatType();
+  unsigned elems = vecty->numElementsConst();
 
-  for (unsigned i = 0, e = vty->numElementsConst(); i != e; ++i) {
-    auto ith = vty->extract(v, i);
-    if (i == 0) {
-      res = std::move(ith);
-      continue;
-    }
-    res = fm_poison(s, res.value, res.non_poison, ith.value, ith.non_poison, fn,
-                    getType(), fmath, rm, false);
-  }
+  vector<StateValue> vals;
+  for (unsigned i = 0; i < elems; ++i)
+    vals.emplace_back(vecty->extract(vec, i));
+
+  StateValue res = vals[0];
+  for (unsigned i = 1; i < elems; ++i)
+    res = fp_minmax(s, bop, res, vals[i], getType(), fmath, rm);
+
+  // reduction order is non-deterministic. Every step may quiet a signaling NaN
+  // operand or return it unchanged, so a signaling NaN element lets any element
+  // be returned.
+  bool nondet_order = elems > 2 && (op == FMin || op == FMax);
+  if (!nondet_order)
+    return res;
+
+  OrExpr snan_elems;
+  for (auto &v : vals)
+    snan_elems.add(fpty.isNaN(v.value, true));
+
+  expr any_snan = std::move(snan_elems)();
+  if (any_snan.isFalse())
+    return res;
+
+  // indices past the last element fall through to the folded result.
+  expr idx_ty = expr::mkUInt(0, ilog2_ceil(elems + 1, false));
+  expr nondet_idx = s.getFreshNondetVar("reduceorder", idx_ty);
+  expr picked = res.value;
+  for (unsigned i = 0; i < elems; ++i)
+    picked = expr::mkIf(nondet_idx == i, vals[i].value, picked);
+
+  res.value = expr::mkIf(any_snan, picked, res.value);
   return res;
 }
 
@@ -4113,8 +4126,12 @@ unique_ptr<Instr> EndLifetime::dup(Function &f, const string &suffix) const {
 }
 
 
-void GEP::addIdx(uint64_t obj_size, Value &idx) {
-  idxs.emplace_back(obj_size, &idx);
+void GEP::addIdx(uint64_t obj_size, Value &idx, bool scalable) {
+  idxs.push_back({obj_size, &idx, scalable});
+}
+
+uint64_t GEP::Index::getStride() const {
+  return size * (scalable ? config::vscale_value : 1);
 }
 
 DEFINE_AS_RETZEROALIGN(GEP, getMaxAllocSize)
@@ -4133,7 +4150,8 @@ static unsigned off_used_bits(const Value &v) {
 
 uint64_t GEP::getMaxGEPOffset() const {
   uint64_t off = 0;
-  for (auto &[mul, v] : getIdxs()) {
+  for (auto &idx : idxs) {
+    auto [mul, v] = pair(idx.getStride(), idx.value);
     if (mul == 0)
       continue;
     if (mul >= INT64_MAX)
@@ -4153,8 +4171,8 @@ uint64_t GEP::getMaxGEPOffset() const {
 
 vector<Value*> GEP::operands() const {
   vector<Value*> v = { ptr };
-  for (auto &[sz, idx] : idxs) {
-    v.emplace_back(idx);
+  for (auto &idx : idxs) {
+    v.emplace_back(idx.value);
   }
   return v;
 }
@@ -4169,8 +4187,8 @@ bool GEP::hasSideEffects() const {
 
 void GEP::rauw(const Value &what, Value &with) {
   RAUW(ptr);
-  for (auto &[sz, idx] : idxs) {
-    RAUW(idx);
+  for (auto &idx : idxs) {
+    RAUW(idx.value);
   }
 }
 
@@ -4184,8 +4202,8 @@ void GEP::print(ostream &os) const {
     os << "nuw ";
   os << *ptr;
 
-  for (auto &[sz, idx] : idxs) {
-    os << ", " << sz << " x " << *idx;
+  for (auto &[sz, idx, scalable] : idxs) {
+    os << ", " << sz << (scalable ? " x vscale" : "") << " x " << *idx;
   }
 }
 
@@ -4272,11 +4290,12 @@ StateValue GEP::toSMT(State &s) const {
 
     for (unsigned i = 0, e = aty->numElementsConst(); i != e; ++i) {
       vector<pair<uint64_t, StateValue>> offsets;
-      for (auto &[sz, idx] : idxs) {
-        if (auto idx_aty = idx->getType().getAsAggregateType())
-          offsets.emplace_back(sz, idx_aty->extract(s[*idx], i));
+      for (auto &idx : idxs) {
+        if (auto idx_aty = idx.value->getType().getAsAggregateType())
+          offsets.emplace_back(idx.getStride(),
+                               idx_aty->extract(s[*idx.value], i));
         else
-          offsets.emplace_back(sz, s[*idx]);
+          offsets.emplace_back(idx.getStride(), s[*idx.value]);
       }
       vals.emplace_back(scalar(ptr_isvect ? aty->extract(ptrval, i) :
                                (i == 0 ? ptrval : s[*ptr]), offsets));
@@ -4284,8 +4303,8 @@ StateValue GEP::toSMT(State &s) const {
     return getType().getAsAggregateType()->aggregateVals(vals);
   }
   vector<pair<uint64_t, StateValue>> offsets;
-  for (auto &[sz, idx] : idxs)
-    offsets.emplace_back(sz, s[*idx]);
+  for (auto &idx : idxs)
+    offsets.emplace_back(idx.getStride(), s[*idx.value]);
   return scalar(s[*ptr], offsets);
 }
 
@@ -4293,7 +4312,7 @@ expr GEP::getTypeConstraints(const Function &f) const {
   auto c = Value::getTypeConstraints() &&
            getType().enforceVectorTypeIff(ptr->getType()) &&
            getType().enforcePtrOrVectorType();
-  for (auto &[sz, idx] : idxs) {
+  for (auto &[sz, idx, scalable] : idxs) {
     // It is allowed to have non-vector idx with vector pointer operand
     c &= idx->getType().enforceIntOrVectorType() &&
           getType().enforceVectorTypeIff(idx->getType());
@@ -4304,9 +4323,7 @@ expr GEP::getTypeConstraints(const Function &f) const {
 unique_ptr<Instr> GEP::dup(Function &f, const string &suffix) const {
   auto dup = make_unique<GEP>(getType(), getName() + suffix, *ptr, inbounds,
                               nusw, nuw);
-  for (auto &[sz, idx] : idxs) {
-    dup->addIdx(sz, *idx);
-  }
+  dup->idxs = idxs;
   return dup;
 }
 
@@ -5233,6 +5250,10 @@ void ShuffleVector::rauw(const Value &what, Value &with) {
 }
 
 void ShuffleVector::print(ostream &os) const {
+  if (reverse) {
+    os << getName() << " = vector.reverse " << *v1;
+    return;
+  }
   os << getName() << " = shufflevector " << *v1 << ", " << *v2;
   for (auto m : mask)
     os << ", " << m;
@@ -5241,9 +5262,11 @@ void ShuffleVector::print(ostream &os) const {
 StateValue ShuffleVector::toSMT(State &s) const {
   auto vty = v1->getType().getAsAggregateType();
   auto sz = vty->numElementsConst();
+  auto n = getType().getAsAggregateType()->numElementsConst();
   vector<StateValue> vals;
 
-  for (auto m : mask) {
+  for (unsigned j = 0; j != n; ++j) {
+    unsigned m = reverse ? sz - 1 - j : mask[j % mask.size()];
     if (m >= 2 * sz) {
       vals.emplace_back(vty->getChild(0).getDummyValue(false));
     } else {
@@ -5256,16 +5279,22 @@ StateValue ShuffleVector::toSMT(State &s) const {
 }
 
 expr ShuffleVector::getTypeConstraints(const Function &f) const {
-  return Value::getTypeConstraints() &&
-         getType().enforceVectorTypeSameChildTy(v1->getType()) &&
-         getType().getAsAggregateType()->numElements() == mask.size() &&
-         v1->getType().enforceVectorType() &&
-         v1->getType() == v2->getType();
+  expr c = Value::getTypeConstraints() &&
+           getType().enforceVectorTypeSameChildTy(v1->getType()) &&
+           v1->getType().enforceVectorType() &&
+           v1->getType() == v2->getType();
+  if (reverse)
+    return c && getType() == v1->getType();
+
+  auto *vty = dynamic_cast<const VectorType*>(&getType());
+  if (!vty || !vty->isScalable())
+    c &= getType().getAsAggregateType()->numElements() == mask.size();
+  return c;
 }
 
 unique_ptr<Instr> ShuffleVector::dup(Function &f, const string &suffix) const {
   return make_unique<ShuffleVector>(getType(), getName() + suffix,
-                                    *v1, *v2, mask);
+                                    *v1, *v2, mask, reverse);
 }
 
 
