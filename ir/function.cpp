@@ -626,7 +626,6 @@ void Function::unroll(unsigned k) {
     worklist.pop_back();
 
     vector<BasicBlock*> loop_bbs = { header };
-    vector<BasicBlock*> own_loop_bbs = loop_bbs;
     auto I = forest.find(header);
     if (I != forest.end()) {
       for (auto *bb : top_sort(I->second)) {
@@ -636,7 +635,6 @@ void Function::unroll(unsigned k) {
         } else {
           loop_bbs.emplace_back(bb);
         }
-        own_loop_bbs.emplace_back(bb);
       }
     }
 
@@ -761,20 +759,28 @@ void Function::unroll(unsigned k) {
             auto &vals = phi->getValues();
             auto *used_val = val;
             auto *ex = exit;
-            if (!any_of(vals.begin(), vals.end(),
+            if (any_of(vals.begin(), vals.end(),
+                       [&](const auto &p) {
+                         return p.first == used_val && &getBB(p.second) == ex;
+                       })) {
+              auto &exit_copies = bbmap.at(exit);
+              auto exit_I = exit_copies.begin(), exit_E = exit_copies.end();
+              for (auto &[bb, val] : copies) {
+                if (++exit_I == exit_E)
+                  break;
+                phi->addValue(*val, string((*exit_I)->getName()));
+              }
+            }
+
+            // Entries coming from blocks dominated by dst (e.g., a backedge
+            // of a later loop headed by dst) must see the merged value.
+            if (none_of(vals.begin(), vals.end(),
                         [&](const auto &p) {
-                          return p.first == used_val && &getBB(p.second) == ex;
+                          auto &pred = getBB(p.second);
+                          return p.first == used_val && !bbmap.count(&pred) &&
+                                 dom_tree.dominates(dst, &pred);
                         }))
               continue;
-
-            auto &exit_copies = bbmap.at(exit);
-            auto exit_I = exit_copies.begin(), exit_E = exit_copies.end();
-            for (auto &[bb, val] : copies) {
-              if (++exit_I == exit_E)
-                break;
-              phi->addValue(*val, string((*exit_I)->getName()));
-            }
-            continue;
           }
 
           auto &newphi = new_phis[make_pair(dst, val)];
@@ -803,7 +809,9 @@ void Function::unroll(unsigned k) {
 
           if (auto phi = dynamic_cast<Phi*>(user)) {
             for (auto &[pv, pred] : phi->getValues()) {
-              if (pv == val && dom_tree.dominates(dst, &getBB(pred))){
+              auto &pred_bb = getBB(pred);
+              if (pv == val && !bbmap.count(&pred_bb) &&
+                  dom_tree.dominates(dst, &pred_bb)) {
                 phi->replace(pred, *newphi);
               }
             }
@@ -854,7 +862,7 @@ void Function::unroll(unsigned k) {
     }
 
     // patch phis outside the loop with constant values
-    for (auto *bb : own_loop_bbs) {
+    for (auto *bb : loop_bbs) {
       auto I = phi_preds.find(bb->getName());
       if (I == phi_preds.end())
         continue;
