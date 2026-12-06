@@ -2784,23 +2784,9 @@ expr Memory::blockValRefined(const Pointer &src, const Memory &tgt,
   }
 }
 
-tuple<expr, Pointer, set<expr>>
-Memory::refined(const Memory &other, bool fncall,
-                const vector<PtrInput> *set_ptrs,
-                const vector<PtrInput> *set_ptrs2) const {
-  if (num_nonlocals == 0)
-    return { true, Pointer(*this, expr()), {} };
-
-  assert(!memory_unused());
-  auto qvars = state->getQuantVars();
-  qvars.insert(state->getNondetVars().begin(),
-               state->getNondetVars().end());
-  Pointer ptr(*this, "#idx_refinement", false, qvars);
-  expr ptr_bid = ptr.getBid();
-  expr offset = ptr.getOffset();
-  expr ret(true);
-  set<expr> undef_vars;
-
+Memory::AliasSet Memory::computeRefinementAliasing(
+  const Memory &other, bool fncall, const vector<PtrInput> *set_ptrs,
+  const vector<PtrInput> *set_ptrs2) const {
   AliasSet block_alias(*this, other);
   auto min_read_sz = bits_byte / 8;
   expr min_read_sz_expr = expr::mkUInt(min_read_sz, bits_size_t);
@@ -2836,6 +2822,56 @@ Memory::refined(const Memory &other, bool fncall,
       }
     }
   }
+
+  return block_alias;
+}
+
+bool Memory::eq(const Memory &other, const vector<PtrInput> *set_ptrs,
+                 const vector<PtrInput> *set_ptrs2) const {
+  assert(state == other.state);
+  assert(bool(set_ptrs) == bool(set_ptrs2));
+  bool equal = is_eq(*this <=> other);
+  if (equal || !set_ptrs)
+    return equal;
+
+  auto block_alias = computeRefinementAliasing(other, true, set_ptrs, set_ptrs2);
+  auto copy = dup();
+  for (bool local : { false, true }) {
+    auto &blocks = local ? copy.local_block_val : copy.non_local_block_val;
+    auto &other_blocks = local ? other.local_block_val
+                              : other.non_local_block_val;
+    if (blocks.size() != other_blocks.size())
+      return false;
+    for (unsigned bid = 0, e = blocks.size(); bid != e; ++bid) {
+      if (!block_alias.mayAlias(local, bid)) {
+        blocks[bid] = other_blocks[bid];
+        if (!local)
+          copy.stored_pointers[bid] = other.stored_pointers[bid];
+      }
+    }
+  }
+  // Keep all other metadata in the comparison, including local liveness and
+  // allocation information, which Memory::refined does not currently compare.
+  return is_eq(copy <=> other);
+}
+
+tuple<expr, Pointer, set<expr>>
+Memory::refined(const Memory &other, bool fncall,
+                const vector<PtrInput> *set_ptrs,
+                const vector<PtrInput> *set_ptrs2) const {
+  if (num_nonlocals == 0)
+    return { true, Pointer(*this, expr()), {} };
+
+  assert(!memory_unused());
+  auto qvars = state->getQuantVars();
+  qvars.insert(state->getNondetVars().begin(),
+               state->getNondetVars().end());
+  Pointer ptr(*this, "#idx_refinement", false, qvars);
+  expr ptr_bid = ptr.getBid();
+  expr offset = ptr.getOffset();
+  expr ret(true);
+  set<expr> undef_vars;
+  auto block_alias = computeRefinementAliasing(other, fncall, set_ptrs, set_ptrs2);
 
   for (unsigned bid = 0; bid < num_nonlocals_src; ++bid) {
     if ((fncall || bid == 0) && always_nowrite(bid, true, true))

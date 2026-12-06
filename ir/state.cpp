@@ -40,12 +40,17 @@ expr SMTMemoryAccess::canWrite(AccessType ty) const {
   return val.extract(bit, bit) == 1;
 }
 
-expr SMTMemoryAccess::canOnlyRead(AccessType ty) const {
+expr SMTMemoryAccess::canReadAtMost(AccessType ty) const {
   AndExpr ret;
   for (unsigned i = 0; i < AccessType::NumTypes; ++i) {
-    ret.add(canRead(AccessType(i)) == expr(i == ty));
+    if (i != ty)
+      ret.add(!canRead(AccessType(i)));
   }
   return ret();
+}
+
+expr SMTMemoryAccess::canOnlyRead(AccessType ty) const {
+  return canReadAtMost(ty) && canRead(ty);
 }
 
 expr SMTMemoryAccess::canOnlyWrite(AccessType ty) const {
@@ -946,13 +951,46 @@ void State::addUnreachable() {
   unreachable_paths.add(domain());
 }
 
-expr State::FnCallInput::refines(const FnCallInput &rhs) const {
-  // The access may be symbolic (e.g., indirect calls), so compare memory
-  // unless the call surely doesn't read it.
-  if (!rhs.memaccess.canReadSomething().isFalse() &&
-      (fncall_ranges != rhs.fncall_ranges || is_neq(m <=> rhs.m)))
-    return false;
+expr State::FnCallInput::memoryRefined(
+  State &s, const string &callee, const Memory &m2,
+  const vector<PtrInput> &args_ptr2) const {
+  // Use the source call's permissions: dropping attributes in the target
+  // must not require memory that the source call couldn't read. In particular,
+  // a non-reading call's snapshot was discarded by dupNoRead().
+  expr can_read = memaccess.canReadSomething();
+  if (can_read.isFalse())
+    return true;
 
+  bool argmemonly = memaccess.canReadAtMost(MemoryAccess::Args).isTrue();
+  vector<PtrInput> dummy1, dummy2;
+  auto restrict_ptrs = argmemonly ? &args_ptr : nullptr;
+  auto restrict_ptrs2 = argmemonly ? &args_ptr2 : nullptr;
+  if (memaccess.canReadAtMost(MemoryAccess::Inaccessible).isTrue()) {
+    unsigned bid = Memory::getInaccessibleBid(s.inaccessiblemem_bids.at(callee));
+    dummy1.emplace_back(0,
+      StateValue(Pointer(m, bid, false).release(), true), 0,
+      false, false, false);
+    dummy2.emplace_back(0,
+      StateValue(Pointer(m2, bid, false).release(), true), 0,
+      false, false, false);
+    assert(!restrict_ptrs && !restrict_ptrs2);
+    restrict_ptrs = &dummy1;
+    restrict_ptrs2 = &dummy2;
+  }
+
+  // Source-call axioms require equality of all readable memory, not a
+  // refinement predicate for one symbolic byte in the axiom's antecedent.
+  if (s.isSource())
+    return can_read.implies(m.eq(m2, restrict_ptrs, restrict_ptrs2));
+
+  auto data = m.refined(m2, true, restrict_ptrs, restrict_ptrs2);
+  for (auto &v : get<2>(data))
+    s.addFnQuantVar(v);
+  return can_read.implies(get<0>(data));
+}
+
+expr State::FnCallInput::refines(State &s, const string &callee,
+                                 const FnCallInput &rhs) const {
   // we can remove attributes, but not add new ones
   if (noret && !rhs.noret)
     return false;
@@ -968,18 +1006,23 @@ expr State::FnCallInput::refines(const FnCallInput &rhs) const {
   for (unsigned i = 0, e = args_ptr.size(); i != e; ++i) {
     eq.add(args_ptr[i].implies(rhs.args_ptr[i]));
   }
+  if (eq) {
+    eq.add(fncall_ranges != rhs.fncall_ranges
+             ? !memaccess.canReadSomething()
+             : memoryRefined(s, callee, rhs.m, rhs.args_ptr));
+  }
   return eq();
 }
 
 expr State::FnCallInput::refinedBy(
-  State &s, const string &callee, unsigned inaccessible_bid,
+  State &s, const string &callee,
   const vector<StateValue> &args_nonptr2,
   const vector<PtrInput> &args_ptr2,
   const ValueAnalysis::FnCallRanges &fncall_ranges2,
   const Memory &m2, const SMTMemoryAccess &memaccess2, bool noret2,
   bool willret2) const {
 
-  if (!fncall_ranges.overlaps(callee, memaccess2, fncall_ranges2))
+  if (!fncall_ranges.overlaps(callee, memaccess, fncall_ranges2))
     return false;
 
   // we can remove attributes, but not add new ones
@@ -1018,44 +1061,7 @@ expr State::FnCallInput::refinedBy(
   for (auto &v : undef_vars)
     s.addFnQuantVar(v);
 
-  // The access may be symbolic (e.g., indirect calls), so compare memory
-  // unless the call surely doesn't read it.
-  expr can_read = memaccess2.canReadSomething();
-  if (!can_read.isFalse()) {
-    // Restrict the comparison to the memory the call may read: if it can't
-    // read anything other than ty, compare just ty's memory. For a symbolic
-    // access, canOnlyRead(ty) is rarely provably true even when nothing else
-    // is readable.
-    auto reads_at_most = [&](MemoryAccess::AccessType ty) {
-      for (unsigned i = 0; i < MemoryAccess::NumTypes; ++i) {
-        if (i != ty &&
-            !memaccess2.canRead(MemoryAccess::AccessType(i)).isFalse())
-          return false;
-      }
-      return true;
-    };
-    bool argmemonly = reads_at_most(MemoryAccess::Args);
-    vector<PtrInput> dummy1, dummy2;
-    auto restrict_ptrs = argmemonly ? &args_ptr : nullptr;
-    auto restrict_ptrs2 = argmemonly ? &args_ptr2 : nullptr;
-    if (reads_at_most(MemoryAccess::Inaccessible)) {
-      assert(inaccessible_bid != -1u);
-      unsigned bid = Memory::getInaccessibleBid(inaccessible_bid);
-      dummy1.emplace_back(0,
-        StateValue(Pointer(m, bid, false).release(), true), 0,
-        false, false, false);
-      dummy2.emplace_back(0,
-        StateValue(Pointer(m2, bid, false).release(), true), 0,
-        false, false, false);
-      assert(!restrict_ptrs && !restrict_ptrs2);
-      restrict_ptrs = &dummy1;
-      restrict_ptrs2 = &dummy2;
-    }
-    auto data = m.refined(m2, true, restrict_ptrs, restrict_ptrs2);
-    refines.add(can_read.implies(get<0>(data)));
-    for (auto &v : get<2>(data))
-      s.addFnQuantVar(v);
-  }
+  refines.add(memoryRefined(s, callee, m2, args_ptr2));
 
   return refines();
 }
@@ -1293,7 +1299,7 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
       for (auto II = calls_fn.begin(), E = calls_fn.end(); II != E; ++II) {
         if (II == I)
           continue;
-        auto in_eq = I->first.refines(II->first);
+        auto in_eq = I->first.refines(*this, name, II->first);
         if (!in_eq.isFalse())
           fn_call_pre &= in_eq.implies(I->second.refines(II->second, out_type));
       }
@@ -1310,9 +1316,8 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
     ChoiceExpr<FnCallOutput> data;
 
     for (auto &[in, out] : fn_call_data[name]) {
-      auto refined = in.refinedBy(*this, name, inaccessible_bid, inputs,
-                                  ptr_inputs, call_ranges, memory, memaccess,
-                                  noret, willret);
+      auto refined = in.refinedBy(*this, name, inputs, ptr_inputs, call_ranges,
+                                  memory, memaccess, noret, willret);
       data.add(ret_arg_ty ? out.replace(ret_arg) : out, std::move(refined));
     }
 

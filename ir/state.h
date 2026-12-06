@@ -39,6 +39,8 @@ public:
   smt::expr canAccess(AccessType ty) const;
   smt::expr canRead(AccessType ty) const;
   smt::expr canWrite(AccessType ty) const;
+  // Exclude reads from other regions without requiring reads from ty.
+  smt::expr canReadAtMost(AccessType ty) const;
   smt::expr canOnlyRead(AccessType ty) const;
   smt::expr canOnlyWrite(AccessType ty) const;
   smt::expr canReadSomething() const;
@@ -214,9 +216,12 @@ private:
     SMTMemoryAccess memaccess;
     bool noret, willret;
 
-    smt::expr refines(const FnCallInput &rhs) const;
+    smt::expr memoryRefined(State &s, const std::string &callee,
+                            const Memory &m,
+                            const std::vector<PtrInput> &args_ptr) const;
+    smt::expr refines(State &s, const std::string &callee,
+                      const FnCallInput &rhs) const;
     smt::expr refinedBy(State &s, const std::string &callee,
-                        unsigned inaccessible_bid,
                         const std::vector<StateValue> &args_nonptr,
                         const std::vector<PtrInput> &args_ptr,
                         const ValueAnalysis::FnCallRanges &fncall_ranges,

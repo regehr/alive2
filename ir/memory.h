@@ -233,6 +233,10 @@ class Memory {
 
   AliasSet computeAliasing(const Pointer &ptr, const smt::expr &bytes,
                            uint64_t align, bool write) const;
+  AliasSet computeRefinementAliasing(
+    const Memory &other, bool fncall,
+    const std::vector<PtrInput> *set_ptrs,
+    const std::vector<PtrInput> *set_ptrs_other) const;
 
   void access(const Pointer &ptr, const smt::expr &bytes, uint64_t align,
               bool write,
@@ -386,6 +390,12 @@ public:
 
   smt::expr ptr2int(const smt::expr &ptr, bool escape = true);
   smt::expr int2ptr(const smt::expr &val);
+
+  // Structural equality of snapshots from the same state, optionally ignoring
+  // the contents of blocks outside the supplied pointer sets.
+  bool eq(const Memory &other,
+          const std::vector<PtrInput> *set_ptrs = nullptr,
+          const std::vector<PtrInput> *set_ptrs_other = nullptr) const;
 
   std::tuple<smt::expr, Pointer, std::set<smt::expr>>
     refined(const Memory &other, bool fncall,
