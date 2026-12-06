@@ -1,6 +1,3 @@
-; Two calls to the same function, which reads @g, with @g holding different
-; values, need not return the same result. This used to verify because memory
-; was not compared when relating two indirect calls in src.
 ; ERROR: Value mismatch
 
 @g = global i8 0
