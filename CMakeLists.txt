@@ -378,7 +378,7 @@ add_custom_target("check"
                  )
 
 if (BUILD_TV)
-  add_dependencies("check" "alive-tv" "backend-tv" "quick-fuzz" "tv")
+  add_dependencies("check" "alive-tv" "alive-exec" "backend-tv" "quick-fuzz" "tv")
 endif()
 
 # EXTERNAL_PROJECTS option that works analogous to LLVM's LLVM_EXTERNAL_PROJECTS option

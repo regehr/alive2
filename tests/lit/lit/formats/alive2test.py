@@ -151,6 +151,12 @@ class Alive2Test(TestFormat):
       if not has_exe('backend-tv'):
         return lit.Test.UNSUPPORTED, ''
 
+    alive_exec = test.endswith('.exec.ll')
+    if alive_exec:
+      cmd = ['./alive-exec', '-smt-to=20000']
+      if not has_exe('alive-exec'):
+        return lit.Test.UNSUPPORTED, ''
+
     opt_tv = test.endswith('.opt.ll')
     if opt_tv:
       cmd = ['./opt-alive-test.sh', '-disable-output', '-tv-always-verify']
@@ -166,17 +172,11 @@ class Alive2Test(TestFormat):
       if not has_exe(execpath):
         return lit.Test.UNSUPPORTED, ''
 
-    alive_exec = test.endswith('exec.ll')
-    if alive_exec:
-      cmd = ['./alive-interp']
-      if not has_exe('alive-interp'):
-        return lit.Test.UNSUPPORTED, ''
-    
     # TODO hacky way of using interpreter with .ll files
     llvm_exec = test.endswith('.ll')
     if llvm_exec and not alive_tv_1 and not alive_tv_2 and \
        not alive_tv_3 and not alive_tv_4 and not alive_tv_5 and \
-       not alive_tv_6 and not alive_tv_7:
+       not alive_tv_6 and not alive_tv_7 and not alive_exec:
       cmd = ['./alive-interp']
       if not has_exe('alive-interp'):
         return lit.Test.UNSUPPORTED, ''
