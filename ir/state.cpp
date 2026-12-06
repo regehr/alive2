@@ -1022,11 +1022,23 @@ expr State::FnCallInput::refinedBy(
   // unless the call surely doesn't read it.
   expr can_read = memaccess2.canReadSomething();
   if (!can_read.isFalse()) {
-    bool argmemonly = memaccess2.canOnlyRead(MemoryAccess::Args).isTrue();
+    // Restrict the comparison to the memory the call may read: if it can't
+    // read anything other than ty, compare just ty's memory. For a symbolic
+    // access, canOnlyRead(ty) is rarely provably true even when nothing else
+    // is readable.
+    auto reads_at_most = [&](MemoryAccess::AccessType ty) {
+      for (unsigned i = 0; i < MemoryAccess::NumTypes; ++i) {
+        if (i != ty &&
+            !memaccess2.canRead(MemoryAccess::AccessType(i)).isFalse())
+          return false;
+      }
+      return true;
+    };
+    bool argmemonly = reads_at_most(MemoryAccess::Args);
     vector<PtrInput> dummy1, dummy2;
     auto restrict_ptrs = argmemonly ? &args_ptr : nullptr;
     auto restrict_ptrs2 = argmemonly ? &args_ptr2 : nullptr;
-    if (memaccess2.canOnlyRead(MemoryAccess::Inaccessible).isTrue()) {
+    if (reads_at_most(MemoryAccess::Inaccessible)) {
       assert(inaccessible_bid != -1u);
       unsigned bid = Memory::getInaccessibleBid(inaccessible_bid);
       dummy1.emplace_back(0,
