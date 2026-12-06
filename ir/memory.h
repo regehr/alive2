@@ -392,7 +392,8 @@ public:
   smt::expr int2ptr(const smt::expr &val);
 
   // Structural equality of snapshots from the same state, optionally ignoring
-  // the contents of blocks outside the supplied pointer sets.
+  // the contents of blocks outside the supplied pointer sets when all pointers
+  // are known to be non-poison.
   bool eq(const Memory &other,
           const std::vector<PtrInput> *set_ptrs = nullptr,
           const std::vector<PtrInput> *set_ptrs_other = nullptr) const;

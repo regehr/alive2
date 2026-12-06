@@ -2834,6 +2834,16 @@ bool Memory::eq(const Memory &other, const vector<PtrInput> *set_ptrs,
   if (equal || !set_ptrs)
     return equal;
 
+  // A poison pointer's payload does not bound the memory the callee may read.
+  // Only restrict equality when every pointer is known to be non-poison;
+  // otherwise the full snapshots must match, which was checked above.
+  for (auto ptrs : { set_ptrs, set_ptrs2 }) {
+    for (auto &ptr : *ptrs) {
+      if (!ptr.val.non_poison.isTrue())
+        return false;
+    }
+  }
+
   auto block_alias = computeRefinementAliasing(other, true, set_ptrs, set_ptrs2);
   auto copy = dup();
   for (bool local : { false, true }) {
