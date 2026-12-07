@@ -29,30 +29,21 @@ class State;
 struct TypedByte;
 
 
-// A data structure that represents a byte.
-// A byte is either a pointer byte or a non-pointer byte. Fields are listed
-// from most to least significant bit.
-// Every byte is Byte::bitsByte() wide: the larger of the two layouts below.
-// The narrower layout is padded with zeros up to that width.
-// The leading tag bit (1 = pointer, 0 = non-pointer) is only present if the
-// program does both pointer and non-pointer memory accesses.
+// A modeled memory byte represents bits_byte bits of program memory,
+// which may span several 8-bit bytes. Fields below are listed from
+// most to least significant bit.
 //
-// Pointer byte representation:
-//   +-----+-------------+-----------+--------------------+---------+
-//   | tag | non-poison? |  Pointer  | byte offset        | padding |
-//   | (1) | (1 bit)     |           | (log2(ptr bytes))  |         |
-//   +-----+-------------+-----------+--------------------+---------+
-// where ptr bytes = bits_program_pointer / bits_byte (offset is 0 bits wide
-// if a pointer fits in one byte).
+// Pointer byte's representation:
+//   +-----+-------------+-------------+-------------+---------+
+//   | tag | non-poison? | Pointer     | chunk index | padding |
+//   |  1  | (1 bit)     |             |             |         |
+//   +-----+-------------+-------------+-------------+---------+
 //
-// Non-pointer byte representation:
+// Non-pointer byte's representation:
 //   +-----+------------------------+-------------+-----------------+
 //   | tag | non-poison bit(s)      | data        | padding         |
-//   | (0) | (bits_poison_per_byte) | (bits_byte) |                 |
+//   |  0  | (bits_poison_per_byte) | (bits_byte) |                 |
 //   +-----+------------------------+-------------+-----------------+
-// Each non-poison bit covers bits_byte / bits_poison_per_byte data bits.
-// If the program does no integer memory accesses, non-pointer bytes are
-// all zeros.
 
 
 class Byte {
