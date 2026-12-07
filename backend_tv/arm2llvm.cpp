@@ -2459,6 +2459,14 @@ const set<int> arm2llvm::instrs_64 = {
     AArch64::FMAXv2f32,
     AArch64::FMINNMv2f32,
     AArch64::FMAXNMv2f32,
+    AArch64::FMINPv2f32,
+    AArch64::FMINPv2i32p,
+    AArch64::FMAXPv2f32,
+    AArch64::FMAXPv2i32p,
+    AArch64::FMINNMPv2f32,
+    AArch64::FMINNMPv2i32p,
+    AArch64::FMAXNMPv2f32,
+    AArch64::FMAXNMPv2i32p,
 };
 
 const set<int> arm2llvm::instrs_128 = {
@@ -3218,6 +3226,22 @@ const set<int> arm2llvm::instrs_128 = {
     AArch64::FMINNMv2f64,
     AArch64::FMAXNMv4f32,
     AArch64::FMAXNMv2f64,
+    AArch64::FMINPv4f32,
+    AArch64::FMINPv2f64,
+    AArch64::FMINPv2i64p,
+    AArch64::FMAXPv4f32,
+    AArch64::FMAXPv2f64,
+    AArch64::FMAXPv2i64p,
+    AArch64::FMINNMPv4f32,
+    AArch64::FMINNMPv2f64,
+    AArch64::FMINNMPv2i64p,
+    AArch64::FMAXNMPv4f32,
+    AArch64::FMAXNMPv2f64,
+    AArch64::FMAXNMPv2i64p,
+    AArch64::FMINVv4i32v,
+    AArch64::FMAXVv4i32v,
+    AArch64::FMINNMVv4i32v,
+    AArch64::FMAXNMVv4i32v,
 };
 
 bool arm2llvm::has_s(int instr) {

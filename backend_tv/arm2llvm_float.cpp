@@ -305,6 +305,156 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
   updateOutputReg(createArmFPMinMax(a, b, isMin, isNum));
 }
 
+// Pairwise and across-vector forms of FMIN, FMAX, FMINNM, and FMAXNM. These
+// apply the same FPMin/FPMax/FPMinNum/FPMaxNum functions as the scalar
+// instructions, so they use createArmFPMinMax too, and keep the operand order
+// of the Arm pseudocode, which determines which NaN is returned.
+void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
+  bool isMin, isNum;
+  switch (opcode) {
+  case AArch64::FMINPv2f32:
+  case AArch64::FMINPv4f32:
+  case AArch64::FMINPv2f64:
+  case AArch64::FMINPv2i32p:
+  case AArch64::FMINPv2i64p:
+  case AArch64::FMINVv4i32v:
+    isMin = true;
+    isNum = false;
+    break;
+  case AArch64::FMAXPv2f32:
+  case AArch64::FMAXPv4f32:
+  case AArch64::FMAXPv2f64:
+  case AArch64::FMAXPv2i32p:
+  case AArch64::FMAXPv2i64p:
+  case AArch64::FMAXVv4i32v:
+    isMin = false;
+    isNum = false;
+    break;
+  case AArch64::FMINNMPv2f32:
+  case AArch64::FMINNMPv4f32:
+  case AArch64::FMINNMPv2f64:
+  case AArch64::FMINNMPv2i32p:
+  case AArch64::FMINNMPv2i64p:
+  case AArch64::FMINNMVv4i32v:
+    isMin = true;
+    isNum = true;
+    break;
+  case AArch64::FMAXNMPv2f32:
+  case AArch64::FMAXNMPv4f32:
+  case AArch64::FMAXNMPv2f64:
+  case AArch64::FMAXNMPv2i32p:
+  case AArch64::FMAXNMPv2i64p:
+  case AArch64::FMAXNMVv4i32v:
+    isMin = false;
+    isNum = true;
+    break;
+  default:
+    assert(false);
+  }
+
+  // the even-numbered and odd-numbered lanes of a vector of n lanes
+  auto evens = [&](Value *v, Value *w, unsigned n) {
+    SmallVector<int, 8> mask;
+    for (unsigned i = 0; i < n; i += 2)
+      mask.push_back(i);
+    return w ? createShuffleVector(v, w, mask) : createShuffleVector(v, mask);
+  };
+  auto odds = [&](Value *v, Value *w, unsigned n) {
+    SmallVector<int, 8> mask;
+    for (unsigned i = 1; i < n; i += 2)
+      mask.push_back(i);
+    return w ? createShuffleVector(v, w, mask) : createShuffleVector(v, mask);
+  };
+
+  switch (opcode) {
+  // vector pairwise: concatenate Vm:Vn, then lane e of the result combines
+  // lanes 2e and 2e+1 of the concatenation
+  case AArch64::FMINPv2f32:
+  case AArch64::FMINPv4f32:
+  case AArch64::FMINPv2f64:
+  case AArch64::FMAXPv2f32:
+  case AArch64::FMAXPv4f32:
+  case AArch64::FMAXPv2f64:
+  case AArch64::FMINNMPv2f32:
+  case AArch64::FMINNMPv4f32:
+  case AArch64::FMINNMPv2f64:
+  case AArch64::FMAXNMPv2f32:
+  case AArch64::FMAXNMPv4f32:
+  case AArch64::FMAXNMPv2f64: {
+    unsigned eltSize, numElts;
+    switch (opcode) {
+    case AArch64::FMINPv2f32:
+    case AArch64::FMAXPv2f32:
+    case AArch64::FMINNMPv2f32:
+    case AArch64::FMAXNMPv2f32:
+      eltSize = 32;
+      numElts = 2;
+      break;
+    case AArch64::FMINPv4f32:
+    case AArch64::FMAXPv4f32:
+    case AArch64::FMINNMPv4f32:
+    case AArch64::FMAXNMPv4f32:
+      eltSize = 32;
+      numElts = 4;
+      break;
+    default:
+      eltSize = 64;
+      numElts = 2;
+      break;
+    }
+    auto a = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
+                                /*isFP=*/true);
+    auto b = readFromVecOperand(2, eltSize, numElts, /*isUpperHalf=*/false,
+                                /*isFP=*/true);
+    auto res = createArmFPMinMax(evens(a, b, 2 * numElts),
+                                 odds(a, b, 2 * numElts), isMin, isNum);
+    updateOutputReg(res);
+    break;
+  }
+
+  // scalar pairwise: combine the two lanes of the source
+  case AArch64::FMINPv2i32p:
+  case AArch64::FMAXPv2i32p:
+  case AArch64::FMINNMPv2i32p:
+  case AArch64::FMAXNMPv2i32p:
+  case AArch64::FMINPv2i64p:
+  case AArch64::FMAXPv2i64p:
+  case AArch64::FMINNMPv2i64p:
+  case AArch64::FMAXNMPv2i64p: {
+    bool is32 = opcode == AArch64::FMINPv2i32p ||
+                opcode == AArch64::FMAXPv2i32p ||
+                opcode == AArch64::FMINNMPv2i32p ||
+                opcode == AArch64::FMAXNMPv2i32p;
+    auto v = readFromVecOperand(1, is32 ? 32 : 64, 2, /*isUpperHalf=*/false,
+                                /*isFP=*/true);
+    auto res = createArmFPMinMax(createExtractElement(v, 0),
+                                 createExtractElement(v, 1), isMin, isNum);
+    updateOutputReg(res);
+    break;
+  }
+
+  // across vector: FPReduce splits the vector into halves, reduces each, and
+  // combines them as op(lo, hi); for a power-of-two number of lanes, that is
+  // the same as repeatedly combining adjacent lanes, lower lane first
+  case AArch64::FMINVv4i32v:
+  case AArch64::FMAXVv4i32v:
+  case AArch64::FMINNMVv4i32v:
+  case AArch64::FMAXNMVv4i32v: {
+    unsigned numElts = 4;
+    Value *v = readFromVecOperand(1, 32, numElts, /*isUpperHalf=*/false,
+                                  /*isFP=*/true);
+    for (; numElts > 1; numElts /= 2)
+      v = createArmFPMinMax(evens(v, nullptr, numElts),
+                            odds(v, nullptr, numElts), isMin, isNum);
+    updateOutputReg(createExtractElement(v, 0));
+    break;
+  }
+
+  default:
+    assert(false);
+  }
+}
+
 void arm2llvm::lift_fabs() {
   auto a = readFromFPOperand(1, getRegSize(CurInst->getOperand(1).getReg()));
   auto res = createFAbs(a);

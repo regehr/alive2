@@ -362,6 +362,7 @@ public:
   llvm::Value *createArmFPMinMax(llvm::Value *a, llvm::Value *b, bool isMin,
                                  bool isNum);
   void lift_fminmax(unsigned opcode);
+  void lift_fminmax_pairwise(unsigned opcode);
   void lift_fpbinop(unsigned opcode);
   void lift_fmul_idx(unsigned opcode);
   void lift_fmla_mls(unsigned opcode);
