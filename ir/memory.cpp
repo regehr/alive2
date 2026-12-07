@@ -609,25 +609,23 @@ static vector<Byte> valueToBytes(const StateValue &val, const Type &fromType,
 
     unsigned np_mul = bits_poison_per_byte;
 
-    // A non-byte-sized store zero-extends the value to a whole number of
-    // bytes. The padding bits are poison if every value bit in the (8-bit)
-    // byte containing the padding is poison; otherwise they are zero.
-    // Note that bits_byte may be wider than 8 bits, but the padding always
-    // fits in the last 8 bits since bits_byte divides the store size.
+    // Non-byte-sized LLVM values get extended to the next whole
+    // number of bytes. Padding bits are zero unless every non-padding
+    // bit in the byte containing padding bits is poison, in which
+    // case they are poison.
     if (unsigned pad_bits = bytesize * bits_byte - bitsize) {
       assert(pad_bits < 8);
       bvval.value = expr::mkUInt(0, pad_bits).concat(bvval.value);
 
       unsigned np_bits = bvval.non_poison.bits();
       unsigned leftover_bits = bitsize % bits_byte;
-      unsigned octet_lo = (bytesize - 1) * np_mul +
-                          (leftover_bits & ~7u) * np_mul / bits_byte;
-      assert(np_bits > octet_lo && np_bits <= bytesize * np_mul);
+      unsigned padding_byte_np_lo = (bytesize - 1) * np_mul +
+	(leftover_bits & ~7u) * np_mul / bits_byte;
+      assert(np_bits > padding_byte_np_lo && np_bits <= bytesize * np_mul);
       if (unsigned np_pad = bytesize * np_mul - np_bits) {
-        expr last_np = bvval.non_poison.extract(np_bits - 1, octet_lo);
-        bvval.non_poison
-          = expr::mkIf(last_np == 0, expr::mkUInt(0, np_pad),
-                       expr::mkInt(-1, np_pad)).concat(bvval.non_poison);
+        expr last_np = bvval.non_poison.extract(np_bits - 1, padding_byte_np_lo);
+        bvval.non_poison = expr::mkIf(last_np == 0, expr::mkUInt(0, np_pad),
+				      expr::mkInt(-1, np_pad)).concat(bvval.non_poison);
       }
     }
 
@@ -719,10 +717,10 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
       }
       expr value = b.forceCastToInt();
 
-      // A non-byte-sized load reads the whole last byte. If any padding bit
-      // is non-zero or poison, all value bits in the (8-bit) byte containing
-      // the padding become poison. bits_byte may be wider than 8 bits, but the
-      // padding always fits in its last 8 bits.
+      // Loading an LLVM value that is non-byte-sized forces us to
+      // read padding bits. If any padding bit is either one or
+      // poison, then the entire loaded byte containing the padding is
+      // poison.
       if (leftover_bits && !is_asm && &b == &bytes.back()) {
         unsigned ppb = bits_poison_per_byte;
         unsigned pad_np_lo = leftover_bits * ppb / bits_byte;
@@ -730,12 +728,11 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
         expr pad_ok = value.extract(bits_byte - 1, leftover_bits) == 0 &&
                       pad_np == expr::mkInt(-1, pad_np);
 
-        // poison the np bits that cover the byte containing the padding
-        unsigned octet_np_lo = (leftover_bits & ~7u) * ppb / bits_byte;
-        expr mask = expr::mkIf(pad_ok, expr::mkInt(-1, ppb - octet_np_lo),
-                               expr::mkUInt(0, ppb - octet_np_lo));
-        if (octet_np_lo)
-          mask = mask.concat(expr::mkInt(-1, octet_np_lo));
+        unsigned padding_byte_np_lo = (leftover_bits & ~7u) * ppb / bits_byte;
+        expr mask = expr::mkIf(pad_ok, expr::mkInt(-1, ppb - padding_byte_np_lo),
+                               expr::mkUInt(0, ppb - padding_byte_np_lo));
+        if (padding_byte_np_lo)
+          mask = mask.concat(expr::mkInt(-1, padding_byte_np_lo));
         np = np & mask;
       }
 
