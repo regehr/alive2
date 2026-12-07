@@ -91,7 +91,6 @@ public:
   static unsigned bitsByte();
 
   friend std::ostream& operator<<(std::ostream &os, const Byte &byte);
-  friend class Memory;
 };
 
 

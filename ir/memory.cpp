@@ -703,7 +703,6 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
 
     StateValue val;
     bool first = true;
-    IntType ibyteTy("", bits_byte);
     unsigned leftover_bits = bitsize % bits_byte;
 
     for (auto &b: bytes) {

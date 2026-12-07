@@ -263,11 +263,6 @@ StateValue Type::fromInt(StateValue v) const {
              : v.non_poison == expr::mkInt(-1, v.non_poison) };
 }
 
-expr Type::combine_poison(const expr &boolean, const expr &orig) const {
-  return
-    expr::mkIf(boolean, expr::mkInt(-1, orig), expr::mkInt(0, orig)) & orig;
-}
-
 StateValue Type::mkUndef(State &s) const {
   auto val = getDummyValue(true);
   expr var = expr::mkFreshVar("undef", val.value);
