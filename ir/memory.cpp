@@ -703,10 +703,10 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
     assert(divide_up(bitsize, bits_byte) == bytes.size());
 
     StateValue val;
-    bool first = true;
     unsigned leftover_bits = bitsize % bits_byte;
 
-    for (auto &b: bytes) {
+    for (unsigned i = 0, e = bytes.size(); i < e; ++i) {
+      auto &b = bytes[i];
       expr np = b.nonptrNonpoison();
       if (is_asm) {
         np = expr::mkInt(-1, np);
@@ -721,7 +721,7 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
       // read padding bits. If any padding bit is either one or
       // poison, then the entire loaded byte containing the padding is
       // poison.
-      if (leftover_bits && !is_asm && &b == &bytes.back()) {
+      if (leftover_bits && !is_asm && i == e - 1) {
         unsigned ppb = bits_poison_per_byte;
         unsigned pad_np_lo = leftover_bits * ppb / bits_byte;
         expr pad_np = np.extract(ppb - 1, pad_np_lo);
@@ -737,8 +737,7 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
       }
 
       StateValue v(std::move(value), std::move(np));
-      val = first ? std::move(v) : v.concat(val);
-      first = false;
+      val = i == 0 ? std::move(v) : v.concat(val);
     }
     return toType.fromInt(val.trunc(bitsize, toType.np_bits(true)));
   }
