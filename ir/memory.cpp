@@ -581,6 +581,16 @@ bool Memory::isInitialMemoryOrLoad(const expr &e, bool match_any_init) {
 }
 }
 
+// For a non-byte-sized value whose last memory byte holds leftover_bits
+// value bits, returns the index of the first non-poison bit, within that
+// memory byte, that covers the 8-bit byte containing the padding bits.
+// When bits_byte > 8, a memory byte spans several 8-bit bytes, and LangRef's
+// padding rules apply only to the 8-bit byte that contains the padding.
+// Stores and loads must agree on this.
+static unsigned padding_byte_np_offset(unsigned leftover_bits) {
+  return (leftover_bits & ~7u) * bits_poison_per_byte / bits_byte;
+}
+
 static vector<Byte> valueToBytes(const StateValue &val, const Type &fromType,
                                  const Memory &mem, State &s) {
   vector<Byte> bytes;
@@ -620,7 +630,7 @@ static vector<Byte> valueToBytes(const StateValue &val, const Type &fromType,
       unsigned np_bits = bvval.non_poison.bits();
       unsigned leftover_bits = bitsize % bits_byte;
       unsigned padding_byte_np_lo = (bytesize - 1) * np_mul +
-                                    (leftover_bits & ~7u) * np_mul / bits_byte;
+                                    padding_byte_np_offset(leftover_bits);
       assert(np_bits > padding_byte_np_lo && np_bits <= bytesize * np_mul);
       if (unsigned np_pad = bytesize * np_mul - np_bits) {
         expr last_np = bvval.non_poison.extract(np_bits - 1, padding_byte_np_lo);
@@ -728,7 +738,7 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
         expr pad_ok = value.extract(bits_byte - 1, leftover_bits) == 0 &&
                       pad_np == expr::mkInt(-1, pad_np);
 
-        unsigned padding_byte_np_lo = (leftover_bits & ~7u) * ppb / bits_byte;
+        unsigned padding_byte_np_lo = padding_byte_np_offset(leftover_bits);
         expr mask = expr::mkIf(pad_ok, expr::mkInt(-1, ppb - padding_byte_np_lo),
                                expr::mkUInt(0, ppb - padding_byte_np_lo));
         if (padding_byte_np_lo)
