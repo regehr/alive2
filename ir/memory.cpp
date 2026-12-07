@@ -620,12 +620,13 @@ static vector<Byte> valueToBytes(const StateValue &val, const Type &fromType,
       unsigned np_bits = bvval.non_poison.bits();
       unsigned leftover_bits = bitsize % bits_byte;
       unsigned padding_byte_np_lo = (bytesize - 1) * np_mul +
-	(leftover_bits & ~7u) * np_mul / bits_byte;
+                                    (leftover_bits & ~7u) * np_mul / bits_byte;
       assert(np_bits > padding_byte_np_lo && np_bits <= bytesize * np_mul);
       if (unsigned np_pad = bytesize * np_mul - np_bits) {
         expr last_np = bvval.non_poison.extract(np_bits - 1, padding_byte_np_lo);
         bvval.non_poison = expr::mkIf(last_np == 0, expr::mkUInt(0, np_pad),
-				      expr::mkInt(-1, np_pad)).concat(bvval.non_poison);
+                                      expr::mkInt(-1, np_pad))
+                             .concat(bvval.non_poison);
       }
     }
 

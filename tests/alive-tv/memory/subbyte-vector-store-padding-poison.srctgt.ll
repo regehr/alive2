@@ -1,10 +1,12 @@
-; lane 2 poison -> padding poison -> lane 3 poison
-define <4 x i4> @src(ptr %p) {
+; lane 2 poison -> every data bit of the last byte is poison -> padding
+; is poison, so tgt may write anything to the whole last byte
+; (old semantics: byte 0's stored-width metadata differs -> memory mismatch)
+define void @src(ptr %p) {
   store <3 x i4> <i4 1, i4 3, i4 poison>, ptr %p
-  %v = load <4 x i4>, ptr %p
-  ret <4 x i4> %v
+  ret void
 }
-define <4 x i4> @tgt(ptr %p) {
-  store <3 x i4> <i4 1, i4 3, i4 poison>, ptr %p
-  ret <4 x i4> <i4 1, i4 3, i4 7, i4 7>
+
+define void @tgt(ptr %p) {
+  store <4 x i4> <i4 1, i4 3, i4 0, i4 7>, ptr %p
+  ret void
 }
