@@ -1,3 +1,4 @@
+; TEST-ARGS: -bidirectional
 ; vector: padding bad -> only lane in last byte poison
 define <3 x i4> @src(ptr %p) {
   store i16 61731, ptr %p

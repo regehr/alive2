@@ -717,14 +717,7 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
 
     for (unsigned i = 0, e = bytes.size(); i < e; ++i) {
       auto &b = bytes[i];
-      expr np = b.nonptrNonpoison();
-      if (is_asm) {
-        np = expr::mkInt(-1, np);
-      } else if (does_ptr_mem_access()) {
-        expr np_ptr = expr::mkIf(b.ptrNonpoison(), expr::mkInt(-1, np),
-                                 expr::mkUInt(0, np));
-        np = expr::mkIf(b.isPtr(), np_ptr, np);
-      }
+      expr np = b.nonPoison();
       expr value = b.forceCastToInt();
 
       // Loading an LLVM value that is non-byte-sized forces us to
