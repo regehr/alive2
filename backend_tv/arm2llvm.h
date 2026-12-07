@@ -359,6 +359,8 @@ public:
   void lift_fmov_2(unsigned opcode);
   void lift_fmov_3(unsigned opcode);
   void lift_fabs();
+  llvm::Value *createArmFPMinMax(llvm::Value *a, llvm::Value *b, bool isMin,
+                                 bool isNum);
   void lift_fminmax(unsigned opcode);
   void lift_fpbinop(unsigned opcode);
   void lift_fmul_idx(unsigned opcode);

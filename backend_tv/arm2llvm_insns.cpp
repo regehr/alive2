@@ -852,6 +852,18 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FMINNMDrr:
   case AArch64::FMAXDrr:
   case AArch64::FMAXNMDrr:
+  case AArch64::FMINv2f32:
+  case AArch64::FMINv4f32:
+  case AArch64::FMINv2f64:
+  case AArch64::FMAXv2f32:
+  case AArch64::FMAXv4f32:
+  case AArch64::FMAXv2f64:
+  case AArch64::FMINNMv2f32:
+  case AArch64::FMINNMv4f32:
+  case AArch64::FMINNMv2f64:
+  case AArch64::FMAXNMv2f32:
+  case AArch64::FMAXNMv4f32:
+  case AArch64::FMAXNMv2f64:
     lift_fminmax(opcode);
     break;
 

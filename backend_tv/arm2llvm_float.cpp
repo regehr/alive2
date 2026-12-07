@@ -2,6 +2,8 @@
 
 #include "Target/AArch64/MCTargetDesc/AArch64MCAsmInfo.h"
 
+#include "llvm/ADT/FloatingPointMode.h"
+
 using namespace lifter;
 using namespace llvm;
 
@@ -170,39 +172,137 @@ void arm2llvm::lift_fpbinop(unsigned opcode) {
   updateOutputReg(res);
 }
 
-void arm2llvm::lift_fminmax(unsigned opcode) {
-  auto a = readFromFPOperand(1, getRegSize(CurInst->getOperand(1).getReg()));
-  auto b = readFromFPOperand(2, getRegSize(CurInst->getOperand(2).getReg()));
+// The exact semantics of the Arm pseudocode functions FPMin, FPMax, FPMinNum
+// and FPMaxNum (shared/functions/float/fpmin etc. in the ISA XML), assuming
+// FPCR.AH, FPCR.DN, and FPCR.FZ are all clear. a and b are scalars or vectors
+// of float or double; vectors are handled lane-wise.
+//
+// We don't lift to llvm.minnum and friends: those leave the NaN result and the
+// treatment of sNaN operands non-deterministic, which makes the lifted code
+// less defined than the hardware. In particular, LLVM lowers llvm.minimumnum
+// by first quieting each operand with FMINNM x, x, x; lifted as llvm.minnum,
+// that is allowed to return its sNaN operand unchanged, causing false alarms.
+Value *arm2llvm::createArmFPMinMax(Value *a, Value *b, bool isMin,
+                                   bool isNum) {
+  auto *ty = a->getType();
+  auto &sem = ty->getScalarType()->getFltSemantics();
+  unsigned eltBits = ty->getScalarSizeInBits();
+  auto *intTy = ty->getWithNewType(Type::getIntNTy(Ctx, eltBits));
 
-  Function *decl{nullptr};
+  if (isNum) {
+    // FPMinNum/FPMaxNum: if exactly one operand is a qNaN, replace it with the
+    // infinity that loses the comparison. sNaN operands are left alone, so
+    // they make the result NaN below.
+    auto *aQNaN = createIsFPClass(a, fcQNan);
+    auto *bQNaN = createIsFPClass(b, fcQNan);
+    auto *inf = ConstantFP::getInfinity(ty, /*Negative=*/!isMin);
+    auto *newA = createSelect(createAnd(aQNaN, createNot(bQNaN)), inf, a);
+    auto *newB = createSelect(createAnd(bQNaN, createNot(aQNaN)), inf, b);
+    a = newA;
+    b = newB;
+  }
+
+  // FPProcessNaNs/FPProcessNaN: the result is the first sNaN operand if there
+  // is one, otherwise the first qNaN operand, and it is quieted
+  auto *aSNaN = createIsFPClass(a, fcSNan);
+  auto *bSNaN = createIsFPClass(b, fcSNan);
+  auto *aNaN = createIsFPClass(a, fcNan);
+  auto *nan =
+      createSelect(aSNaN, a, createSelect(bSNaN, b, createSelect(aNaN, a, b)));
+  unsigned quietBit = APFloat::semanticsPrecision(sem) - 2;
+  auto *quietMask =
+      ConstantInt::get(intTy, APInt::getOneBitSet(eltBits, quietBit));
+  auto *quieted =
+      createBitCast(createOr(createBitCast(nan, intTy), quietMask), ty);
+
+  // otherwise, an ordinary comparison where -0.0 < +0.0; with no NaN operands,
+  // llvm.minimum and llvm.maximum are exactly that
+  auto *decl = Intrinsic::getOrInsertDeclaration(
+      LiftedModule, isMin ? Intrinsic::minimum : Intrinsic::maximum, ty);
+  Value *num = CallInst::Create(decl, {a, b}, nextName(), LLVMBB);
+
+  auto *anyNaN = createFCmp(FCmpInst::FCMP_UNO, a, b);
+  return createSelect(anyNaN, quieted, num);
+}
+
+void arm2llvm::lift_fminmax(unsigned opcode) {
+  bool isMin, isNum;
   switch (opcode) {
   case AArch64::FMINSrr:
   case AArch64::FMINDrr:
-    decl = Intrinsic::getOrInsertDeclaration(LiftedModule, Intrinsic::minimum,
-                                             a->getType());
+  case AArch64::FMINv2f32:
+  case AArch64::FMINv4f32:
+  case AArch64::FMINv2f64:
+    isMin = true;
+    isNum = false;
     break;
   case AArch64::FMAXSrr:
   case AArch64::FMAXDrr:
-    decl = Intrinsic::getOrInsertDeclaration(LiftedModule, Intrinsic::maximum,
-                                             a->getType());
+  case AArch64::FMAXv2f32:
+  case AArch64::FMAXv4f32:
+  case AArch64::FMAXv2f64:
+    isMin = false;
+    isNum = false;
     break;
   case AArch64::FMINNMSrr:
   case AArch64::FMINNMDrr:
-    decl = Intrinsic::getOrInsertDeclaration(LiftedModule, Intrinsic::minnum,
-                                             a->getType());
+  case AArch64::FMINNMv2f32:
+  case AArch64::FMINNMv4f32:
+  case AArch64::FMINNMv2f64:
+    isMin = true;
+    isNum = true;
     break;
   case AArch64::FMAXNMSrr:
   case AArch64::FMAXNMDrr:
-    decl = Intrinsic::getOrInsertDeclaration(LiftedModule, Intrinsic::maxnum,
-                                             a->getType());
+  case AArch64::FMAXNMv2f32:
+  case AArch64::FMAXNMv4f32:
+  case AArch64::FMAXNMv2f64:
+    isMin = false;
+    isNum = true;
     break;
   default:
     assert(false);
   }
-  assert(decl);
 
-  Value *res = CallInst::Create(decl, {a, b}, nextName(), LLVMBB);
-  updateOutputReg(res);
+  int eltSize = -1, numElts = -1;
+  switch (opcode) {
+  case AArch64::FMINv2f32:
+  case AArch64::FMAXv2f32:
+  case AArch64::FMINNMv2f32:
+  case AArch64::FMAXNMv2f32:
+    eltSize = 32;
+    numElts = 2;
+    break;
+  case AArch64::FMINv4f32:
+  case AArch64::FMAXv4f32:
+  case AArch64::FMINNMv4f32:
+  case AArch64::FMAXNMv4f32:
+    eltSize = 32;
+    numElts = 4;
+    break;
+  case AArch64::FMINv2f64:
+  case AArch64::FMAXv2f64:
+  case AArch64::FMINNMv2f64:
+  case AArch64::FMAXNMv2f64:
+    eltSize = 64;
+    numElts = 2;
+    break;
+  default:
+    break;
+  }
+
+  Value *a, *b;
+  if (numElts == -1) {
+    a = readFromFPOperand(1, getRegSize(CurInst->getOperand(1).getReg()));
+    b = readFromFPOperand(2, getRegSize(CurInst->getOperand(2).getReg()));
+  } else {
+    a = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
+                           /*isFP=*/true);
+    b = readFromVecOperand(2, eltSize, numElts, /*isUpperHalf=*/false,
+                           /*isFP=*/true);
+  }
+
+  updateOutputReg(createArmFPMinMax(a, b, isMin, isNum));
 }
 
 void arm2llvm::lift_fabs() {

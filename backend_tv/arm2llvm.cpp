@@ -2455,6 +2455,10 @@ const set<int> arm2llvm::instrs_64 = {
     AArch64::FSUBv2f32,
     AArch64::FMULv2f32,
     AArch64::FCCMPDrr,
+    AArch64::FMINv2f32,
+    AArch64::FMAXv2f32,
+    AArch64::FMINNMv2f32,
+    AArch64::FMAXNMv2f32,
 };
 
 const set<int> arm2llvm::instrs_128 = {
@@ -3206,6 +3210,14 @@ const set<int> arm2llvm::instrs_128 = {
     AArch64::FSUBv2f64,
     AArch64::FMULv4f32,
     AArch64::FMULv2f64,
+    AArch64::FMINv4f32,
+    AArch64::FMINv2f64,
+    AArch64::FMAXv4f32,
+    AArch64::FMAXv2f64,
+    AArch64::FMINNMv4f32,
+    AArch64::FMINNMv2f64,
+    AArch64::FMAXNMv4f32,
+    AArch64::FMAXNMv2f64,
 };
 
 bool arm2llvm::has_s(int instr) {
