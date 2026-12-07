@@ -1,6 +1,5 @@
 target datalayout = "E"
 ; big-endian: store i16 0x0123, load i12: result is 0x123
-; (old semantics: the i12 load was poison)
 define i12 @src(ptr %p) {
   store i16 291, ptr %p
   ret i12 291
