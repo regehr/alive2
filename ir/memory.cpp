@@ -718,6 +718,8 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
     for (unsigned i = 0, e = bytes.size(); i < e; ++i) {
       auto &b = bytes[i];
       expr np = b.nonPoison();
+      if (np.isBool())
+        np = np.toBVBool().sext(bits_poison_per_byte - 1);
       expr value = b.forceCastToInt();
 
       // Loading an LLVM value that is non-byte-sized forces us to
