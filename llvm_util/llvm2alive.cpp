@@ -513,7 +513,7 @@ public:
     if (!ptr || !val || !bytes)
       return error(i);
 
-    addNoundefAssumes(i, {ptr, val, bytes});
+    addNoundefAssumes(i, {ptr, val});
     addNoundefAlignAssume(i, 0, ptr);
     return make_unique<Memset>(*ptr, *val, *bytes,
                                i.getDestAlign().valueOrOne().value(),
@@ -528,7 +528,7 @@ public:
     if (!dst || !src || !bytes)
       return error(i);
 
-    addNoundefAssumes(i, {dst, src, bytes});
+    addNoundefAssumes(i, {dst, src});
     addNoundefAlignAssume(i, 0, dst);
     addNoundefAlignAssume(i, 1, src);
     return make_unique<Memcpy>(*dst, *src, *bytes,
