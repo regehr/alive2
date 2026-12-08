@@ -331,7 +331,9 @@ const State::ValTy& State::exec(const Value &v) {
   // trigger a poison value in the source, but since the target does not have
   // poison values, it must be converted into a non-det value that must be
   // able to range over the full domain, not just the non-poison domain.
-  if (!config::tgt_is_asm)
+  // Calls have already observed their arguments. A returned undef argument
+  // needs fresh choices even on the first use of the call's result.
+  if (!config::tgt_is_asm && !dynamic_cast<const FnCall*>(&v))
     analysis.unused_vars.insert(&v);
 
   // cleanup potentially used temporary values due to undef rewriting
