@@ -2629,7 +2629,9 @@ void FnCall::print(ostream &os) const {
   os << ')' << attrs;
 }
 
-static void check_can_load(State &s, const expr &p0) {
+// 'cond' guards the check; e.g., a zero-length memcpy accesses no memory
+static void check_can_load(State &s, const expr &p0,
+                           const expr &cond = true) {
   auto &attrs = s.getFn().getFnAttrs();
   if (attrs.mem.canReadAnything())
     return;
@@ -2646,11 +2648,12 @@ static void check_can_load(State &s, const expr &p0) {
   (attrs.mem.canRead(MemoryAccess::Args) ? readable : nonreadable)
     |= p.isBasedOnArg();
 
-  s.addUB(std::move(readable));
-  s.addUB(!nonreadable);
+  s.addUB(cond.implies(readable));
+  s.addUB(cond.implies(!nonreadable));
 }
 
-static void check_can_store(State &s, const expr &p0) {
+static void check_can_store(State &s, const expr &p0,
+                            const expr &cond = true) {
   if (s.isInitializationPhase())
     return;
 
@@ -2668,8 +2671,8 @@ static void check_can_store(State &s, const expr &p0) {
   (attrs.mem.canWrite(MemoryAccess::Args) ? writable : nonwritable)
     |= p.isBasedOnArg();
 
-  s.addUB(std::move(writable));
-  s.addUB(!nonwritable);
+  s.addUB(cond.implies(writable));
+  s.addUB(cond.implies(!nonwritable));
 }
 
 static void unpack_inputs(State &s, Value &argv, Type &ty,
@@ -4537,23 +4540,26 @@ void Memset::print(ostream &os) const {
      << *bytes;
 }
 
+// Pointer operand of memset/memcpy/memmove. Per LangRef, if the length is
+// zero, the call is a no-op modulo argument attributes: the pointer may be
+// poison/undef/unaligned (noundef is handled by an assume in llvm2alive).
+static expr get_mem_intrinsic_ptr(State &s, const Value &ptr,
+                                  const expr &vbytes) {
+  uint64_t n;
+  if (vbytes.isUInt(n) && n > 0)
+    return s.getWellDefinedPtr(ptr);
+  auto &sv_ptr  = s[ptr];
+  auto &sv_ptr2 = s[ptr];
+  // disallow poison & undef ptrs if length is non-zero
+  s.addGuardableUB((vbytes != 0).implies(sv_ptr.non_poison &&
+                                         sv_ptr.value == sv_ptr2.value));
+  return sv_ptr.value;
+}
+
 StateValue Memset::toSMT(State &s) const {
   auto &vbytes = s.getAndAddPoisonUB(*bytes, true).value;
-
-  uint64_t n;
-  expr vptr;
-  if (vbytes.isUInt(n) && n > 0) {
-    vptr = s.getWellDefinedPtr(*ptr);
-  } else {
-    auto &sv_ptr = s[*ptr];
-    auto &sv_ptr2 = s[*ptr];
-    // can't be poison even if bytes=0 as address must be aligned regardless
-    s.addGuardableUB(expr(sv_ptr.non_poison));
-    // disallow undef ptrs
-    s.addGuardableUB((vbytes != 0).implies(sv_ptr.value == sv_ptr2.value));
-    vptr = sv_ptr.value;
-  }
-  check_can_store(s, vptr);
+  expr vptr = get_mem_intrinsic_ptr(s, *ptr, vbytes);
+  check_can_store(s, vptr, vbytes != 0);
   tci.check(s, *this, { vptr });
 
   s.getMemory().memset(vptr, s[*val].zextOrTrunc(8), vbytes, align,
@@ -4672,33 +4678,15 @@ void Memcpy::print(ostream &os) const {
 
 StateValue Memcpy::toSMT(State &s) const {
   auto &vbytes = s.getAndAddPoisonUB(*bytes, true).value;
-
-  uint64_t n;
-  expr vsrc, vdst;
-  if (align_dst > 1 || (vbytes.isUInt(n) && n > 0)) {
-    vdst = s.getWellDefinedPtr(*dst);
-  } else {
-    auto &sv_dst = s[*dst];
-    auto &sv_dst2 = s[*dst];
-    s.addGuardableUB((vbytes != 0).implies(sv_dst.implies(sv_dst2)));
-    vdst = sv_dst.value;
-  }
-
-  if (align_src > 1 || (vbytes.isUInt(n) && n > 0)) {
-    vsrc = s.getWellDefinedPtr(*src);
-  } else {
-    auto &sv_src = s[*src];
-    auto &sv_src2 = s[*src];
-    s.addGuardableUB((vbytes != 0).implies(sv_src.implies(sv_src2)));
-    vsrc = sv_src.value;
-  }
+  expr vdst = get_mem_intrinsic_ptr(s, *dst, vbytes);
+  expr vsrc = get_mem_intrinsic_ptr(s, *src, vbytes);
 
   if (vbytes.bits() > bits_size_t)
     s.addUB(
       vbytes.ule(expr::IntUMax(bits_size_t).zext(vbytes.bits() - bits_size_t)));
 
-  check_can_load(s, vsrc);
-  check_can_store(s, vdst);
+  check_can_load(s, vsrc, vbytes != 0);
+  check_can_store(s, vdst, vbytes != 0);
   tci.check(s, *this, { vsrc, vdst });
 
   s.getMemory().memcpy(vdst, vsrc, vbytes, align_dst, align_src, move);

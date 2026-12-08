@@ -223,6 +223,16 @@ class llvm2alive_ : public llvm::InstVisitor<llvm2alive_, unique_ptr<Instr>> {
     }
   }
 
+  // align + noundef: a misaligned ptr is poison, hence UB, even if the
+  // call wouldn't otherwise access memory (e.g., a zero-length memcpy)
+  void addNoundefAlignAssume(const llvm::CallBase &i, unsigned idx,
+                             Value *ptr) {
+    auto align = i.getParamAlign(idx);
+    if (align && *align > 1 && i.paramHasAttr(idx, llvm::Attribute::NoUndef))
+      BB->addInstr(make_unique<Assume>(
+        vector<Value*>{ptr, make_intconst(align->value(), 64)}, Assume::Align));
+  }
+
 public:
   llvm2alive_(llvm::Function &f, const llvm::TargetLibraryInfo &TLI, bool IsSrc,
               const vector<GlobalVariable*> &gvsInSrc)
@@ -503,6 +513,8 @@ public:
     if (!ptr || !val || !bytes)
       return error(i);
 
+    addNoundefAssumes(i, {ptr, val, bytes});
+    addNoundefAlignAssume(i, 0, ptr);
     return make_unique<Memset>(*ptr, *val, *bytes,
                                i.getDestAlign().valueOrOne().value(),
                                parse_fn_tailcall(i));
@@ -516,6 +528,9 @@ public:
     if (!dst || !src || !bytes)
       return error(i);
 
+    addNoundefAssumes(i, {dst, src, bytes});
+    addNoundefAlignAssume(i, 0, dst);
+    addNoundefAlignAssume(i, 1, src);
     return make_unique<Memcpy>(*dst, *src, *bytes,
                                i.getDestAlign().valueOrOne().value(),
                                i.getSourceAlign().valueOrOne().value(),
