@@ -1417,6 +1417,38 @@ public:
 };
 
 
+// Elementwise vector-predicated intrinsics: llvm.vp.{s,u}{div,rem} and
+// llvm.vp.merge.
+// For the div/rem ops, the operands are (lhs, rhs, mask, evl).
+// For Merge, they are (on_true, on_false, cond, pivot).
+class VPOp final : public Instr {
+public:
+  enum Op { SDiv, UDiv, SRem, URem, Merge };
+
+private:
+  Value *a, *b, *mask, *evl;
+  Op op;
+  FastMathFlags fmath;
+
+public:
+  VPOp(Type &type, std::string &&name, Value &a, Value &b, Value &mask,
+       Value &evl, Op op, FastMathFlags fmath = {})
+    : Instr(type, std::move(name)), a(&a), b(&b), mask(&mask), evl(&evl),
+      op(op), fmath(fmath) {}
+
+  Op getOp() const { return op; }
+  std::vector<Value*> operands() const override;
+  bool propagatesPoison() const override;
+  bool hasSideEffects() const override;
+  void rauw(const Value &what, Value &with) override;
+  void print(std::ostream &os) const override;
+  StateValue toSMT(State &s) const override;
+  smt::expr getTypeConstraints(const Function &f) const override;
+  std::unique_ptr<Instr>
+    dup(Function &f, const std::string &suffix) const override;
+};
+
+
 const ConversionOp *isCast(ConversionOp::Op op, const Value &v);
 Value *isNoOp(const Value &v);
 }

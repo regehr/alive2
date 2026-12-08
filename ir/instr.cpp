@@ -5461,6 +5461,130 @@ unique_ptr<Instr> VectorSplice::dup(Function &f, const string &suffix) const {
 }
 
 
+vector<Value*> VPOp::operands() const {
+  return { a, b, mask, evl };
+}
+
+bool VPOp::propagatesPoison() const {
+  // poison in disabled lanes does not propagate
+  return false;
+}
+
+bool VPOp::hasSideEffects() const {
+  return op != Merge;
+}
+
+void VPOp::rauw(const Value &what, Value &with) {
+  RAUW(a);
+  RAUW(b);
+  RAUW(mask);
+  RAUW(evl);
+}
+
+void VPOp::print(ostream &os) const {
+  const char *str = nullptr;
+  switch (op) {
+  case SDiv:  str = "vp.sdiv "; break;
+  case UDiv:  str = "vp.udiv "; break;
+  case SRem:  str = "vp.srem "; break;
+  case URem:  str = "vp.urem "; break;
+  case Merge: str = "vp.merge "; break;
+  }
+  os << getName() << " = " << str << fmath;
+  if (op == Merge)
+    os << *mask << ", " << *a << ", " << *b << ", " << *evl;
+  else
+    os << *a << ", " << *b << ", " << *mask << ", " << *evl;
+}
+
+StateValue VPOp::toSMT(State &s) const {
+  // LangRef: lane i is enabled iff M[i], where
+  //   M = select %EVLmask, %mask, false   and   %EVLmask[i] = i < %evl.
+  // If %evl > W (the number of lanes), the result is poison.
+  auto &av = s[*a];
+  auto &bv = s[*b];
+  auto &mv = s[*mask];
+  auto &[ev, ev_np] = s[*evl];
+
+  auto vty = getType().getAsAggregateType();
+  auto mty = mask->getType().getAsAggregateType();
+  unsigned n = vty->numElementsConst();
+  auto &elemTy = vty->getChild(0);
+  expr in_range = ev.ule(n);
+
+  vector<StateValue> vals;
+  for (unsigned i = 0; i != n; ++i) {
+    auto ai = vty->extract(av, i);
+    auto bi = vty->extract(bv, i);
+    auto mi = mty->extract(mv, i);
+    expr below_evl = ev.ugt(i);
+    expr m_true = mi.value == 1;
+
+    if (op == Merge) {
+      // The select's condition is poison iff %EVLmask[i] is poison, or it is
+      // true and %cond[i] is poison.
+      expr sel = below_evl && m_true;
+      expr cond_np = ev_np && (!below_evl || mi.non_poison);
+      auto identity = [](const expr &x, auto &rm) { return x; };
+      vals.emplace_back(
+        fm_poison(s, expr::mkIf(sel, ai.value, bi.value),
+                  cond_np && in_range &&
+                    expr::mkIf(sel, ai.non_poison, bi.non_poison),
+                  identity, elemTy, fmath, {}, true,
+                  /*flags_out_only=*/true));
+      continue;
+    }
+
+    // The operation is performed on enabled lanes and on lanes where M is
+    // poison; it may trigger UB there. M[i] is known false only if %evl is
+    // not poison and either i >= %evl or %mask[i] is a non-poison false.
+    expr disabled = ev_np && (!below_evl || (mi.non_poison && !m_true));
+    expr enabled  = ev_np && below_evl && mi.non_poison && m_true;
+    bool sign = op == SDiv || op == SRem;
+    auto &x = ai.value;
+    auto &y = bi.value;
+
+    s.addUB(disabled || bi.non_poison);
+    s.addGuardableUB(disabled || y != 0);
+    if (sign)
+      s.addGuardableUB(disabled ||
+                       (ai.non_poison && x != expr::IntSMin(x.bits())) ||
+                       y != expr::mkInt(-1, y));
+
+    expr r;
+    switch (op) {
+    case SDiv: r = x.sdiv(y); break;
+    case UDiv: r = x.udiv(y); break;
+    case SRem: r = x.srem(y); break;
+    case URem: r = x.urem(y); break;
+    case Merge: UNREACHABLE();
+    }
+    vals.emplace_back(std::move(r),
+                      enabled && in_range && ai.non_poison && bi.non_poison);
+  }
+  return vty->aggregateVals(vals);
+}
+
+expr VPOp::getTypeConstraints(const Function &f) const {
+  return Value::getTypeConstraints() &&
+         (op == Merge ? getType().enforceVectorType()
+                      : getType().enforceVectorType(
+                          [](auto &ty) { return ty.enforceIntType(); })) &&
+         (fmath.isNone() ? expr(true) : getType().enforceFloatOrVectorType()) &&
+         getType() == a->getType() &&
+         getType() == b->getType() &&
+         mask->getType().enforceVectorType(
+           [](auto &ty) { return ty.enforceIntType(1); }) &&
+         getType().enforceVectorTypeIff(mask->getType()) &&
+         evl->getType().enforceIntType(32);
+}
+
+unique_ptr<Instr> VPOp::dup(Function &f, const string &suffix) const {
+  return make_unique<VPOp>(getType(), getName() + suffix, *a, *b, *mask, *evl,
+                           op, fmath);
+}
+
+
 const ConversionOp* isCast(ConversionOp::Op op, const Value &v) {
   auto c = dynamic_cast<const ConversionOp*>(&v);
   return (c && c->getOp() == op) ? c : nullptr;

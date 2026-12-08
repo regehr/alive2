@@ -1306,6 +1306,30 @@ public:
       break;
     }
 
+    case llvm::Intrinsic::vp_sdiv:
+    case llvm::Intrinsic::vp_udiv:
+    case llvm::Intrinsic::vp_srem:
+    case llvm::Intrinsic::vp_urem: {
+      PARSE_QUADOP();
+      VPOp::Op op;
+      switch (i.getIntrinsicID()) {
+      case llvm::Intrinsic::vp_sdiv: op = VPOp::SDiv; break;
+      case llvm::Intrinsic::vp_udiv: op = VPOp::UDiv; break;
+      case llvm::Intrinsic::vp_srem: op = VPOp::SRem; break;
+      case llvm::Intrinsic::vp_urem: op = VPOp::URem; break;
+      default: UNREACHABLE();
+      }
+      ret = make_unique<VPOp>(*ty, value_name(i), *a, *b, *c, *d, op);
+      break;
+    }
+    case llvm::Intrinsic::vp_merge: {
+      // (cond, on_true, on_false, pivot)
+      PARSE_QUADOP();
+      ret = make_unique<VPOp>(*ty, value_name(i), *b, *c, *a, *d, VPOp::Merge,
+                              parse_fmath(i));
+      break;
+    }
+
     // do nothing intrinsics
     case llvm::Intrinsic::dbg_declare:
     case llvm::Intrinsic::dbg_label:
