@@ -1,4 +1,5 @@
-define i8 @src([12 x i8] %pathstr) {
+; noundef: comparing possibly-undef bytes passed to calls is very slow
+define i8 @src([12 x i8] noundef %pathstr) {
   %path = alloca [12 x i8]
   store [12 x i8] %pathstr, ptr %path
 
@@ -7,7 +8,7 @@ define i8 @src([12 x i8] %pathstr) {
   ret i8 %v
 }
 
-define i8 @tgt([12 x i8] %pathstr) {
+define i8 @tgt([12 x i8] noundef %pathstr) {
   %path = alloca [12 x i8]
   store [12 x i8] %pathstr, ptr %path
 

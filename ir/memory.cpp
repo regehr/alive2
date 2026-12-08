@@ -2784,6 +2784,62 @@ expr Memory::blockValRefined(const Pointer &src, const Memory &tgt,
   }
 }
 
+expr Memory::localBlockRefined(const expr &p, const Memory &other,
+                               const expr &q, set<expr> &undef) const {
+  auto [p1, d1] = Pointer(*this, p).toLogicalLocal();
+  auto [p2, d2] = Pointer(other, q).toLogicalLocal();
+  if ((d1 && p1.isLocal()).isFalse())
+    return true;
+
+  // loads don't change memory
+  auto &m1 = const_cast<Memory&>(*this);
+  auto &m2 = const_cast<Memory&>(other);
+  unsigned bytesz = bits_byte / 8;
+
+  // whether the byte at offset idx of the block is refined by the byte at the
+  // same position relative to the pointer passed in tgt
+  auto refined_at = [&](const expr &idx) {
+    TypedByte byte1 = m1.raw_load(Pointer(m1, p1.getBid(), idx), undef);
+    set<expr> undef2; // target's undef variables are not quantified
+    TypedByte byte2 = m2.raw_load(p2 + (idx - p1.getOffset()), undef2);
+    return byte1.refined(byte2);
+  };
+
+  // same block with the same contents in both memories
+  uint64_t bid1, bid2;
+  if (d1.isTrue() && d2.isTrue() && p1.isLocal().isTrue() &&
+      p2.isLocal().isTrue() && p1.getShortBid().isUInt(bid1) &&
+      p2.getShortBid().isUInt(bid2) && bid1 == bid2 &&
+      p1.getOffset().eq(p2.getOffset()) && bid1 < local_block_val.size() &&
+      bid1 < other.local_block_val.size() &&
+      local_block_val[bid1].val.eq(other.local_block_val[bid1].val))
+    return true;
+
+  expr pre = d1 && p1.isLocal() && p1.isBlockAlive();
+
+  // small block: check all bytes
+  // (much faster for the solver than the single offset check below)
+  uint64_t size;
+  if (p1.blockSize().isUInt(size) && (size / bytesz) <= 64) {
+    AndExpr ret;
+    for (uint64_t i = 0; i < size; i += bytesz) {
+      ret.add(refined_at(expr::mkUInt(i, bits_for_offset)));
+    }
+    return pre.implies(ret());
+  }
+
+  // Check a single offset of the block that is a function of the quantified
+  // variables, such that it can point to any unrefined byte (as in refined()).
+  auto qvars = state->getQuantVars();
+  qvars.insert(state->getNondetVars().begin(), state->getNondetVars().end());
+  vector<expr> vars(qvars.begin(), qvars.end());
+  expr idx = expr::mkUF("#idx_local_refinement", vars,
+                        expr::mkUInt(0, bits_for_offset)) *
+             expr::mkUInt(bytesz, bits_for_offset);
+
+  return (pre && idx.ult(p1.blockSizeOffsetT())).implies(refined_at(idx));
+}
+
 tuple<expr, Pointer, set<expr>>
 Memory::refined(const Memory &other, bool fncall,
                 const vector<PtrInput> *set_ptrs,

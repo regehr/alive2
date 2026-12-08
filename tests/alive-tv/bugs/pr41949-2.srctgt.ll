@@ -1,5 +1,5 @@
 ; https://bugs.llvm.org/show_bug.cgi?id=41949
-; To detect a bug from this, bytes of escaped local blocks should be checked
+; The bytes of the local block passed to @test1 differ
 
 ;source_filename = "41949.ll"
 target datalayout = "E"
@@ -23,3 +23,5 @@ define void @tgt(ptr %p) {
 }
 
 declare void @test1(ptr)
+
+; ERROR: Source is more defined than target

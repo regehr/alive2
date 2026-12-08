@@ -1,5 +1,5 @@
-; TODO: needs refinement of local blocks working
-; XPASS: Transformation seems to be correct
+; @g may read the store to %a, so it can't be sunk below the call
+; ERROR: Source is more defined than target
 
 define i8 @f() {
   %a = alloca i8

@@ -392,6 +392,13 @@ public:
             const std::vector<PtrInput> *set_ptrs = nullptr,
             const std::vector<PtrInput> *set_ptrs_other = nullptr) const;
 
+  // If p points to a local block, whether the contents of that block are
+  // refined by the bytes at the same position relative to q in other.
+  // Used to compare local blocks passed to function calls.
+  smt::expr localBlockRefined(const smt::expr &p, const Memory &other,
+                              const smt::expr &q,
+                              std::set<smt::expr> &undef) const;
+
   void escapeLocalPtr(const smt::expr &ptr, const smt::expr &is_ptr);
   void observesAddr(const Pointer &ptr, bool escapes);
 

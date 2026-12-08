@@ -1040,6 +1040,25 @@ expr State::FnCallInput::refinedBy(
       s.addFnQuantVar(v);
   }
 
+  // The callee may read the local blocks passed as arguments.
+  // TODO: escaped local blocks not passed as arguments may be read as well.
+  expr can_read_args = memaccess2.canRead(MemoryAccess::Args);
+  if (!can_read_args.isFalse()) {
+    set<expr> undef_vars;
+    for (unsigned i = 0, e = args_ptr.size(); i != e; ++i) {
+      auto &ptr1 = args_ptr[i];
+      auto &ptr2 = args_ptr2[i];
+      // byval arguments are copies
+      if (!ptr1.byval.isZero())
+        continue;
+      refines.add((can_read_args && ptr1.val.non_poison && !ptr1.noread)
+                    .implies(m.localBlockRefined(ptr1.val.value, m2,
+                                                 ptr2.val.value, undef_vars)));
+    }
+    for (auto &v : undef_vars)
+      s.addFnQuantVar(v);
+  }
+
   return refines();
 }
 
