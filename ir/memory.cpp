@@ -2533,6 +2533,13 @@ TypedByte Memory::raw_load(const Pointer &p) {
            byte.type };
 }
 
+// a zero-length memset/memcpy needs no alignment
+static pair<AndExpr, expr> zero_len_unaligned_ok(pair<AndExpr, expr> &&ub,
+                                                 const expr &bytes) {
+  ub.second = bytes == 0 || ub.second;
+  return std::move(ub);
+}
+
 void Memory::memset(const expr &p, const StateValue &val, const expr &bytesize,
                     uint64_t align, const set<expr> &undef_vars,
                     bool deref_check, bool full_write) {
@@ -2541,7 +2548,8 @@ void Memory::memset(const expr &p, const StateValue &val, const expr &bytesize,
   unsigned bytesz = bits_byte / 8;
   Pointer ptr(*this, p);
   if (deref_check)
-    state->addUB(ptr.isDereferenceable(bytesize, align, true, false));
+    state->addUB(zero_len_unaligned_ok(
+      ptr.isDereferenceable(bytesize, align, true, false), bytesize));
 
   auto wval = val;
   for (unsigned i = 1; i < bytesz; ++i) {
@@ -2610,8 +2618,10 @@ void Memory::memcpy(const expr &d, const expr &s, const expr &bytesize,
   unsigned bytesz = bits_byte / 8;
 
   Pointer dst(*this, d), src(*this, s);
-  state->addUB(dst.isDereferenceable(bytesize, align_dst, true, false));
-  state->addUB(src.isDereferenceable(bytesize, align_src, false, false));
+  state->addUB(zero_len_unaligned_ok(
+    dst.isDereferenceable(bytesize, align_dst, true, false), bytesize));
+  state->addUB(zero_len_unaligned_ok(
+    src.isDereferenceable(bytesize, align_src, false, false), bytesize));
   if (!is_move)
     src.isDisjointOrEqual(bytesize, dst, bytesize);
 

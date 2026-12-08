@@ -727,8 +727,7 @@ Pointer::isDereferenceable(const expr &bytes0, uint64_t align,
   if (!ignore_accessability && iswrite && has_initializes_attr)
     m.record_store(*this, bytes);
 
-  // a zero-length access needs no alignment (e.g., memcpy with len=0)
-  return { std::move(exprs), bytes == 0 || *std::move(is_aligned)() };
+  return { std::move(exprs), *std::move(is_aligned)() };
 }
 
 pair<AndExpr, expr>
