@@ -229,7 +229,10 @@ struct TailCallInfo final {
   // Determine if callee and caller have the same calling convention.
   bool has_same_calling_convention = true;
 
-  void check(State &s, const Instr &i, const std::vector<PtrInput> &args) const;
+  // 'cond' guards the pointer checks; e.g., a zero-length memcpy accesses
+  // no memory
+  void check(State &s, const Instr &i, const std::vector<PtrInput> &args,
+             const smt::expr &cond = true) const;
   friend std::ostream& operator<<(std::ostream &os, const TailCallInfo &tci);
 };
 

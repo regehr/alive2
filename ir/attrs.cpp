@@ -674,7 +674,7 @@ ostream& operator<<(std::ostream &os, const TailCallInfo &tci) {
 }
 
 void TailCallInfo::check(State &s, const Instr &i,
-                         const vector<PtrInput> &args) const {
+                         const vector<PtrInput> &args, const expr &cond) const {
   if (type == TailCallInfo::None)
     return;
 
@@ -683,10 +683,10 @@ void TailCallInfo::check(State &s, const Instr &i,
   for (const auto &arg : args) {
     Pointer ptr(s.getMemory(), arg.val.value);
     // if the ptr is poison, it can be replaced by an alloca
-    s.addUB(arg.val.non_poison &&
+    s.addUB(cond.implies(arg.val.non_poison &&
       (ptr.isStackAllocated() || ptr.isByval()).implies(arg.byval != 0) &&
       true // TODO: check for !var_args
-    );
+    ));
   }
 
   if (type != TailCallInfo::MustTail)

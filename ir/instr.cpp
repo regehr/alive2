@@ -4560,7 +4560,7 @@ StateValue Memset::toSMT(State &s) const {
   auto &vbytes = s.getAndAddPoisonUB(*bytes, true).value;
   expr vptr = get_mem_intrinsic_ptr(s, *ptr, vbytes);
   check_can_store(s, vptr, vbytes != 0);
-  tci.check(s, *this, { vptr });
+  tci.check(s, *this, { vptr }, vbytes != 0);
 
   s.getMemory().memset(vptr, s[*val].zextOrTrunc(8), vbytes, align,
                        s.getUndefVars());
@@ -4687,7 +4687,7 @@ StateValue Memcpy::toSMT(State &s) const {
 
   check_can_load(s, vsrc, vbytes != 0);
   check_can_store(s, vdst, vbytes != 0);
-  tci.check(s, *this, { vsrc, vdst });
+  tci.check(s, *this, { vsrc, vdst }, vbytes != 0);
 
   s.getMemory().memcpy(vdst, vsrc, vbytes, align_dst, align_src, move);
   return {};

@@ -13,6 +13,8 @@ define void @tgt(ptr %p) {
   call void @llvm.memset.p0.i64(ptr poison, i8 0, i64 0, i1 false)
   call void @llvm.memset.p0.i64(ptr align 16 %p, i8 0, i64 0, i1 false)
   call void @llvm.memset.inline.p0.i64(ptr poison, i8 0, i64 0, i1 false)
+  tail call void @llvm.memcpy.p0.p0.i64(ptr poison, ptr poison, i64 0, i1 false)
+  tail call void @llvm.memset.p0.i64(ptr poison, i8 0, i64 0, i1 false)
   ret void
 }
 
