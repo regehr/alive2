@@ -1,0 +1,24 @@
+; The callee receives a copy of the pointee, so passing a different
+; alloca with different contents changes what @g sees.
+
+declare i32 @g(ptr byval(i32))
+
+define i32 @src() {
+  %p = alloca i32
+  %q = alloca i32
+  store i32 1, ptr %p
+  store i32 2, ptr %q
+  %r = call i32 @g(ptr byval(i32) %p)
+  ret i32 %r
+}
+
+define i32 @tgt() {
+  %p = alloca i32
+  %q = alloca i32
+  store i32 1, ptr %p
+  store i32 2, ptr %q
+  %r = call i32 @g(ptr byval(i32) %q)
+  ret i32 %r
+}
+
+; ERROR: Source is more defined than target
