@@ -4748,6 +4748,8 @@ StateValue Memcpy::toSMT(State &s) const {
 
   uint64_t n;
   expr vsrc, vdst;
+  // whether the ptrs are non-poison (passed to the volatile event)
+  expr np_src = true, np_dst = true;
   if (align_dst > 1 || (vbytes.isUInt(n) && n > 0)) {
     vdst = s.getWellDefinedPtr(*dst);
   } else {
@@ -4755,6 +4757,7 @@ StateValue Memcpy::toSMT(State &s) const {
     auto &sv_dst2 = s[*dst];
     s.addGuardableUB((vbytes != 0).implies(sv_dst.implies(sv_dst2)));
     vdst = sv_dst.value;
+    np_dst = sv_dst.non_poison;
   }
 
   if (align_src > 1 || (vbytes.isUInt(n) && n > 0)) {
@@ -4764,6 +4767,7 @@ StateValue Memcpy::toSMT(State &s) const {
     auto &sv_src2 = s[*src];
     s.addGuardableUB((vbytes != 0).implies(sv_src.implies(sv_src2)));
     vsrc = sv_src.value;
+    np_src = sv_src.non_poison;
   }
 
   if (vbytes.bits() > bits_size_t)
@@ -4779,12 +4783,12 @@ StateValue Memcpy::toSMT(State &s) const {
     expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
     // The bytes read from regular memory are observable, e.g., when they are
     // copied to MMIO.
-    PtrInput src_input(StateValue(expr(vsrc), true));
+    PtrInput src_input(StateValue(expr(vsrc), std::move(np_src)));
     src_input.observed_bytes = nbytes;
     src_input.observed_cond
       = s.getMemory().volatileReadable(vsrc, nbytes, align_src);
     vector<PtrInput> ptr_inputs;
-    ptr_inputs.emplace_back(StateValue(expr(vdst), true));
+    ptr_inputs.emplace_back(StateValue(expr(vdst), std::move(np_dst)));
     ptr_inputs.emplace_back(std::move(src_input));
     auto token
       = s.addVolatileEvent(volatile_kind(move ? "memmove" : "memcpy",
