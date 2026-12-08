@@ -4433,6 +4433,13 @@ void Load::print(ostream &os) const {
      << getType() << ", " << *ptr << ", align " << align;
 }
 
+// The address of a volatile access, as an input of its volatile event.
+static PtrInput volatile_addr(StateValue &&ptr) {
+  PtrInput in(std::move(ptr));
+  in.volatile_addr = true;
+  return in;
+}
+
 static void add_volatile_input(const Type &ty, StateValue &&val,
                                vector<StateValue> &inputs,
                                vector<PtrInput> &ptr_inputs) {
@@ -4469,7 +4476,7 @@ StateValue Load::toSMT(State &s) const {
     auto [sv, deref] = s.getMemory().volatileLoad(p, getType(), align);
     vector<StateValue> inputs;
     vector<PtrInput> ptr_inputs;
-    ptr_inputs.emplace_back(StateValue(expr(p), true));
+    ptr_inputs.emplace_back(volatile_addr(StateValue(expr(p), true)));
     add_volatile_input(getType(),
 		       StateValue::mkIf(deref, sv, getType().getDummyValue(false)),
 		       inputs, ptr_inputs);
@@ -4543,7 +4550,7 @@ StateValue Store::toSMT(State &s) const {
     // A volatile store to regular memory writes the value as usual.
     vector<StateValue> inputs;
     vector<PtrInput> ptr_inputs;
-    ptr_inputs.emplace_back(StateValue(expr(p), true));
+    ptr_inputs.emplace_back(volatile_addr(StateValue(expr(p), true)));
     add_volatile_input(val->getType(), StateValue(v), inputs, ptr_inputs);
     s.addVolatileEvent(volatile_kind("store",
 				     { ptr->getType(), val->getType() }),
@@ -4624,7 +4631,8 @@ StateValue Memset::toSMT(State &s) const {
     s.addVolatileEvent(volatile_kind("memset",
 				     { ptr->getType(), bytes->getType() }),
 		       { sval, { expr(nbytes), true } },
-		       { StateValue(expr(vptr), true) }, Type::voidTy);
+		       { volatile_addr(StateValue(expr(vptr), true)) },
+		       Type::voidTy);
     s.getMemory().volatileMemset(vptr, sval, nbytes, align, s.getUndefVars());
   return {};
   } else {
@@ -4783,12 +4791,14 @@ StateValue Memcpy::toSMT(State &s) const {
     expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
     // The bytes read from regular memory are observable, e.g., when they are
     // copied to MMIO.
-    PtrInput src_input(StateValue(expr(vsrc), std::move(np_src)));
+    PtrInput src_input
+      = volatile_addr(StateValue(expr(vsrc), std::move(np_src)));
     src_input.observed_bytes = nbytes;
     src_input.observed_cond
       = s.getMemory().volatileReadable(vsrc, nbytes, align_src);
     vector<PtrInput> ptr_inputs;
-    ptr_inputs.emplace_back(StateValue(expr(vdst), std::move(np_dst)));
+    ptr_inputs.emplace_back(
+      volatile_addr(StateValue(expr(vdst), std::move(np_dst))));
     ptr_inputs.emplace_back(std::move(src_input));
     auto token
       = s.addVolatileEvent(volatile_kind(move ? "memmove" : "memcpy",

@@ -1005,10 +1005,11 @@ expr State::FnCallInput::refinedBy(
   for (unsigned i = 0, e = args_ptr.size(); i != e; ++i) {
     auto &ptr1 = args_ptr[i];
     auto &ptr2 = args_ptr2[i];
+    assert(ptr1.volatile_addr == ptr2.volatile_addr);
     expr eq_val = Pointer(m, ptr1.val.value)
                     .fninputRefined(Pointer(m2, ptr2.val.value),
                                     undef_vars, ptr2.byval,
-                                    callee == State::volatile_trace_name);
+                                    ptr1.volatile_addr);
     refines.add(ptr1.val.non_poison.implies(ptr2.val.non_poison &&
                                             eq_val &&
                                             ptr1.implies_attrs(ptr2)));

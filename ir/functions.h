@@ -19,6 +19,9 @@ struct PtrInput {
   // observed_cond holds (e.g., a volatile memcpy reads its source bytes).
   smt::expr observed_bytes;
   smt::expr observed_cond;
+  // The pointer is the address of a volatile access, rather than a value
+  // passed to the volatile event (e.g., the value of a volatile store).
+  bool volatile_addr = false;
 
   PtrInput(unsigned idx, StateValue &&val, smt::expr &&byval,
            smt::expr &&noread, smt::expr &&nowrite, smt::expr &&nocapture) :
