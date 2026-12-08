@@ -1601,9 +1601,19 @@ static map<string_view, Instr*> can_remove_init(Function &fn) {
       if (!seen.emplace(user).second)
         continue;
 
-      // OK, we can't observe which memory it reads
-      if (dynamic_cast<FnCall*>(user))
+      if (auto call = dynamic_cast<FnCall*>(user)) {
+        // a byval argument passes a copy of the pointee's contents
+        for (auto &[arg, attrs] : call->getArgs()) {
+          if (attrs.has(ParamAttrs::ByVal) && seen.count(arg)) {
+            needed = true;
+            break;
+          }
+        }
+        if (needed)
+          break;
+        // OK, we can't observe which memory it reads
         continue;
+      }
 
       if (isCast(ConversionOp::Ptr2Int, *user)) {
         // int2ptr can potentially alias with anything, so play on the safe side
