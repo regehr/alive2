@@ -365,6 +365,7 @@ public:
   void free(const StateValue &ptr, bool unconstrained);
 
   static unsigned getStoreByteSize(const Type &ty);
+  static unsigned getInaccessibleBid(unsigned idx);
   // Volatile accesses never trigger UB. Memory is only accessed if ptr is
   // dereferenceable; the returned expression tells whether that's the case.
   std::pair<StateValue, smt::expr>
