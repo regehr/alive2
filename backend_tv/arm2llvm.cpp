@@ -750,13 +750,19 @@ void arm2llvm::doReturn() {
 void arm2llvm::doReturn(Value *returnAddress) {
   auto i64 = getIntTy(64);
 
-  // Check the preserved integer state on every normal or tail return.
-  // Opaque assertions keep optimization from discarding these obligations.
-  // FIXME: check callee-saved vector registers.
+  // Check the callee-saved state on every normal or tail return. Opaque
+  // assertions keep optimization from discarding these obligations. Since
+  // the entry SP is 16-byte aligned, the first check also covers SP
+  // alignment at the return.
   assertSame(initialSP, readFromRegTyped(AArch64::SP, i64));
   for (unsigned r = 19; r <= 28; ++r)
     assertSame(initialReg[r], readFromRegTyped(AArch64::X0 + r, i64));
   assertSame(initialReg[29], readFromRegTyped(AArch64::FP, i64));
+  // only the low 64 bits of v8-v15 are callee-saved (AAPCS64, "SIMD and
+  // Floating-Point Registers")
+  for (unsigned r = 8; r <= 15; ++r)
+    assertSame(initialVecLo[r - 8],
+               readFromRegTyped(AArch64::Q0 + r, i64));
 
   // LR itself is caller-saved: RET may use another register holding the
   // original return address, even if LR has been overwritten.
@@ -1151,6 +1157,13 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
 void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
                       const string &calleeName) {
   debug() << "entering doCall()\n";
+
+  // SP must be 16-byte aligned at a public interface, which every call
+  // (including a tail call) is: AAPCS64, "Stack constraints at a public
+  // interface"
+  auto *sp = readFromRegTyped(AArch64::SP, getIntTy(64));
+  assertSame(createAnd(sp, getUnsignedIntConst(15, 64)),
+             getUnsignedIntConst(0, 64));
 
   for (auto &arg : FC.getFunctionType()->params()) {
     if (auto vTy = dyn_cast<VectorType>(arg))
@@ -3410,6 +3423,10 @@ void arm2llvm::createRegisterFile() {
     Name << "Q" << Reg - AArch64::Q0;
     createRegStorage(Reg, 128, Name.str());
   }
+  // a little-endian i64 load from a V register's storage reads its low 64
+  // bits, which is what AAPCS64 requires a callee to preserve in v8-v15
+  for (unsigned r = 8; r <= 15; ++r)
+    initialVecLo[r - 8] = readFromRegTyped(AArch64::Q0 + r, getIntTy(64));
 
   createRegStorage(AArch64::SP, 64, "SP");
 

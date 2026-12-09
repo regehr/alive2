@@ -247,6 +247,10 @@ public:
   void platformInit() override;
   void createRegisterFile();
 
+  // entry values of the low 64 bits of v8-v15 (that is, d8-d15), which
+  // AAPCS64 makes callee-saved; doReturn() checks them
+  llvm::Value *initialVecLo[8]{nullptr};
+
   /*
    * source-side inline asm hooks (arm2llvm_inline_asm.cpp); see
    * mc2llvm_inline_asm.cpp. the register classes are GPRs (0), indexed by
