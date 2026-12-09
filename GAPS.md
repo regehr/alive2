@@ -23,9 +23,10 @@ the classic lifter. Method:
   shared problems from target-specific ones, and re-ran the soundness
   reproducers in `tests/riscv-tv/soundness`
 
-The document has three parts: problems shared by both targets, then
-RV64-only, then AArch64-only. Within each section, items are ordered by how
-much they matter for verifying code that `llc` actually emits.
+The document has four parts: problems shared by both targets, then
+RV64-only, then AArch64-only, then a work plan for supporting autovectorized
+code, which draws on the other three. Within each section, items are ordered
+by how much they matter for verifying code that `llc` actually emits.
 
 # Part 1: Shared by both targets
 
@@ -112,8 +113,9 @@ invoke/personality (exceptions), `thread_local`, `llvm.thread.pointer`,
 `blockaddress`/`indirectbr`, non-zero address spaces, GC/stackmap intrinsics,
 hwasan, operand bundles, `llvm.debugtrap`/`llvm.ubsantrap`, and constrained FP
 intrinsics whose rounding mode isn't the default. Alive2's IR translation also
-rejects `noalias` parameters, which shows up all over optimized code
-(`restrict`, and vectorized loops with runtime alias checks).
+rejects `noalias` parameters, which show up all over optimized code wherever
+the C source uses `restrict`, and `!tbaa.struct` metadata, which struct copies
+carry (see 4.B).
 
 ## 1.D Source intrinsics Alive2 doesn't model
 
@@ -162,6 +164,8 @@ symbol not found":
   Either way, support needs symbolic register contents, since the branch
   target is a value loaded from the table.
 - **Solver scalability.**
+  - Any function with a loop is slow or times out, because of an asm-mode
+    slowdown in Alive2 (see 4.A).
   - These time out on both targets: `mul i128`, `smul.with.overflow.i64`,
     and a 16-byte align-1 `memcpy` (on RV64 it ran out of memory at 300 s).
   - On RV64, scalar `sqrt`, `half` arithmetic, and `lround` need more than
@@ -462,3 +466,143 @@ reductions, interleaved `LD2-4/ST2-4` (whole register), calls with up to 8
 GPR/FPR arguments plus stack, i256 arguments, `fastcc`, `llvm.trap`, BTI,
 `PACIASP`, GOT, `PRFM`. Every return checks SP, FP, LR, x19–x28 and the low
 halves of v8–v15 against their entry values.
+
+# Part 4: Toward autovectorized code
+
+A work plan, from a 2026-12-08 experiment: 36 small C loops of the kinds
+the vectorizers handle (saxpy, integer and FP reductions, dot product, SAD,
+conditional loads and stores, gather, strided and interleaved accesses,
+widening and narrowing, int↔FP conversions, reversal, SLP straight-line
+code, struct copy). Each was compiled with `clang -O3 -fno-unroll-loops`
+(RV64 with `-march=rva23u64`) and run through backend-tv.
+
+- **As compiled:** almost nothing verifies; 25 of 36 kernels on each target
+  stop at `noalias`.
+- **With `noalias` stripped from copies:**
+  - RV64: only two kernels with real vector code verify, both SLP. Every
+    vectorized loop is "failed-to-prove" because of the `vp.*` intrinsics.
+  - AArch64: only one SLP kernel verifies. The loops time out, or hit
+    missing NEON instructions or an assertion failure.
+
+The sections are in the order that unblocks the most.
+
+## 4.A Loops time out (both targets; fix this first)
+
+- **Asm mode is very slow when the source and target CFGs don't match block
+  for block**, which is always the case once a loop is involved. Plain
+  alive-tv reproduces it:
+  ```llvm
+  ; src                              ; tgt
+  define void @f(ptr %a) {           define void @f(ptr %a) {
+    br label %l                        store i32 0, ptr %a, align 1
+  l:                                   ret void
+    store i32 0, ptr %a              }
+    ret void
+  }
+  ```
+  - `alive-tv --tgt-is-asm` takes 10.7 s on this pair. It takes 0.13 s
+    without `--tgt-is-asm`, and 0.13 s with it when the target has the same
+    two blocks.
+  - With `i8` instead of `i32`, or with the target's default alignment, it
+    still takes 5–6 s.
+  - A 2-iteration loop compared against straight-line asm times out at
+    120 s in backend-tv; the same pair takes 0.1 s in normal alive-tv mode.
+  - A 4-iteration scalar or `<4 x i32>` loop times out on both targets.
+  - The source-to-target alignment inference in `tools/transform.cpp`
+    (around line 1920) and the asm-mode paths in `ir/pointer.cpp` are the
+    first suspects; this hasn't been confirmed.
+- **Loops are never unrolled by default** (`--src-unroll`/`--tgt-unroll`
+  default to 0). A loop that must run 4 times is reported as "Source function
+  is always UB". Vectorized loops have a vector body, a remainder loop and
+  runtime alias checks, so backend-tv needs a default unroll policy.
+
+## 4.B Quick wins in backend-tv (both targets)
+
+- **Strip `noalias` from source parameters**, the way `!noalias` and
+  `!alias.scope` metadata are already stripped (`tools/backend-tv.cpp`,
+  around line 303). This is sound, because it only makes the source more
+  defined. It could cause false alarms if llc relied on `noalias`. The proper
+  fix is to give `noalias` parameters a meaning in Alive2: the
+  `ParamAttrs::NoAlias` flag exists but has no semantics for parameters.
+- **Add `!tbaa.struct` to the same strip list.** Struct copies currently fail
+  with "Unsupported metadata: 5".
+
+## 4.C RV64: Alive2 semantics for VP/EVL intrinsics
+
+The loop vectorizer's RISC-V output uses EVL tail folding. 26 of the 29 RV64
+kernels that vectorized end in "failed-to-prove" because the source
+contains intrinsics that Alive2 treats as unknown calls:
+
+- `experimental.get.vector.length`
+- `vp.load`, `vp.store`, `vp.merge`
+- `vp` arithmetic and reductions (seen: `vp.sdiv`, `vp.reduce.fadd`;
+  `vp.add` is already modeled)
+- `experimental.vp.strided.load`, `experimental.vp.reverse`
+
+`get.vector.length` is the tricky one. LangRef makes it nondeterministic:
+- 0 when `%cnt` is 0, otherwise at least
+  `ceil(%cnt / ceil(%cnt / %max_lanes))`
+- at most `%max_lanes`
+- non-increasing from one loop iteration to the next
+
+Dropping the non-increasing rule would make the source too permissive, and
+so would approve too much.
+
+## 4.D Vectors of pointers (both targets)
+
+Gather and scatter kernels are rejected ("only vectors of integers, half,
+float, and double are supported"). RV64 already lifts RVV indexed loads and
+stores; only the IR-side type check blocks them. See also 1.B.
+
+## 4.E AArch64 lifter gaps hit by vectorized code
+
+- **Missing instructions** (see also 3.C):
+  - `FADDP`: fast-math float reductions
+  - vector `FCVTZS`/`SCVTF`: int↔float loops
+  - `FMLA` by element: saxpy
+- **Crash (exit 134) on `UABALv4i16_v4i32`:**
+  `Assertion failed: (eltSize * numElts == getBitWidth(regVal))` in
+  `readFromVecOperand` (`arm2llvm.cpp:1708`), hit by the SAD kernel. llc
+  turns this function into a single `uabal v0.4s, v1.4h, v2.4h`:
+  ```llvm
+  define <4 x i32> @f(<4 x i32> %acc, <4 x i16> %a, <4 x i16> %b) {
+    %ea = zext <4 x i16> %a to <4 x i32>
+    %eb = zext <4 x i16> %b to <4 x i32>
+    %x = sub <4 x i32> %ea, %eb
+    %y = sub <4 x i32> %eb, %ea
+    %c = icmp ugt <4 x i16> %a, %b
+    %ab = select <4 x i1> %c, <4 x i32> %x, <4 x i32> %y
+    %r = add <4 x i32> %acc, %ab
+    ret <4 x i32> %r
+  }
+  ```
+
+## 4.F Fast-math FP reductions (both targets)
+
+`vector.reduce.fadd` with `reassoc` is rejected on purpose on RV64 ("unordered
+floating-point reductions are not supported"), because the rounded result
+depends on the order of evaluation. AArch64 will hit the same problem as
+soon as `FADDP` is lifted. Supporting this needs Alive2 semantics that allow
+any order of association.
+
+## 4.G Longer term
+
+- **RV64 checks one VLEN per run** (VLEN=128 by default; see 2.C).
+  Vectorized code works for any VLEN, and clang marks it
+  `vscale_range(2,1024)`, so it should be checked at several. This waits on
+  the multi-vscale work.
+- **AArch64 SVE isn't modeled at all** (3.A.2). Generic AArch64 doesn't use
+  it, but `-march=armv9-a` and Neoverse targets do.
+- **Vector FP is expensive for the solver even outside loops:** small-vector
+  `fptosi`, `sqrt`, and `fma` time out on RV64 at 30 s (1.F).
+- **A loop that calls `sqrt`** (math-errno is on by default, so llc emits
+  `fsqrt` plus a fallback call) fails call matching ("can't locate
+  corresponding source-side call instruction"; 1.A.1).
+
+## 4.H Suggested order
+
+1. The 4.B quick wins and the 4.E `uabal` crash: small and independent.
+2. The 4.A asm-mode slowdown and a default unroll policy. This is the real
+   gate: nothing with a loop verifies until it's fixed.
+3. 4.C VP/EVL semantics for RV64, and the 4.E NEON instructions for AArch64.
+4. 4.D pointer vectors, 4.F reductions, then 4.G.
