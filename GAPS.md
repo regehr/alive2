@@ -1,0 +1,464 @@
+# backend-tv: missing and incomplete support
+
+Two surveys, both from 2026-12-08 on the `arm-tv` branch.
+
+**AArch64** was surveyed with `ENABLE_ASLP=OFF`, so everything here is about
+the classic lifter. Method:
+
+- compared the ~1450 opcodes the lifter handles against LLVM's
+  `AArch64GenInstrInfo.inc`
+- read the ABI and support-check code
+- ran backend-tv one file at a time on about 225 small probe functions (no lit
+  runs)
+
+**RV64** method:
+
+- ran the preprocessor over the `riscv2llvm*.cpp` files so that the opcode
+  macros expand, then compared the case labels against LLVM's
+  `RISCVGenInstrInfo.inc`, keeping only the extensions in RVA23U64 or close
+  to it
+- read the ABI, support-check, and RVV code
+- ran backend-tv on about 250 probe functions, with `-smt-to=30000`, and
+  re-ran the timeouts at 300 s. Also ran 33 of them on AArch64 to sort
+  shared problems from target-specific ones, and re-ran the soundness
+  reproducers in `tests/riscv-tv/soundness`
+
+The document has three parts: problems shared by both targets, then
+RV64-only, then AArch64-only. Within each section, items are ordered by how
+much they matter for verifying code that `llc` actually emits.
+
+# Part 1: Shared by both targets
+
+## 1.A Bugs and soundness holes
+
+1. **Calls are matched to source calls via debug line info**, so when codegen
+   merges calls, lifting fails ("can't locate corresponding source-side call
+   instruction"). Confirmed on both targets. On AArch64, an 8-case switch
+   where each case calls `@g(i32 K)` becomes a single `madd` + `bl g`. A
+   smaller reproducer, where tail merging leaves a single call:
+   ```llvm
+   declare void @g(i64)
+   define void @f(i1 %c, i64 %a, i64 %b) {
+     br i1 %c, label %x, label %y
+   x:
+     call void @g(i64 %a)
+     br label %e
+   y:
+     call void @g(i64 %b)
+     br label %e
+   e:
+     ret void
+   }
+   ```
+
+2. **Realigned frames give false alarms.** An over-aligned alloca makes the
+   prologue realign SP (AArch64 `and sp, x9, #-64`, RV64 `andi sp`). The
+   lifted SP then comes from an integer and has no provenance, so passing a
+   stack address to a callee is UB in the target. Both targets report
+   "Source is more defined than target":
+   ```llvm
+   declare void @g(ptr)
+   define void @f() {
+     %p = alloca i32, align 64
+     call void @g(ptr %p)
+     ret void
+   }
+   ```
+
+3. **Optimizing the target deletes loads that would fault.** Lifted loads are
+   ordinary LLVM loads, and O3 runs before the comparison, so a load whose
+   result is unused disappears. `ld zero, 0(a0)` then validates even when
+   `a0` is null. This is still a false approval
+   (`tests/riscv-tv/soundness/dead-load`). The code is shared; only RV64 was
+   tested.
+
+4. **Data emitted into sections is laid out wrong.** Both are still false
+   approvals; the code is shared (`streamerwrapper`, `lazyAddGlobal`), and only
+   RV64 was tested.
+   - alignment directives don't emit their padding bytes (`global-align`)
+   - globals are lifted as unpacked LLVM structs, which adds padding that
+     isn't in the assembly (`global-layout`)
+
+   As a stopgap, symbolic values narrower than a pointer are rejected
+   (`global-width`). See `tests/riscv-tv/soundness/README.md`.
+
+## 1.B ABI / calling convention
+
+- **Aggregates:** struct and array arguments and returns are rejected, both in
+  the function being verified and at call sites. That covers Clang's
+  `[2 x i64]` small structs and HFA `[4 x float]`.
+- **Pass-by-reference:** `byval` is rejected; `sret` on the source function is
+  rejected (by Alive2's own IR translation).
+- **Varargs:** definitions and calls are rejected, as is `va_arg`.
+- **FP types:** `bfloat` and `fp128` are rejected on both targets (RV64 does
+  accept `half`; see 2.B).
+- **Vectors of pointers** are rejected on both targets, so `masked.gather` and
+  `masked.scatter` can't be verified.
+- **Stack arguments:** incoming stack arguments capped at 32 slots (256 bytes,
+  `numStackSlots`).
+- **Target configuration is hard-coded:** triple, data layout, CPU, and
+  features (`tools/backend-tv.cpp`), overriding the input's triple. The
+  `TargetMachine` always uses the static relocation model and the default
+  code model, so the `"PIC Level"` and `"Code Model"` module flags are
+  silently ignored (on RV64, both still give `lui`/`ld`). PIC code and other
+  code models are never exercised. Plan: use the input's triple and data
+  layout by default, with a flag to force the default for bitcode that has no
+  target info. The target-specific consequences are in 2.B and 3.B.
+
+## 1.C IR features rejected before lifting
+
+Atomics and fences, volatile, dynamic alloca, scalable alloca,
+invoke/personality (exceptions), `thread_local`, `llvm.thread.pointer`,
+`blockaddress`/`indirectbr`, non-zero address spaces, GC/stackmap intrinsics,
+hwasan, operand bundles, `llvm.debugtrap`/`llvm.ubsantrap`, and constrained FP
+intrinsics whose rounding mode isn't the default. Alive2's IR translation also
+rejects `noalias` parameters, which shows up all over optimized code
+(`restrict`, and vectorized loops with runtime alias checks).
+
+## 1.D Source intrinsics Alive2 doesn't model
+
+These are lifted fine, but Alive2 treats them as unknown calls in the source,
+so the answer is always "failed-to-prove":
+
+- `masked.load`, `stepvector`, ordered `vector.reduce.fadd`
+- `vp.load`, `vp.store`, and `experimental.get.vector.length`. This
+  matters a lot for RV64: the loop vectorizer's EVL tail-folded loops, the
+  usual shape of RVV loops, can't be proven (`vp.add` is fine)
+- target intrinsics (`llvm.riscv.*`, `llvm.aarch64.*`)
+- `returnaddress`, `frameaddress`, `stacksave`/`stackrestore`
+- libm calls such as `pow`. Separately, the target module's optimizer adds
+  libcall attributes the source doesn't have (`pow` gets
+  `memory(errnomem: write)`).
+
+## 1.E Backend-introduced libcalls
+
+Any call that llc creates and the source doesn't contain fails with "global
+symbol not found":
+
+- i128 division (`__divti3`)
+- i128↔FP conversions (`__floattidf`, `__fixunssfti`, `__fixsfti`,
+  `__floatuntidf`)
+- `frem` (`fmodf`)
+- `ldexp`
+- `llvm.sincos` (on RV64 this becomes separate `sin` and `cos` calls, and the
+  error names `llvm.cos.f64`)
+- `llvm.clear_cache` (`__clear_cache` on AArch64, `__riscv_flush_icache` on
+  RV64)
+
+## 1.F Other modeling gaps
+
+- **FP environment** isn't modeled. The lifters assume the default rounding
+  mode (RV64 treats `rm=dyn` as RNE) and ignore exception flags. On AArch64
+  this covers FPCR/FPSR, including QC saturation updates. RV64 allocates
+  an `FCSR`, but no instruction can reach it (see 2.D).
+- **Jump tables** are rejected, so a dense switch can't be verified.
+  - AArch64 needs 13 or more dense cases at generic to get a table, and
+    the error is "unsupported relocatable expression emitted into '.rodata'".
+    BR is otherwise always treated as a tail call.
+  - RV64 got one with 16 cases. Its entries are absolute `.word .LBB…`, and
+    the error is "unsupported 4-byte symbolic value emitted into section
+    '.rodata'".
+
+  Either way, support needs symbolic register contents, since the branch
+  target is a value loaded from the table.
+- **Solver scalability.**
+  - These time out on both targets: `mul i128`, `smul.with.overflow.i64`,
+    and a 16-byte align-1 `memcpy` (on RV64 it ran out of memory at 300 s).
+  - On RV64, scalar `sqrt`, `half` arithmetic, and `lround` need more than
+    30 s but finish within 300 s. `<2 x i64>` `sdiv`, `fptosi`/`sqrt`/`fma` on
+    small FP vectors, and several scalable FP operations time out at 30 s.
+  - AArch64 `sqrt` times out at 60 s.
+
+## 1.G Tooling and code structure
+
+- Thoroughly audit the boundary between shared / not shared code and figure
+  out what we can do better.
+- Thoroughly audit the code that processes data items, there's much potential
+  for mischief in mixed symbolic / concrete data (see 1.A.4).
+- Rig `llvm-reduce` to work as a fuzzer.
+- Write a script that finds instructions the lifter handles but has no test
+  for.
+
+## 1.H Already working on both
+
+Calls with arguments in registers and on the stack, i128 arguments,
+indirect and tail calls, globals and constant tables, `memcpy`/`memset`/
+`memmove` libcalls, frames larger than 2048 (and 64 KiB) bytes, stack
+protectors, source-side inline asm. The stack size comes from the code generator's `MachineFrameInfo`, recorded
+by a pass that runs right after prologue/epilogue insertion. It falls back to
+the CFI (for `--asm-input`, and for frames with scalable or variable-sized
+objects), and then to 2048 bytes. Stored `i1` values are constrained: a
+hand-written store of 3 for `store i1 true` is rejected with a memory mismatch
+on both targets.
+
+# Part 2: RV64 only
+
+The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
+
+## 2.A Bugs and soundness holes
+
+1. **`llvm.trap` can't be lifted.** llc emits `unimp`, and the lifter stops
+   with "UNIMP instruction cannot be lifted". The message has no `ERROR:`
+   prefix, so scripts don't classify it. `ebreak` isn't handled either. So
+   `__builtin_trap`, `-fsanitize-trap`, and bounds checks can't be verified.
+   ```llvm
+   declare void @llvm.trap()
+   define void @f() {
+     call void @llvm.trap()
+     unreachable
+   }
+   ```
+
+2. **A branch to an `unreachable` block at the end of the function is
+   rejected** with "Assembly falls through past the end of the function". The
+   RISC-V backend keeps `beqz a0, .LBB0_2` pointing at an empty label at the
+   end of the function; AArch64's llc deletes the branch, so it isn't affected.
+   Lifting that block as `unreachable` would be sound, since it only adds UB to
+   the target.
+   ```llvm
+   define i64 @f(i64 %a) {
+     %c = icmp eq i64 %a, 0
+     br i1 %c, label %u, label %r
+   u:
+     unreachable
+   r:
+     ret i64 %a
+   }
+   ```
+
+3. **The base register of a `%lo(sym)` operand is ignored.**
+   `getPointerFromMCExpr` rebuilds the whole symbol address without reading
+   the register, so `addi a0, zero, %lo(g)` validates as returning `@g`. This
+   is still a false approval (`tests/riscv-tv/soundness/reloc-base`). The
+   `lui %hi` half is contained: it writes an unknown value.
+
+## 2.B ABI / calling convention
+
+- **One profile and ABI:** RVA23U64 with LP64D. RV64GC, LP64/LP64F, and
+  targets without V are never exercised.
+- **Calling conventions:** only C and `riscv_vector_cc`. Unlike AArch64,
+  `fastcc` is rejected, as are `preserve_most/all`, `tailcc`, `ghccc`.
+- **Integers wider than 128 bits** are passed and returned by reference, which
+  is rejected (`i256` arguments, `i1024` returns). AArch64 handles `i256`.
+- **Vectors** are passed in v8–v23 register groups (masks in v0). Rejected:
+  - vectors passed by reference once those registers run out (e.g. nine
+    `<vscale x 4 x i32>` arguments)
+  - fixed vectors bigger than an LMUL=8 group at the current VLEN
+    (`<64 x i32>` at VLEN=128)
+  - element types other than `i1`, `i8`–`i64`, `half`, `float`, `double`
+    (e.g. `<4 x i7>`, `<2 x i128>`, `bfloat`)
+  - RVV tuple types (`target("riscv.vector.tuple", …)`), which are what the
+    segment load/store intrinsics use
+- **Half precision:** scalar `half` works (Zfhmin promotes to f32, and `+zfh`
+  arithmetic lifts too). Vector `half` arithmetic needs Zvfh, which RVA23U64
+  lacks, so it is rejected with a clear error.
+- `platformInit()` applies AArch64-style `signext`/`zeroext` handling to
+  incoming arguments and has a FIXME saying this isn't right for RISC-V
+  (no false alarm found yet).
+
+## 2.C RVV modeling
+
+- **One VLEN per run:** VLEN = 64 × vscale (`--single-vscale`, default 2, so
+  VLEN=128). Checking several VLENs waits on the multi-vscale work.
+- **vtype is tracked statically.** Vector instructions are not lifted where
+  vtype is unknown: after `vsetvl` (register form), after a call, and where
+  paths with different settings merge.
+- `vstart` isn't modeled.
+- **Vector FP rounding hits unsupported CSR writes.** Plain IR such as
+  `llvm.floor/ceil/round/roundeven.v4f32` makes llc emit
+  `fsrmi`/`fsrm` around a conversion, and `llvm.nearbyint` emits
+  `frflags`/`fsflags`. Both fail with "Unsupported instruction:
+  CSRRWI/CSRRS". `trunc`, `rint`, and `lrint` don't use these, but they
+  time out.
+
+## 2.D Missing instructions (RVA23U64)
+
+Base ISA and Zba/Zbb/Zbs/Zicond, M, F/D/Zfhmin/Zfa (plus Zfh and Q), and the
+compressed forms (uncompressed before lifting) are complete. V is complete
+except for the items listed below.
+
+### Hit by plain IR
+
+- CSR access beyond the vector CSRs (`vl`, `vtype`, `vlenb`, `vxrm`,
+  `vxsat`, `vcsr`):
+  - `frm`, `fflags`, and `fcsr`: vector rounding (2.C),
+    `llvm.get.rounding`, `llvm.set.rounding`
+  - `cycle`, `time`, and `instret`: `llvm.readcyclecounter`
+- `PREFETCH_R`/`PREFETCH_W` (Zicbop; `llvm.prefetch`)
+- `UNIMP`, `EBREAK` (2.A.1)
+
+### Mostly reached via inline asm or target intrinsics
+
+- `AUIPC`, so `lla`/`la` and every medany/PIC address computation; `JAL`
+  with a link register other than `x0`
+- `FENCE`, `FENCE.TSO`, `FENCE.I`, and `PAUSE` (which is a `FENCE`
+  encoding)
+- `LR`/`SC` and every AMO (Zaamo, Zacas, Zabha)
+- `ECALL`
+- `CBO.*` (Zicbom, Zicboz), `WRS.NTO/STO` (Zawrs)
+- `MOP.R`/`MOP.RR`/`C.MOP` (Zimop, Zcmop), and with them the Zicfiss
+  shadow-stack and Zicfilp landing-pad sequences
+- RVV fault-only-first loads (`vleNff.v`, `vlsegNeNff.v`), `vfrec7.v`,
+  `vfrsqrt7.v`, `vfncvt.rod.f.f.w`
+
+### Beyond RVA23U64
+
+Per-function `"target-features"` do reach the assembler: RISC-V assembly
+carries `.option arch, +…` for each function, unlike AArch64 (see 3.A.1). So
+these fail later, at lifting, with "Unsupported instruction":
+
+- Zbc (`CLMUL/CLMULH/CLMULR`)
+- Zbkb (`BREV8`, `PACK`, `PACKH`, `PACKW`), Zbkx (`XPERM4/8`)
+- scalar and vector crypto (Zk*, Zvk*: AES, SHA, SM3/SM4, `VGHSH`, `VGMUL`)
+- Zvbc (`VCLMUL`), Zcmp/Zcmt (push/pop, table jumps)
+- BF16 (Zfbfmin, Zvfbfmin, Zvfbfwma)
+- vendor extensions (XThead*, XSf*, XQci, XAndes, …)
+
+`fp128` is rejected at the IR level even though the Q instructions are lifted.
+
+## 2.E Tooling
+
+- There is no second, formally derived source of semantics like ASLp; the
+  Sail RISC-V model would be the obvious candidate.
+- `getPointerFromMCExpr` computes `%lo` offsets in RISC-V code; its FIXME says
+  this belongs in shared code.
+
+## 2.F Already working
+
+RV64I/M, Zba/Zbb/Zbs, Zicond, compressed instructions, F/D/Zfhmin/Zfa
+(including `fli`, `fround`, `fminm`, `fcvtmod`), and NaN-boxing checks on FP
+registers. FP arguments that spill to GPRs or the stack are handled. Most
+of V: integer, fixed-point (`vxrm`/`vxsat`), FP, masks, permutes,
+reductions, and unit-stride, strided, indexed, segment, and whole-register
+memory accesses. Also Zvbb/Zvkb and Zvfhmin. Fixed and scalable vectors
+are passed in RVV register groups, and `riscv_vector_cc` callee-saved
+registers are checked. `vp.add`, `vector.splice`, and `interleave2` work at
+the IR level. Every SP write is checked for 16-byte alignment, and every
+return checks SP, ra, gp, tp, s0–s11 and fs0–fs11. Nonstandard codegen
+attributes (shadow call stack, `interrupt`, `naked`, patchable entries,
+stack probing, save-restore, CFI, kcfi) are rejected with clear errors.
+
+# Part 3: AArch64 only
+
+## 3.A Bugs and soundness holes
+
+1. **Per-function `"target-features"` never reach the MC asm parser.** llc
+   emits `crc32b`, `udot`, `cpyfp`, CSSC instructions, and then parsing fails
+   with "instruction requires: crc". No extension can be tested, even with a
+   function attribute. (RV64 doesn't have this problem; see 2.D.)
+   ```llvm
+   define i32 @f(i32 %a, i8 %b) "target-features"="+crc" {
+     %e = zext i8 %b to i32
+     %r = call i32 @llvm.aarch64.crc32b(i32 %a, i32 %e)
+     ret i32 %r
+   }
+   ```
+
+2. **SVE/scalable types abort the tool** (exit 134, LLVM fatal error inside
+   llc) instead of failing with a clean `ERROR:`. Happens for `llvm.vscale`
+   ("Cannot select") and for `<vscale x …>` arguments ("Don't know how to
+   legalize this scalable vector type"). Re-confirmed in this survey.
+
+3. **A `brk` followed by more instructions breaks lifting.** Every `brk`
+   becomes trap+`unreachable`, so anything after it in the same block lands
+   after a terminator. llc only emitted this for `llvm.debugtrap`, which is now
+   rejected, so it can now only come from hand-written or inline asm.
+
+4. **SP alignment isn't checked at SP-based loads and stores.** It is checked
+   at calls and returns, but a function that makes no call can misalign SP and
+   access memory through it, which faults on Linux. The RV64 lifter already
+   asserts 16-byte alignment every time SP is written; doing the same here
+   would fix this.
+
+## 3.B ABI / calling convention
+
+- **Returns too large for x0–x7** (e.g. `i1024`, returned via x8) are
+  rejected.
+- **Vector arguments:** only 8- and 16-byte vectors. `<3 x i32>`, `<2 x i8>`
+  and any `<N x i1>` are rejected, so `masked.load` with a mask argument fails.
+- **FP types:** only `float` and `double`. `half` is rejected outright, which
+  makes the existing `FCVT*H` handlers unreachable from IR.
+- **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
+  callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
+- **Other platforms:** because of the hard-coded target (1.B), Darwin's ABI
+  (packed stack args, caller-extended i8/i16, reserved x18), Windows and
+  big-endian are never exercised.
+
+## 3.C Missing instructions (base A64 + AdvSIMD)
+
+### Hit by plain IR at `-mcpu=generic` (confirmed by probes)
+
+Scalar FP:
+- `FRINTZ`/`FRINTN`/`FRINTI` (`trunc`, `roundeven`, `nearbyint`)
+- `FCVTAS/AU`, `FCVTMS/MU`, `FCVTNS/NU`, `FCVTPS/PU` (`lround`, floor+fptosi)
+- fixed-point `FCVTZS`/`FCVTZU`/`SCVTF`/`UCVTF #fbits`
+- `UCVTFv1i32/v1i64`, all `FCVTZU` SIMD-scalar forms
+- scalar `FCMEQ/GE/GT` (`FCMEQ64` etc.)
+- `FCCMPE`, `FMOV{X,D}DHighr`
+
+Vector FP:
+- `FDIV`, `FSQRT`, `FABS`, `FABD`
+- `FMLA/FMLS` (vector and by element), `FMUL` by element, `FMULX`
+- `FADDP` (vector and scalar pairwise; blocks `reduce.fadd`)
+- all vector `FRINT*`
+- vector `FCVTZS/FCVTZU/SCVTF/UCVTF`
+- `FCVTL/FCVTL2/FCVTN/FCVTN2/FCVTXN` (vector `fpext`/`fptrunc`)
+- `FACGE/FACGT`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`
+
+Saturating and rounding integer SIMD:
+- `SQXTUN`
+- `SQSHRN/UQSHRN/SQRSHRN/UQRSHRN/SQSHRUN/SQRSHRUN`
+- `SQABS/SQNEG`, `SUQADD/USQADD`
+- `SQSHL/UQSHL/SQSHLU/SQRSHL/UQRSHL`
+- `SQDMULH/SQRDMULH/SQDMULL/SQDMLAL/SQDMLSL` (`smul.fix.sat` hits these)
+- `SRSHL/URSHL/SRSHR/URSHR/SRSRA/URSRA`
+- `SQADD/UQADD v1i8/v1i16`
+
+Scalar integer:
+- `CLS` (W/X and vector)
+- `ADR`
+- `ADDXrx64`, `ADDSXrx64`, `SUBSXrx64` (`SUBXrx64` is handled; stack probing
+  triggers this)
+
+Other:
+- `LDNP`/`STNP` (non-temporal accesses)
+- `XPACLRI` (`llvm.returnaddress`)
+
+### Mostly reached via inline asm or target intrinsics
+
+- `TBX`, `PMUL/PMULL`, `URECPE/URSQRTE`, `CMGEv1i64rz`, `CMTSTv1i64`,
+  `TRN/UZP` for `.2s/.2d`, `UMOVvi64_idx0`
+- `LD2/3/4` and `ST2/3/4` single-lane; `LD2R/LD3R/LD4R`
+- `LD1/ST1` with 2–4 registers: only `.1d/.2d` arrangements exist, and none
+  have post-index forms
+- literal loads (`LDRWl/Xl/SWl/Sl/Dl/Ql`); `LDTR/STTR`
+- exclusives and acquire/release (`LDXR/STXR/LDAXR/STLXR/LDAR/STLR/CLREX`),
+  `DMB/DSB/ISB`
+- `MRS`/`MSR` beyond NZCV: FPCR and FPSR (`llvm.get/set.rounding`),
+  `TPIDR_EL0`, cycle counter (`llvm.readcyclecounter`), `MSR` pstate
+  immediates
+- `SYS`/`DC`/`IC`, `HLT`/`UDF`/`SVC`
+- PAC beyond `PACIASP`/`AUTIASP` (treated as no-ops): `RETAA/RETAB`,
+  `BRAA`/`BLRAA`, general `PACIA`/`AUTIA`
+
+### Feature-gated (also blocked by 3.A.1)
+
+LSE (`CAS`/`SWP`/`LDADD`…), RCPC `LDAPR`, CRC32, CSSC (`ABS/CNT/CTZ/SMAX/UMIN`
+scalar), dotprod (`SDOT/UDOT/USDOT`), v8.1 `SQRDMLAH/SQRDMLSH`, FlagM
+(`RMIF/SETF/CFINV`), `FRINT32/64`, FP16 arithmetic (every `H`/`v4f16`/`v8f16`
+form), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
+
+## 3.D Tooling and code structure
+
+- Give the lifter a proper per-instruction API. Instructions are already
+  split across the `arm2llvm_*.cpp` files, but there's no clean interface.
+- Stop using `instrs_32`/`instrs_64`/`instrs_128` (`arm2llvm.h`); get operand
+  widths from the register numbers in each instruction instead.
+
+## 3.E Already working
+
+Integer scalar ALU and flags, most of NEON integer arithmetic, permutes,
+reductions, interleaved `LD2-4/ST2-4` (whole register), calls with up to 8
+GPR/FPR arguments plus stack, i256 arguments, `fastcc`, `llvm.trap`, BTI,
+`PACIASP`, GOT, `PRFM`. Every return checks SP, FP, LR, x19–x28 and the low
+halves of v8–v15 against their entry values.
