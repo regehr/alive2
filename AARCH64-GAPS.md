@@ -42,7 +42,12 @@ actually emits.
 
 5. **SP alignment isn't checked at SP-based loads and stores.** It is checked
    at calls and returns, but a function that makes no call can misalign SP and
-   access memory through it, which faults on Linux.
+   access memory through it, which faults on Linux. A stronger option would
+   be to assert 16-byte alignment every time SP is written.
+
+6. **The store side of `i1` isn't constrained.** When the ARM code stores an
+   `i1`, we should check that the byte it writes is 0 or 1. The load side is
+   handled (commit b5a7c0bd). Not yet re-probed.
 
 ## B. ABI / calling convention
 
@@ -64,7 +69,9 @@ actually emits.
   `numStackSlots`).
 - **Target is hard-coded** to `aarch64-unknown-linux-gnu`, overriding the
   input's triple. Darwin's ABI (packed stack args, caller-extended i8/i16,
-  reserved x18), Windows and big-endian are never exercised.
+  reserved x18), Windows and big-endian are never exercised. Plan: use the
+  input's triple and data layout by default, with a flag to force the
+  default for bitcode that has no AArch64 target info.
 
 ## C. IR features rejected before lifting
 
@@ -156,17 +163,28 @@ form), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
   (saturation flag) updates are ignored.
 - **Jump tables** rejected ("unsupported relocatable expression emitted into
   '.rodata'"). Needs ≥13 dense cases at generic to get one; BR is otherwise
-  always treated as a tail call.
+  always treated as a tail call. Supporting them needs symbolic register
+  contents (the branch target is a value loaded from the table).
 - **Solver timeouts** (not lifter bugs; the lifted IR is clean): scalar `fma`,
   `<1 x double>` fdiv, 64-byte inline memcpy, i128 mul,
   `smul.with.overflow.i64`, vector udiv/sdiv by constant, vector ctpop, double
   pointer loads (`tests/arm-tv/unhandled/double-indirect-*`).
-- **`ARM-TODO.md` is stale:** calls are implemented. Its jump-table,
-  stack-sizing and saved-FP/LR items are still open.
+
+## G. Tooling and code structure
+
+- Rig `llvm-reduce` to work as a fuzzer.
+- Give the lifter a proper per-instruction API. Instructions are already
+  split across the `arm2llvm_*.cpp` files, but there's no clean interface.
+- Stop using `instrs_32`/`instrs_64`/`instrs_128` (`arm2llvm.h`); get operand
+  widths from the register numbers in each instruction instead.
+- Write a script that finds instructions the lifter handles but has no test
+  for.
 
 ## Already working
 
 Integer scalar ALU and flags, most of NEON integer arithmetic, permutes,
 reductions, interleaved `LD2-4/ST2-4` (whole register), calls with up to 8
 GPR/FPR arguments plus stack, i128/i256 arguments, tail calls, BTI, `PACIASP`,
-globals, GOT, constant pools.
+globals, GOT, constant pools. Stack size comes from the CFI, with a 2048-byte
+fallback (e.g. SVE frames). Every return checks SP, FP, LR, x19–x28 and the
+low halves of v8–v15 against their entry values.
