@@ -412,12 +412,19 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   }
 
   unique_ptr<llvm::MemoryBuffer> AsmBuffer;
+  // stack frame size from the code generator; not available when the
+  // assembly comes from a file
+  std::optional<uint64_t> frameBytes;
   std::unordered_map<unsigned, llvm::Instruction *> lineMap;
   // Handwritten assembly can use .loc to identify source calls too.
   lifter::addDebugInfo(srcFn, lineMap);
   if (opt_asm_input == "") {
+    std::map<std::string, uint64_t> frameSizes;
     AsmBuffer = lifter::generateAsm(*srcModule, Targ, DefaultTT, DefaultCPU,
-                                    DefaultFeatures);
+                                    DefaultFeatures, &frameSizes);
+    if (auto it = frameSizes.find(srcFn->getName().str());
+        it != frameSizes.end())
+      frameBytes = it->second;
   } else {
     AsmBuffer = ExitOnErr(
         llvm::errorOrToExpected(llvm::MemoryBuffer::getFile(opt_asm_input)));
@@ -443,7 +450,8 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
 
   auto [F1, F2] =
       lifter::liftFunc(srcFn, std::move(AsmBuffer), lineMap, opt_optimize_tgt,
-                       out, Targ, DefaultTT, DefaultCPU, DefaultFeatures);
+                       out, Targ, DefaultTT, DefaultCPU, DefaultFeatures,
+                       frameBytes);
 
   auto lifted = lifter::moduleToString(F2->getParent());
   if (save_lifted_ir) {

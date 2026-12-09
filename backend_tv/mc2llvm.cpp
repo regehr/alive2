@@ -910,9 +910,26 @@ pair<Function *, Function *> mc2llvm::run() {
 
   parseAssembly();
 
-  if (auto depth = frameDepthFromCFI()) {
-    stackBytes = alignTo(*depth, 16);
+  // the code generator's frame size doesn't depend on there being CFI
+  // that describes the whole frame, which there isn't once the CFA is
+  // based on the frame pointer. when both are known, the CFI should never
+  // describe a deeper frame; if it does, trust whichever is larger
+  auto cfiDepth = frameDepthFromCFI();
+  optional<uint64_t> depth = codegenFrameBytes;
+  if (depth) {
+    debug() << "stack frame size from codegen: " << *depth << " bytes\n";
+    if (cfiDepth && *cfiDepth > *depth) {
+      debug() << "CFI describes a deeper frame (" << *cfiDepth
+              << " bytes), using that\n";
+      depth = cfiDepth;
+    }
+  } else if (cfiDepth) {
+    depth = cfiDepth;
     debug() << "stack frame depth from CFI: " << *depth << " bytes\n";
+  }
+
+  if (depth) {
+    stackBytes = alignTo(*depth, 16);
     if (hasInlineAsm) {
       auto scratch = max(fallbackStackBytes, inlineAsmStackBytes);
       stackBytes += scratch;
@@ -923,7 +940,7 @@ pair<Function *, Function *> mc2llvm::run() {
     // The compiler's own frame still needs its fallback allowance in
     // addition to any scratch used below SP by inline asm.
     stackBytes = fallbackStackBytes + inlineAsmStackBytes;
-    debug() << "can't determine stack frame depth from CFI, using "
+    debug() << "can't determine stack frame depth, using "
             << stackBytes << " bytes\n";
     // when the depth is known, it already accounts for the allocas
     if (totalAllocas >= (long)stackBytes) {

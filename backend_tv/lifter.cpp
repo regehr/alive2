@@ -92,7 +92,7 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
          std::string optimize_tgt, std::ostream *out, const Target *Targ,
          llvm::Triple DefaultTT, const char *DefaultCPU,
-         const char *DefaultFeatures) {
+         const char *DefaultFeatures, optional<uint64_t> frameBytes) {
   string backend{Targ->getName()};
   unique_ptr<mc2llvm> lifter;
   if (backend == "aarch64") {
@@ -107,6 +107,7 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
   }
 
   lifter->optimizeTgt = optimize_tgt;
+  lifter->codegenFrameBytes = frameBytes;
   auto [adjustedSrc, tgtFn] = lifter->run();
 
   auto tgtModule = tgtFn->getParent();

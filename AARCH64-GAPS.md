@@ -49,6 +49,19 @@ actually emits.
    `i1`, we should check that the byte it writes is 0 or 1. The load side is
    handled (commit b5a7c0bd). Not yet re-probed.
 
+7. **Realigned frames give false alarms.** An over-aligned alloca makes the
+   prologue realign SP with `and sp, x9, #-64`. The lifted SP then comes
+   from an integer and has no provenance, so passing a stack address to a
+   callee is UB in the target. RV64's `andi sp` does the same. Reproducer:
+   ```llvm
+   declare void @g(ptr)
+   define void @f() {
+     %p = alloca i32, align 64
+     call void @g(ptr %p)
+     ret void
+   }
+   ```
+
 ## B. ABI / calling convention
 
 - **Aggregates:** struct and array arguments and returns are rejected, both in
@@ -185,6 +198,8 @@ form), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
 Integer scalar ALU and flags, most of NEON integer arithmetic, permutes,
 reductions, interleaved `LD2-4/ST2-4` (whole register), calls with up to 8
 GPR/FPR arguments plus stack, i128/i256 arguments, tail calls, BTI, `PACIASP`,
-globals, GOT, constant pools. Stack size comes from the CFI, with a 2048-byte
-fallback (e.g. SVE frames). Every return checks SP, FP, LR, x19–x28 and the
+globals, GOT, constant pools. The stack size comes from the code generator's
+`MachineFrameInfo`, recorded by a pass that runs right after prologue/epilogue
+insertion. It falls back to the CFI (for `--asm-input`, and for frames with
+scalable or variable-sized objects), and then to 2048 bytes. Every return checks SP, FP, LR, x19–x28 and the
 low halves of v8–v15 against their entry values.

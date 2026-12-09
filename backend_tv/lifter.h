@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+#include <optional>
 #include <ostream>
 #include <string>
 
@@ -44,11 +46,14 @@ void addDebugInfo(llvm::Function *srcFn,
                   std::unordered_map<unsigned, llvm::Instruction *> &lineMap);
 
 /*
- * lower LLVM IR to textual assembly
+ * lower LLVM IR to textual assembly. if FrameSizes is given, it receives
+ * the stack frame size in bytes, as computed by the code generator, of
+ * each function whose frame size is a compile-time constant
  */
 std::unique_ptr<llvm::MemoryBuffer>
 generateAsm(llvm::Module &, const llvm::Target *Targ, llvm::Triple DefaultTT,
-            const char *DefaultCPU, const char *DefaultFeatures);
+            const char *DefaultCPU, const char *DefaultFeatures,
+            std::map<std::string, uint64_t> *FrameSizes = nullptr);
 
 /*
  * lift textual assembly to LLVM IR. the target arguments should be
@@ -56,14 +61,17 @@ generateAsm(llvm::Module &, const llvm::Target *Targ, llvm::Triple DefaultTT,
  * come from addDebugInfo(). it's fine to pass an empty
  * lineMap. return value is a source/target pair that is ready for an
  * Alive2 refinement check. the source function is returned because it
- * has been rewritten, for example to implement ABI checks.
+ * has been rewritten, for example to implement ABI checks. frameBytes is
+ * the function's stack frame size from generateAsm(), if known; without
+ * it the lifter works the size out from the CFA directives.
  */
 std::pair<llvm::Function *, llvm::Function *>
 liftFunc(llvm::Function *, std::unique_ptr<llvm::MemoryBuffer>,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
          std::string optimize_tgt, std::ostream *out, const llvm::Target *Targ,
          llvm::Triple DefaultTT, const char *DefaultCPU,
-         const char *DefaultFeatures);
+         const char *DefaultFeatures,
+         std::optional<uint64_t> frameBytes = std::nullopt);
 
 /*
  * random utility function

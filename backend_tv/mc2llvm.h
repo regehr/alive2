@@ -106,10 +106,15 @@ public:
   bool inlineAsmMode{false};
 
   // amount of stack available for use by the lifted function, in bytes:
-  // the frame depth worked out from the CFA directives (see
-  // frameDepthFromCFI()), or fallbackStackBytes when that can't be
-  // determined statically. set in run(), once the assembly is parsed
+  // the frame size reported by the code generator (codegenFrameBytes)
+  // when we have it, otherwise the frame depth worked out from the CFA
+  // directives (see frameDepthFromCFI()), or else fallbackStackBytes. set
+  // in run(), once the assembly is parsed
   uint64_t stackBytes{0};
+  // the function's stack frame size as computed by the code generator,
+  // or nullopt if it wasn't available (assembly from a file) or isn't a
+  // compile-time constant (scalable or variable-sized stack objects)
+  std::optional<uint64_t> codegenFrameBytes;
   static constexpr uint64_t fallbackStackBytes = 2048;
   // Maximum scratch requirement of any source-side inline asm block.
   uint64_t inlineAsmStackBytes{0};
