@@ -1,9 +1,10 @@
 # Collaboration preferences
 
-When making a change that goes beyond the user's instructions or requested
-scope, explicitly identify the change and explain why it is needed. This includes
-supporting fixes to tests, tooling, or infrastructure. Explain these changes in
-progress updates and in the final response.
+When making a change that goes beyond the user's instructions or
+requested scope, explicitly identify the change and explain why it is
+needed. This includes supporting fixes to tests, tooling, or
+infrastructure. Explain these changes in progress updates and in the
+final response.
 
 Never interact with git unless the user explicitly requests git
 commands OR the git commands are read-only ones such as status, diff,
@@ -18,8 +19,13 @@ easy as possible to understand.
 
 When you need to refer to one of these resources, always prefer the
 local copy over doing web requests:
-- the LLVM source tree, in /Users/regehr/llvm-project-regehr/llvm
+- the LLVM source tree and LangRef.md, in /Users/regehr/llvm-project-regehr/llvm
 - the 64-bit RISC-V ISA specification, in /Users/regehr/riscv-isa-manual
 - the 64-bit RISC-V ABI specification, in /Users/regehr/riscv-elf-psabi-doc
 - the AArch64 ISA specification, in /Users/regehr/ISA_A64_xml_A_profile-2026-09
 - the AArch64 ABI specification, in /Users/regehr/abi-aa
+
+Do not run the full test suite for this branch of Alive2, it is huge
+and takes a long time. You may run a limited subset of the tests, or
+else ask the user to run the full suite (he will often use a much more
+capable remote machine to do this).
