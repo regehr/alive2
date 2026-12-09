@@ -765,11 +765,11 @@ check_refinement(Errors &errs, const Transform &t, State &src_state,
     CHECK(retdom_b && encode_undef_refinement(tgt_state, src_state, type,bp,ap),
           "undef_tgt", print_value, "Target returns undef");
   } else {
-    // Whether the source returns undef depends on all its per-use choices,
-    // independently of the choices used to match the other observations.
-    auto undef_qvars = uvars;
-    undef_qvars.insert(src_nondet_vars.begin(), src_nondet_vars.end());
-    CHECK(dom && expr::mkForAll(undef_qvars,
+    // Whether the source returns undef depends on all its per-use undef
+    // choices, independently of the choices used to match the other
+    // observations. Nondeterministic vars stay in the outer quantifier, where
+    // pre_src_forall constrains them (e.g., bcmp's result is nonzero).
+    CHECK(dom && expr::mkForAll(uvars,
                    encode_undef_refinement(src_state, tgt_state, type, ap, bp)),
           "undef", print_value, "Target's return value is more undefined");
   }
