@@ -161,10 +161,12 @@ riscv2llvm::VConfig riscv2llvm::getVConfig() {
 }
 
 // the psABI's standard calling convention preserves none of the vector
-// state; called from doCall()
-void riscv2llvm::invalidateVectorState() {
+// state, and its vector calling convention variant preserves only v1-v7
+// and v24-v31 (`keepCalleeSaved`); called from doCall()
+void riscv2llvm::invalidateVectorState(bool keepCalleeSaved) {
   for (unsigned i = 0; i < 32; ++i)
-    invalidateReg(RISCV::V0 + i, VLEN);
+    if (!keepCalleeSaved || !isCalleeSavedVReg(i))
+      invalidateReg(RISCV::V0 + i, VLEN);
   invalidateReg(RISCV::VL, 64);
   invalidateReg(RISCV::VTYPE, 64);
   invalidateReg(RISCV::VXRM, 2);

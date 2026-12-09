@@ -225,7 +225,7 @@ class riscv2llvm final : public mc2llvm {
   void enterVTypeBlock();
   VConfig getVConfig();
   [[noreturn]] void vectorError(const std::string &msg);
-  void invalidateVectorState();
+  void invalidateVectorState(bool keepCalleeSaved);
   llvm::Value *readVL();
   llvm::Value *computeVL(llvm::Value *avl, unsigned vlmax);
   llvm::Value *createVSplat(llvm::Value *scalar, unsigned numElts);
@@ -379,7 +379,10 @@ class riscv2llvm final : public mc2llvm {
   bool liftVectorFP(unsigned opcode);
 
   // moving vector arguments and return values between LLVM values and RVV
-  // register groups; see backend_tv/abi.h
+  // register groups; see backend_tv/abi.h. the names are from the lifted
+  // function's point of view: at a call site the roles swap, and
+  // readVectorRet() reads an outgoing argument while writeVectorArg()
+  // installs the callee's return value
   llvm::Value *vectorElts(llvm::Value *v);
   llvm::Value *vectorFromElts(llvm::Value *v, llvm::VectorType *ty);
   void writeVectorArg(llvm::Value *arg, const ArgLoc &loc);

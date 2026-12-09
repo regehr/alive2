@@ -140,9 +140,12 @@ Value *riscv2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
   if (argTy->isPointerTy() || argTy->isVoidTy() || argTy->isFloatingPointTy())
     return V;
 
-  if (argTy->isVectorTy() /* || argTy->isFloatingPointTy()*/) {
-    assert(false && "vectors not supported yet");
-  }
+  // vectors travel in RVV register groups, where writeVectorArg() pads
+  // them. the verifier allows signext and zeroext only on integers; one
+  // can still reach here from a declaration whose signature differs from
+  // the call site's, and there it says nothing about this value
+  if (argTy->isVectorTy())
+    return V;
 
   assert(argTy->isIntegerTy());
 
@@ -655,8 +658,8 @@ vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
       exit(-1);
     }
     auto loc = CC.assignArg(argTy);
-    debug() << "  " << getBitWidth(argTy) << "-bit arg at " << toString(loc)
-         << "\n";
+    // not getBitWidth(), which a scalable vector has no fixed value for
+    debug() << "  arg at " << toString(loc) << "\n";
     if (!canPlace(loc)) {
       *out << "\nERROR: we don't support a call argument passed at "
            << toString(loc) << " yet\n\n";
@@ -682,7 +685,12 @@ vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
 
     Value *param{nullptr};
     if (argTy->isVectorTy()) {
-      assert(false && "Error: calling function with vector args is not supported yet\n\n");
+      // the callee sees only the low bits of the group: the argument
+      // itself. canPlace() above already rejected the vectors the model
+      // does not cover, such as those passed by reference once v8-v23
+      // run out
+      assert(loc.kind == ArgLoc::VectorGroup);
+      param = readVectorRet(cast<VectorType>(argTy), loc);
     } else if (argTy->isIntegerTy() || argTy->isPointerTy()) {
       // a value wider than XLEN arrives in several limbs, least
       // significant first, and the ones that did not fit in registers sit
@@ -797,21 +805,33 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   // tail call. Restoring SP later does not make a misaligned call valid.
   checkStackAlignment();
 
-  auto *calleeTy = FC.getFunctionType();
-  bool vectors = calleeTy->getReturnType()->isVectorTy();
-  for (auto *arg : calleeTy->params())
-    vectors |= arg->isVectorTy();
-  if (vectors) {
-    *out << "\nERROR: calls that pass or return vectors are not supported "
-            "yet\n\n";
+  // checkCallingConv() vets a direct callee's declaration, but an indirect
+  // call has only its call site. LangRef makes a call whose convention
+  // differs from its callee's UB, so the call site's convention is the
+  // one the assembly had to follow
+  auto siteCC = llvmCI->getCallingConv();
+  if (siteCC != CallingConv::C && siteCC != CallingConv::RISCV_VectorCall) {
+    *out << "\nERROR: Only the C and riscv_vector_cc calling conventions "
+            "are supported\n\n";
     exit(-1);
   }
-  for (auto &arg : calleeTy->params()) {
-    if (auto vTy = dyn_cast<VectorType>(arg))
-      checkVectorTy(vTy);
+  // the variant keeps v1-v7 and v24-v31 across the call. trust that only
+  // when the callee the assembly names agrees, if it is a known function;
+  // clobbering them is the conservative choice otherwise
+  bool vectorCC = siteCC == CallingConv::RISCV_VectorCall;
+  if (auto *calleeFn = dyn_cast<Function>(FC.getCallee()))
+    vectorCC &= calleeFn->getCallingConv() == CallingConv::RISCV_VectorCall;
+
+  // a vector return value comes back in v8 (or v0, for a mask); check
+  // that the model covers it before lifting anything
+  auto retTy = FC.getFunctionType()->getReturnType();
+  auto retLoc = CCAssigner(CCAssigner::Target::RISCV64, DL, retTy).retLoc();
+  if (retTy->isVectorTy() && !canPlace(retLoc)) {
+    *out << "\nERROR: Unsupported Function Return: a callee's vector "
+            "return value would be returned at "
+         << toString(retLoc) << ", which we don't support yet\n\n";
+    exit(-1);
   }
-  if (auto RT = dyn_cast<VectorType>(calleeTy->getReturnType()))
-    checkVectorTy(RT);
 
   auto args = marshallArgs(FC.getFunctionType(), *llvmCI);
 
@@ -832,6 +852,7 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   }
 
   auto CI = CallInst::Create(FC, args, "", LLVMBB);
+  CI->setCallingConv(siteCC);
 
   bool sext{false}, zext{false};
 
@@ -879,16 +900,15 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
     }
   }
 
-  // nor does it preserve any of the vector state
-  invalidateVectorState();
+  // nor does it preserve any of the vector state, except for the
+  // variant's callee-saved registers
+  invalidateVectorState(vectorCC);
 
   if (returnsDestPtr) {
     updateReg(args[0], RISCV::X10);
     return;
   }
 
-  auto retTy = FC.getFunctionType()->getReturnType();
-  auto retLoc = CCAssigner(CCAssigner::Target::RISCV64, DL, retTy).retLoc();
   if (retTy->isIntegerTy() || retTy->isPointerTy()) {
     // checkSupport() vets the lifted function's own return type, but nothing
     // vets the ones it calls, so a callee returning a value too wide for the
@@ -909,8 +929,9 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   } else if (retTy->isFloatingPointTy()) {
     updateFPReg(RV, RISCV::F10_Q + retLoc.limbs[0].reg);
   } else if (retTy->isVectorTy()) {
-    assert(false);
-    // updateReg(RV, AArch64::Q0);
+    // in the low bits of its group, the rest of which is left unknown
+    assert(retLoc.kind == ArgLoc::VectorGroup);
+    writeVectorArg(RV, retLoc);
   } else {
     assert(retTy->isVoidTy());
   }
@@ -1456,8 +1477,7 @@ void riscv2llvm::checkCodegenSupport(Function *fn) {
 void riscv2llvm::checkCallingConv(Function *fn) {
   // riscv_vector_cc differs from C only in making v1-v7 and v24-v31
   // callee-saved. For the lifted function, doReturn() checks that; for a
-  // callee, doCall() clobbering all vector state is a sound
-  // over-approximation
+  // callee, doCall() keeps those registers across the call
   if (fn->getCallingConv() != CallingConv::C &&
       fn->getCallingConv() != CallingConv::RISCV_VectorCall) {
     *out << "\nERROR: Only the C and riscv_vector_cc calling conventions "

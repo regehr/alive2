@@ -23,6 +23,9 @@ Function *mc2llvm::copyFunctionToTarget(Function *f, const Twine &name) {
   auto newF = Function::Create(f->getFunctionType(),
                                GlobalValue::LinkageTypes::ExternalLinkage, name,
                                LiftedModule);
+  // the lifter decides which registers a call preserves by the callee's
+  // convention, e.g. RISC-V's riscv_vector_cc
+  newF->setCallingConv(f->getCallingConv());
   if (f->hasFnAttribute(Attribute::NoReturn))
     newF->addFnAttr(Attribute::NoReturn);
   if (f->hasFnAttribute(Attribute::WillReturn))
@@ -1132,17 +1135,18 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
       } else {
         for (auto arg = callee->arg_begin(); arg != callee->arg_end(); ++arg) {
 
-          // RISC-V doesn't do the caller side of its vector calling
-          // convention yet, and nobody models SVE
-          if (isa<ScalableVectorType>(arg->getType()) ||
-              (ccTarget() == CCAssigner::Target::RISCV64 &&
-               arg->getType()->isVectorTy())) {
-            *out << "\nERROR: calls that pass or return vectors are not "
-                    "supported yet\n\n";
-            exit(-1);
+          // RISC-V passes vectors in RVV register groups, and its lifter's
+          // doCall() asks the calling convention model whether it can
+          // place each one. nobody models SVE
+          if (ccTarget() == CCAssigner::Target::AArch64) {
+            if (isa<ScalableVectorType>(arg->getType())) {
+              *out << "\nERROR: calls that pass or return vectors are not "
+                      "supported yet\n\n";
+              exit(-1);
+            }
+            if (auto *vTy = dyn_cast<VectorType>(arg->getType()))
+              checkVectorTy(vTy);
           }
-          if (auto *vTy = dyn_cast<VectorType>(arg->getType()))
-            checkVectorTy(vTy);
 
           if (arg->hasByValAttr()) {
             *out << "\nERROR: we don't support the byval parameter attribute "
