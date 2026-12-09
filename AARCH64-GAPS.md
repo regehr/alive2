@@ -178,13 +178,13 @@ form), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
   '.rodata'"). Needs ≥13 dense cases at generic to get one; BR is otherwise
   always treated as a tail call. Supporting them needs symbolic register
   contents (the branch target is a value loaded from the table).
-- **Solver timeouts** (not lifter bugs; the lifted IR is clean): scalar `fma`,
-  `<1 x double>` fdiv, 64-byte inline memcpy, i128 mul,
-  `smul.with.overflow.i64`, vector udiv/sdiv by constant, vector ctpop, double
-  pointer loads (`tests/arm-tv/unhandled/double-indirect-*`).
 
 ## G. Tooling and code structure
 
+- Thoroughly audit the boundary between shared / not shared code and figure
+  out what we can do better.
+- Thoroughly audit the code that processes data items, there's much potential
+  for mischief in mixed symbolic / concrete data.
 - Rig `llvm-reduce` to work as a fuzzer.
 - Give the lifter a proper per-instruction API. Instructions are already
   split across the `arm2llvm_*.cpp` files, but there's no clean interface.
