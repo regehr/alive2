@@ -1809,8 +1809,15 @@ pair<expr, expr> Memory::mkUndefInput(const ParamAttrs &attrs0) {
 
   auto attrs = attrs0;
   attrs.set(ParamAttrs::IsArg);
+  auto bid = undef.extract(bits-1, bits_for_offset);
+  // Like defined inputs, undef inputs cannot alias the hidden byval copies.
+  // Encode this in the value so it survives per-use undef rewriting.
+  for (auto [byval_bid, is_const] : byval_blks) {
+    auto input_bid = has_null_block + num_globals_src + next_ptr_input - 1;
+    bid = expr::mkIf(bid == byval_bid, expr::mkUInt(input_bid, bid), bid);
+  }
   Pointer ptr(*this,
-              Pointer::mkLongBid(undef.extract(bits-1, bits_for_offset), false),
+              Pointer::mkLongBid(bid, false),
               undef.extract(bits_for_offset-1, 0), attrs);
 
   if (attrs0.has(ParamAttrs::NonNull))

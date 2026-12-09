@@ -648,21 +648,30 @@ check_refinement(Errors &errs, const Transform &t, State &src_state,
             preprocess(t, qvars, uvars, pre && pre_src_forall.implies(refines));
   };
 
+  // Combine failures before quantifying: separate queries could use different
+  // source nondeterministic choices to satisfy different refinement conditions.
+  expr refinement_failure = false;
   auto check = [&](expr &&e, const char *name, auto &&printer, const char *msg) {
+    if (e.isFalse())
+      return true;
+    auto previous_failure = refinement_failure;
+    refinement_failure |= e;
+
     Solver s;
-    s.add(mk_fml(std::move(e)));
-    e = expr();
+    s.add(mk_fml(expr(refinement_failure)));
     auto res = s.check(name);
 
     // Some non-deterministic vars have preconditions. These preconditions are
     // under the forall quantifier, hence they have no effect when we fetch
     // the vars from the model (as in fact these are different vars -- they
-    // are implicitly existentially quantified).
+    // are implicitly existentially quantified). Choose a source execution that
+    // satisfies the preceding checks and fails the current one for printing.
     if (res.isSat()) {
-      s.add(pre_src_forall);
+      s.add(pre_src_forall && !previous_failure && e);
       res = s.check(name);
       assert(!res.isUnsat());
     }
+    e = expr();
 
     if (!res.isUnsat() &&
         !error(errs, src_state, tgt_state, res, s, var, msg, check_each_var,
@@ -696,10 +705,12 @@ check_refinement(Errors &errs, const Transform &t, State &src_state,
   {
     // avoid false-positives in refinement query 1 due to bounded unrolling
     expr pre_old = pre;
-    pre &= !tgt_state.sinkDomain(true);
+    auto not_sink = !tgt_state.sinkDomain(true);
+    pre &= not_sink;
 
-    // 1. Check UB
-    CHECK(fndom_a.notImplies(fndom_b),
+    // 1. Check UB. Keep the unrolling guard in the accumulated failure formula
+    // even after restoring pre for the subsequent queries.
+    CHECK(not_sink && fndom_a.notImplies(fndom_b),
           "ub", [](ostream&, const Model&){},
           "Source is more defined than target");
 
@@ -754,7 +765,12 @@ check_refinement(Errors &errs, const Transform &t, State &src_state,
     CHECK(retdom_b && encode_undef_refinement(tgt_state, src_state, type,bp,ap),
           "undef_tgt", print_value, "Target returns undef");
   } else {
-    CHECK(dom && encode_undef_refinement(src_state, tgt_state, type, ap, bp),
+    // Whether the source returns undef depends on all its per-use undef
+    // choices, independently of the choices used to match the other
+    // observations. Nondeterministic vars stay in the outer quantifier, where
+    // pre_src_forall constrains them (e.g., bcmp's result is nonzero).
+    CHECK(dom && expr::mkForAll(uvars,
+                   encode_undef_refinement(src_state, tgt_state, type, ap, bp)),
           "undef", print_value, "Target's return value is more undefined");
   }
 
@@ -790,8 +806,7 @@ check_refinement(Errors &errs, const Transform &t, State &src_state,
       << Byte(tgt_mem, m[tgt_mem.raw_load(p2, undef).byte()]);
   };
 
-  CHECK(dom && !(memory_cnstr0.isTrue() ? memory_cnstr0
-                                        : value_cnstr && memory_cnstr0),
+  CHECK(dom && !memory_cnstr0,
         "memory", print_ptr_load, "Mismatch in memory");
 
 #undef CHECK

@@ -22,6 +22,6 @@ EXIT:
 	ret i1 1
 }
 
-declare void @g()
+declare void @g() willreturn
 
 ; ERROR: Mismatch in memory
