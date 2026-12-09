@@ -1090,6 +1090,27 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
       *out << "\nERROR: we don't support arrays in arguments yet\n\n";
       exit(-1);
     }
+    // AAPCS64 passes the address of an indirect result in x8, not in an
+    // argument register, so an sret pointer takes no slot in the ordinary
+    // sequence (CC_AArch64_AAPCS: CCIfSRet -> X8). paramHasAttr also checks
+    // the callee's declaration
+    unsigned argIdx = args.size();
+    if (argIdx < llvmCI.arg_size() &&
+        llvmCI.paramHasAttr(argIdx, Attribute::StructRet)) {
+      // with inreg, LLVM puts the sret pointer in x0 or x1 instead (the
+      // Windows convention for some C++ methods)
+      if (llvmCI.paramHasAttr(argIdx, Attribute::InReg)) {
+        *out << "\nERROR: we don't support an inreg sret call argument "
+                "yet\n\n";
+        exit(-1);
+      }
+      assert(argTy->isPointerTy());
+      debug() << "  sret pointer arg in x8\n";
+      auto *addr = readFromRegTyped(
+          AArch64::X0 + CCAssigner::AArch64IndirectResultReg, getIntTy(64));
+      args.push_back(new IntToPtrInst(addr, argTy, "", LLVMBB));
+      continue;
+    }
     auto loc = CC.assignArg(argTy);
     debug() << "  " << getBitWidth(argTy) << "-bit arg at " << toString(loc)
          << "\n";
@@ -1134,7 +1155,6 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
       } else {
         // Attributes use the parameter index; FP/vector arguments have a
         // separate register sequence. paramHasAttr also checks the declaration.
-        unsigned argIdx = args.size();
         if (argIdx >= llvmCI.arg_size()) {
           *out << "\nERROR: the source call site passes " << llvmCI.arg_size()
                << " argument(s) but the callee the assembly names takes "

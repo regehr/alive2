@@ -14,40 +14,7 @@ actually emits.
 
 ## A. Bugs and soundness holes
 
-1. **`sret` at a call site goes in the wrong register.** `CCAssigner` puts the
-   `sret` pointer in x0, but AArch64 passes it in x8. The lifted call is
-   `@g(ptr inttoptr(%x), i64 <unknown x1>)`. Alive2 only reports
-   failed-to-prove here, and only because `@g` is an unknown function.
-   ```llvm
-   declare void @g(ptr sret([4 x i64]), i64)
-   define void @f(i64 %x) {
-     %a = alloca [4 x i64]
-     call void @g(ptr sret([4 x i64]) %a, i64 %x)
-     ret void
-   }
-   ```
-
-2. **`llvm.debugtrap` produces a broken lifted module.** `BRK` always becomes
-   trap+`unreachable`, so the `ret` after `brk #0xf000` lands after a
-   terminator ("Terminator found in the middle of a basic block").
-   ```llvm
-   define void @f() { call void @llvm.debugtrap() ret void }
-   ```
-   Related: `llvm.ubsantrap` is failed-to-prove because BRK's immediate is
-   ignored (FIXME at `backend_tv/arm2llvm_insns.cpp:59`).
-
-3. ~~**Clobbering d8–d15 isn't caught.**~~ Fixed: `doReturn()` now checks the
-   low 64 bits of v8–v15 against their entry values. Regression test:
-   `tests/arm-tv/asm-input/clobber-d8.aarch64asm.{ll,s}`.
-
-4. ~~**SP alignment is never checked.**~~ Fixed: every call (including tail
-   calls) now asserts SP is 16-byte aligned; returns were already covered by
-   the SP-equals-entry-SP check. Regression test:
-   `tests/arm-tv/asm-input/misaligned-sp-call.aarch64asm.{ll,s}`. Still not
-   checked: SP-based loads and stores with a misaligned SP in a function that
-   makes no call (these fault on Linux too).
-
-5. **Per-function `"target-features"` never reach the MC asm parser.** llc
+1. **Per-function `"target-features"` never reach the MC asm parser.** llc
    emits `crc32b`, `udot`, `cpyfp`, CSSC instructions, and then parsing fails
    with "instruction requires: crc". No extension can be tested, even with a
    function attribute.
@@ -59,14 +26,23 @@ actually emits.
    }
    ```
 
-6. **SVE/scalable types abort the tool** (exit 134, LLVM fatal error inside
+2. **SVE/scalable types abort the tool** (exit 134, LLVM fatal error inside
    llc) instead of failing with a clean `ERROR:`. Happens for `llvm.vscale` and
    for `<vscale x …>` arguments.
 
-7. **Calls are matched to source calls via debug line info**, so when codegen
+3. **Calls are matched to source calls via debug line info**, so when codegen
    merges calls, lifting fails ("can't locate corresponding source-side call
    instruction"). Trigger: an 8-case switch where each case calls `@g(i32 K)`;
    llc turns it into a single `madd` + `bl g`.
+
+4. **A `brk` followed by more instructions breaks lifting.** Every `brk`
+   becomes trap+`unreachable`, so anything after it in the same block lands
+   after a terminator. llc only emitted this for `llvm.debugtrap`, which is now
+   rejected, so it can now only come from hand-written or inline asm.
+
+5. **SP alignment isn't checked at SP-based loads and stores.** It is checked
+   at calls and returns, but a function that makes no call can misalign SP and
+   access memory through it, which faults on Linux.
 
 ## B. ABI / calling convention
 
@@ -167,7 +143,7 @@ Other:
 - PAC beyond `PACIASP`/`AUTIASP` (treated as no-ops): `RETAA/RETAB`,
   `BRAA`/`BLRAA`, general `PACIA`/`AUTIA`
 
-### Feature-gated (also blocked by A.5)
+### Feature-gated (also blocked by A.1)
 
 LSE (`CAS`/`SWP`/`LDADD`…), RCPC `LDAPR`, CRC32, CSSC (`ABS/CNT/CTZ/SMAX/UMIN`
 scalar), dotprod (`SDOT/UDOT/USDOT`), v8.1 `SQRDMLAH/SQRDMLSH`, FlagM

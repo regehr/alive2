@@ -21,5 +21,5 @@ local copy over doing web requests:
 - the LLVM source tree, in /Users/regehr/llvm-project-regehr/llvm
 - the 64-bit RISC-V ISA specification, in /Users/regehr/riscv-isa-manual
 - the 64-bit RISC-V ABI specification, in /Users/regehr/riscv-elf-psabi-doc
-- the AArch64 ISA specification, in /Users/regehr/AARCHMRS
+- the AArch64 ISA specification, in /Users/regehr/ISA_A64_xml_A_profile-2026-09
 - the AArch64 ABI specification, in /Users/regehr/abi-aa

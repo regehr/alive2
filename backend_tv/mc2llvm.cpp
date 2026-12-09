@@ -1176,6 +1176,15 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
         exit(-1);
       }
 
+      // Alive2 only models llvm.trap: these two are unknown calls to it, so
+      // nothing lifted from them could ever be proved correct. debugtrap is
+      // also resumable, unlike the trap we lift a breakpoint to
+      if (callee->getIntrinsicID() == Intrinsic::debugtrap ||
+          callee->getIntrinsicID() == Intrinsic::ubsantrap) {
+        *out << "\nERROR: " << name << " not supported\n\n";
+        exit(-1);
+      }
+
       if (name.find("llvm.objc") != string::npos) {
         *out << "\nERROR: llvm.objc instrinsics not supported\n\n";
         exit(-1);
