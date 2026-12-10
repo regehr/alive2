@@ -28,6 +28,12 @@ using namespace std;
 using namespace lifter;
 using namespace llvm;
 
+// Copied from MCTargetDesc/RISCVBaseInfo.h; needed by the generated
+// uncompress code below
+namespace llvm::RISCVOp {
+bool isBareSymbolPlusConstant(const MCOperand &MO);
+} // namespace llvm::RISCVOp
+
 #define GEN_UNCOMPRESS_INSTR
 #include "Target/RISCV/RISCVGenCompressInstEmitter.inc"
 
