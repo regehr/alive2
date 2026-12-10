@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.20)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# de-duplicate libraries on link lines when the linker doesn't need repeats
+if (POLICY CMP0156)
+  cmake_policy(SET CMP0156 NEW)
+endif()
+
 include(ProcessorCount)
 
 project(Alive2)
