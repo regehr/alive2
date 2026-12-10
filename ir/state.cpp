@@ -1088,6 +1088,51 @@ expr State::FnCallOutput::refines(const FnCallOutput &rhs,
   return ret;
 }
 
+// Local block ids are numbered independently in src and tgt, so a local
+// pointer returned by a src fn call can't be used verbatim in tgt.
+// If it points to the block passed as the i-th pointer argument in src,
+// rewrite it to point to the block of the i-th pointer argument in tgt.
+// Otherwise (e.g., the local escaped through a store), keep the src value.
+static StateValue
+map_local_fnret(const Memory &m, const Type &ty, const StateValue &val,
+                const vector<PtrInput> &src_in, const vector<PtrInput> &tgt_in) {
+  if (ty.isPtrType()) {
+    Pointer ret(m, val.value);
+    expr is_local = ret.isLogical() && ret.isLocal();
+    if (is_local.isFalse())
+      return val;
+
+    expr out = val.value;
+    for (size_t i = min(src_in.size(), tgt_in.size()); i-- > 0; ) {
+      Pointer src(m, src_in[i].val.value);
+      Pointer tgt(m, tgt_in[i].val.value);
+      expr cond = is_local &&
+                  src_in[i].val.non_poison && tgt_in[i].val.non_poison &&
+                  src.isLogical() && tgt.isLogical() &&
+                  src.isLocal() &&
+                  ret.getBid() == src.getBid();
+      if (cond.isFalse())
+        continue;
+      Pointer mapped(m, tgt.getBid(), ret.getOffset(), ret.getAttrs());
+      out = expr::mkIf(cond, mapped(), out);
+    }
+    return { std::move(out), expr(val.non_poison) };
+  }
+
+  if (!hasPtr(ty))
+    return val;
+
+  auto agg = ty.getAsAggregateType();
+  assert(agg);
+  vector<StateValue> vals;
+  for (unsigned i = 0, e = agg->numElementsConst(); i != e; ++i) {
+    if (!agg->isPadding(i))
+      vals.emplace_back(map_local_fnret(m, agg->getChild(i),
+                                        agg->extract(val, i), src_in, tgt_in));
+  }
+  return agg->aggregateVals(vals);
+}
+
 StateValue
 State::addFnCall(const string &name, vector<StateValue> &&inputs,
                  vector<PtrInput> &&ptr_inputs,
@@ -1296,7 +1341,14 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
       auto refined = in.refinedBy(*this, name, inaccessible_bid, inputs,
                                   ptr_inputs, call_ranges, memory, memaccess,
                                   noret, willret);
-      data.add(ret_arg_ty ? out.replace(ret_arg) : out, std::move(refined));
+      if (ret_arg_ty)
+        data.add(out.replace(ret_arg), std::move(refined));
+      else if (noalias || isAsmMode() || !hasPtr(out_type))
+        data.add(out, std::move(refined));
+      else
+        data.add(out.replace(map_local_fnret(memory, out_type, out.retval,
+                                             in.args_ptr, ptr_inputs)),
+                 std::move(refined));
     }
 
     if (data) {
