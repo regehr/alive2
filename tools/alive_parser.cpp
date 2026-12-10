@@ -691,8 +691,8 @@ static unsigned parse_binop_flags(token op_token) {
   case FMUL:
   case FDIV:
   case FREM:
-  case FMAX:
-  case FMIN:
+  case FMAXNUM:
+  case FMINNUM:
   case FMAXIMUM:
   case FMINIMUM:
   case FMAXIMUMNUM:
@@ -827,8 +827,8 @@ static unique_ptr<Instr> parse_fp_binop(string_view name, token op_token) {
   case FMUL:     op = FpBinOp::FMul; break;
   case FDIV:     op = FpBinOp::FDiv; break;
   case FREM:     op = FpBinOp::FRem; break;
-  case FMAX:     op = FpBinOp::FMax; break;
-  case FMIN:     op = FpBinOp::FMin; break;
+  case FMAXNUM:  op = FpBinOp::FMaxnum; break;
+  case FMINNUM:  op = FpBinOp::FMinnum; break;
   case FMAXIMUM: op = FpBinOp::FMaximum; break;
   case FMINIMUM: op = FpBinOp::FMinimum; break;
   case FMAXIMUMNUM: op = FpBinOp::FMaximumnum; break;
@@ -920,6 +920,8 @@ static unique_ptr<Instr> parse_fp_unary_reduction_op(string_view name, token op_
   case REDUCE_FMIN: op = FpUnaryReductionOp::FMin; break;
   case REDUCE_FMAXIMUM: op = FpUnaryReductionOp::FMaximum; break;
   case REDUCE_FMINIMUM: op = FpUnaryReductionOp::FMinimum; break;
+  case REDUCE_FMAXIMUMNUM: op = FpUnaryReductionOp::FMaximumnum; break;
+  case REDUCE_FMINIMUMNUM: op = FpUnaryReductionOp::FMinimumnum; break;
   default: UNREACHABLE();
   }
 
@@ -1307,8 +1309,8 @@ static unique_ptr<Instr> parse_instr(string_view name) {
   case FMUL:
   case FDIV:
   case FREM:
-  case FMAX:
-  case FMIN:
+  case FMAXNUM:
+  case FMINNUM:
   case FMAXIMUM:
   case FMINIMUM:
   case FMAXIMUMNUM:
@@ -1338,6 +1340,8 @@ static unique_ptr<Instr> parse_instr(string_view name) {
   case REDUCE_FMIN:
   case REDUCE_FMAXIMUM:
   case REDUCE_FMINIMUM:
+  case REDUCE_FMAXIMUMNUM:
+  case REDUCE_FMINIMUMNUM:
     return parse_fp_unary_reduction_op(name, t);
   case FSHL:
   case FSHR:

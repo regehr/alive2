@@ -238,8 +238,8 @@ space+ {
 "smul_fix_sat" { return SMULFIXSAT; }
 "umul_fix_sat" { return UMULFIXSAT; }
 "fma" { return FMA; }
-"fmax" { return FMAX; }
-"fmin" { return FMIN; }
+"fmaxnum" { return FMAXNUM; }
+"fminnum" { return FMINNUM; }
 "fmaximum" { return FMAXIMUM; }
 "fminimum" { return FMINIMUM; }
 "fmaximumnum" { return FMAXIMUMNUM; }
@@ -272,6 +272,8 @@ space+ {
 "reduce_smin" { return REDUCE_SMIN; }
 "reduce_umax" { return REDUCE_UMAX; }
 "reduce_umin" { return REDUCE_UMIN; }
+"reduce_fmaximumnum" { return REDUCE_FMAXIMUMNUM; }
+"reduce_fminimumnum" { return REDUCE_FMINIMUMNUM; }
 "reduce_fmaximum" { return REDUCE_FMAXIMUM; }
 "reduce_fminimum" { return REDUCE_FMINIMUM; }
 "reduce_fmax" { return REDUCE_FMAX; }

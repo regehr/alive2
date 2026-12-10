@@ -673,8 +673,8 @@ public:
         continue;
       }
 
-      auto size = getConcreteSize(I.getSequentialElementStride(DL()));
-      gep->addIdx(size, *op);
+      auto stride = I.getSequentialElementStride(DL());
+      gep->addIdx(stride.getKnownMinValue(), *op, stride.isScalable());
     }
     return gep;
   }
@@ -941,7 +941,9 @@ public:
     case llvm::Intrinsic::vector_reduce_fmin:
     case llvm::Intrinsic::vector_reduce_fmax:
     case llvm::Intrinsic::vector_reduce_fminimum:
-    case llvm::Intrinsic::vector_reduce_fmaximum: {
+    case llvm::Intrinsic::vector_reduce_fmaximum:
+    case llvm::Intrinsic::vector_reduce_fminimumnum:
+    case llvm::Intrinsic::vector_reduce_fmaximumnum: {
       PARSE_UNOP();
       addNoundefAssumes(i, {val});
       FpUnaryReductionOp::Op op;
@@ -950,6 +952,12 @@ public:
       case llvm::Intrinsic::vector_reduce_fmax:     op = FpUnaryReductionOp::FMax; break;
       case llvm::Intrinsic::vector_reduce_fminimum: op = FpUnaryReductionOp::FMinimum; break;
       case llvm::Intrinsic::vector_reduce_fmaximum: op = FpUnaryReductionOp::FMaximum; break;
+      case llvm::Intrinsic::vector_reduce_fminimumnum:
+        op = FpUnaryReductionOp::FMinimumnum;
+        break;
+      case llvm::Intrinsic::vector_reduce_fmaximumnum:
+        op = FpUnaryReductionOp::FMaximumnum;
+        break;
       default: UNREACHABLE();
       }
       ret = make_unique<FpUnaryReductionOp>(*ty, value_name(i), *val, op,
@@ -1023,9 +1031,9 @@ public:
       switch (i.getIntrinsicID()) {
       case llvm::Intrinsic::copysign:                         op = FpBinOp::CopySign; break;
       case llvm::Intrinsic::minnum:
-      case llvm::Intrinsic::experimental_constrained_minnum:  op = FpBinOp::FMin; break;
+      case llvm::Intrinsic::experimental_constrained_minnum:  op = FpBinOp::FMinnum; break;
       case llvm::Intrinsic::maxnum:
-      case llvm::Intrinsic::experimental_constrained_maxnum:  op = FpBinOp::FMax; break;
+      case llvm::Intrinsic::experimental_constrained_maxnum:  op = FpBinOp::FMaxnum; break;
       case llvm::Intrinsic::minimum:
       case llvm::Intrinsic::experimental_constrained_minimum: op = FpBinOp::FMinimum; break;
       case llvm::Intrinsic::maximum:
@@ -1245,14 +1253,9 @@ public:
       auto ty = llvm_type2alive(i.getType());
       if (!ty)
         return error(i);
-      llvm::Constant *constant;
-      if (ty->bits() < 32 && (config::vscale_value >> ty->bits()) != 0)
-        constant = llvm::PoisonValue::get(i.getType());
-      else
-        constant = llvm::ConstantInt::get(i.getType(), config::vscale_value);
-      auto val = get_operand(constant);
-      if (!val)
-        return error(i);
+      auto vscale = make_unique<VScaleConst>(*ty);
+      auto *val = vscale.get();
+      alive_fn->addConstant(std::move(vscale));
       ret = make_unique<UnaryOp>(*ty, value_name(i), *val, UnaryOp::Copy);
       break;
     }
@@ -1298,12 +1301,8 @@ public:
     }
     case llvm::Intrinsic::vector_reverse: {
       PARSE_UNOP();
-      unsigned n = ty->getAsAggregateType()->numElementsConst();
-      vector<unsigned> mask;
-      for (unsigned j = 0; j < n; ++j)
-        mask.push_back(n - 1 - j);
       ret = make_unique<ShuffleVector>(*ty, value_name(i), *val, *val,
-                                       std::move(mask));
+                                       vector<unsigned>(), true);
       break;
     }
     case llvm::Intrinsic::vector_splice_left:
@@ -1424,12 +1423,8 @@ public:
 
   RetTy visitShuffleVectorInst(llvm::ShuffleVectorInst &i) {
     PARSE_BINOP();
-    vector<unsigned> mask;
-
-    unsigned replicate = i.getType()->isScalableTy() ? config::vscale_value : 1;
     auto sm = i.getShuffleMask();
-    for (unsigned j = 0; j < replicate; ++j)
-      mask.insert(mask.end(), sm.begin(), sm.end());
+    vector<unsigned> mask(sm.begin(), sm.end());
     return
       make_unique<ShuffleVector>(*ty, value_name(i), *a, *b, std::move(mask));
   }

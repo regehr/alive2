@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.10)
+
+# de-duplicate libraries on link lines when the linker doesn't need repeats
+if (POLICY CMP0156)
+  cmake_policy(SET CMP0156 NEW)
+endif()
+
 include(ProcessorCount)
 
 project(Alive2)
@@ -284,7 +290,7 @@ add_custom_target("check"
                  )
 
 if (BUILD_TV)
-  add_dependencies("check" "alive-tv" "quick-fuzz" "tv")
+  add_dependencies("check" "alive-tv" "alive-exec" "quick-fuzz" "tv")
 endif()
 
 # EXTERNAL_PROJECTS option that works analogous to LLVM's LLVM_EXTERNAL_PROJECTS option
