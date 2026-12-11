@@ -1473,6 +1473,25 @@ expr Memory::mk_block_val_array(unsigned bid) const {
                     expr::mkUInt(0, Byte::bitsByte()));
 }
 
+// Assembly has no poison: uninitialized memory holds arbitrary values, chosen
+// independently per byte. These are fresh target-side variables, so the
+// target must be correct for every choice.
+expr Memory::mkAsmUninitBlockVal(bool single_byte) const {
+  assert(isAsmMode());
+  expr byte_ty = expr::mkUInt(0, bits_byte);
+  auto mk_byte = [&](expr &&v) {
+    return Byte(*this, StateValue(std::move(v), true), 0, 0)();
+  };
+
+  if (single_byte)
+    return mk_byte(state->getFreshNondetVar("uninit", byte_ty));
+
+  expr offset = expr::mkQVar(0, Pointer::bitsShortOffset());
+  expr arr = state->getFreshNondetVar("uninit",
+    expr::mkArray("uninit", expr::mkUInt(0, offset), byte_ty));
+  return expr::mkLambda(offset, "#offset", mk_byte(arr.load(offset)));
+}
+
 static expr mk_liveness_array() {
   if (!num_nonlocals)
     return {};
@@ -1587,11 +1606,18 @@ Memory::Memory(State &state)
 
   // initialize all local blocks as non-pointer, poison value
   // This is okay because loading a pointer as non-pointer is also poison.
+  // In asm mode there's no poison, so they hold arbitrary integer bytes.
   if (numLocals() > 0) {
-    auto poison_array
-      = expr::mkConstArray(expr::mkUInt(0, Pointer::bitsShortOffset()),
-                           Byte::mkPoisonByte(*this)());
-    local_block_val.resize(numLocals(), {std::move(poison_array), DATA_NONE});
+    if (isAsmMode()) {
+      for (unsigned i = 0, e = numLocals(); i != e; ++i)
+        local_block_val.emplace_back(mkAsmUninitBlockVal(false), DATA_INT);
+    } else {
+      auto poison_array
+        = expr::mkConstArray(expr::mkUInt(0, Pointer::bitsShortOffset()),
+                             Byte::mkPoisonByte(*this)());
+      local_block_val.resize(numLocals(),
+                             {std::move(poison_array), DATA_NONE});
+    }
 
     // all local blocks are dead in the beginning
     local_block_liveness = expr::mkUInt(0, numLocals());
@@ -2320,7 +2346,8 @@ Memory::alloc(const expr *size, uint64_t align, BlockKind blockKind,
 
   if (Pointer(*this, bid, is_local).isBlkSingleByte()) {
     if (is_local)
-      local_block_val[bid].val = Byte::mkPoisonByte(*this)();
+      local_block_val[bid].val = isAsmMode() ? mkAsmUninitBlockVal(true)
+                                             : Byte::mkPoisonByte(*this)();
     else
       non_local_block_val[bid].val = mk_block_val_array(bid);
   }
@@ -2355,11 +2382,23 @@ void Memory::startLifetime(const StateValue &ptr) {
     if (cond.isFalse())
       continue;
     auto &blk = local_block_val[i];
-    blk.val =
-        mk_block_if(cond, Byte::mkPoisonByte(*this)(), std::move(blk.val));
-    if (cond.isTrue()) {
-      blk.undef.clear();
-      blk.type = DATA_NONE;
+    if (isAsmMode()) {
+      bool single_byte = Pointer(*this, i, true).isBlkSingleByte();
+      blk.val = mk_block_if(cond, mkAsmUninitBlockVal(single_byte),
+                            std::move(blk.val));
+      if (cond.isTrue()) {
+        blk.undef.clear();
+        blk.type = DATA_INT;
+      } else {
+        blk.type |= DATA_INT;
+      }
+    } else {
+      blk.val =
+          mk_block_if(cond, Byte::mkPoisonByte(*this)(), std::move(blk.val));
+      if (cond.isTrue()) {
+        blk.undef.clear();
+        blk.type = DATA_NONE;
+      }
     }
   }
 }
