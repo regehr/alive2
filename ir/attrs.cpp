@@ -124,6 +124,8 @@ ostream& operator<<(ostream &os, const FnAttrs &attr) {
     os << " noalias";
   if (attr.has(FnAttrs::WillReturn))
     os << " willreturn";
+  if (attr.has(FnAttrs::Speculatable))
+    os << " speculatable";
   if (attr.has(FnAttrs::DereferenceableOrNull))
     os << " dereferenceable_or_null(" << attr.derefOrNullBytes << ')';
   if (attr.has(FnAttrs::NullPointerIsValid))
@@ -465,6 +467,13 @@ StateValue ParamAttrs::encode(State &s, StateValue &&val, const Type &ty,
 void FnAttrs::inferImpliedAttributes() {
   if (!mem.canWriteSomething())
     set(NoFree);
+}
+
+// speculatable alone doesn't imply that the function returns, since a
+// side-effect-free infinite loop isn't UB, so willreturn is required too
+bool FnAttrs::isPureSpeculatable() const {
+  return has(Speculatable) && has(WillReturn) && !mem.canReadSomething() &&
+         !mem.canWriteSomething();
 }
 
 pair<expr,expr>

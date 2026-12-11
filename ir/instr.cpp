@@ -2900,6 +2900,34 @@ StateValue FnCall::toSMT(State &s) const {
     return {};
   }
 
+  // A speculatable, willreturn function that doesn't access memory is a
+  // total function of its arguments, and source and target call the same
+  // one. LLVM may call it with arguments the source never used, so model it
+  // as an uninterpreted function shared by both, rather than requiring each
+  // target call to match a source call.
+  if (!ptr && !ret_arg_ty && attrs.isPureSpeculatable() &&
+      ptr_inputs.empty() && !hasPtr(getType())) {
+    vector<expr> uf_args;
+    for (auto &in : inputs) {
+      // all poison values are passed the same way
+      uf_args.emplace_back(
+        expr::mkIf(in.non_poison, in.value, expr::mkUInt(0, in.value)));
+      uf_args.emplace_back(in.non_poison);
+    }
+    // the callee sees concrete values: undef inputs are resolved here, like
+    // in freeze, so that uses of the result don't each re-pick them
+    s.resetUndefVars();
+    auto name = "#speculatable_" + getMangledName(false);
+    if (isVoid())
+      return {};
+    auto dummy = getType().getDummyValue(true);
+    StateValue ret(expr::mkUF(name, uf_args, dummy.value),
+                   attrs.has(FnAttrs::NoUndef)
+                     ? std::move(dummy.non_poison)
+                     : expr::mkUF(name + "#np", uf_args, dummy.non_poison));
+    return pack_return(s, getType(), std::move(ret), attrs, args);
+  }
+
   auto ret = s.addFnCall(getMangledName(ptr != nullptr), std::move(inputs),
                          std::move(ptr_inputs), getType(), std::move(ret_val),
                          ret_arg_ty, std::move(ret_vals), attrs, indirect_hash);

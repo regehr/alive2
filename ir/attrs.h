@@ -138,7 +138,7 @@ public:
                    NullPointerIsValid = 1 << 11,
                    AllocSize = 1 << 12, ZeroExt = 1<<13,
                    SignExt = 1<<14, NoFPClass = 1<<15, Asm = 1<<16,
-                   NoFreeObj = 1<<17 };
+                   NoFreeObj = 1<<17, Speculatable = 1<<18 };
 
   FnAttrs(unsigned bits = None) : bits(bits) {}
 
@@ -163,6 +163,10 @@ public:
   bool isAlloc() const { return allockind != 0 || has(AllocSize); }
 
   void inferImpliedAttributes();
+
+  // speculatable, willreturn, and memory(none): a total function of its
+  // arguments, the same one in source and target
+  bool isPureSpeculatable() const;
 
   std::pair<smt::expr,smt::expr>
   computeAllocSize(State &s,
