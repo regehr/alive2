@@ -11,9 +11,9 @@ void arm2llvm::lift_adrp() {
 }
 
 void arm2llvm::lift_movk(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto dest = readFromOperand(1);
-  auto lhs = readFromOperand(2);
+  auto lhs = readFromOperand(2, size);
   lhs = regShift(lhs, getImm(3));
 
   uint64_t bitmask;
@@ -39,7 +39,7 @@ void arm2llvm::lift_movn() {
   assert(CurInst->getOperand(1).isImm());
   assert(CurInst->getOperand(2).isImm());
 
-  auto lhs = readFromOperand(1);
+  auto lhs = readFromOperand(1, getOperandRegSize(0));
   lhs = regShift(lhs, getImm(2));
   auto not_lhs = createNot(lhs);
 
@@ -49,7 +49,7 @@ void arm2llvm::lift_movn() {
 void arm2llvm::lift_movz(unsigned opcode) {
   assert(CurInst->getOperand(0).isReg());
   assert(CurInst->getOperand(1).isImm());
-  auto op = readFromOperand(1);
+  auto op = readFromOperand(1, getOperandRegSize(0));
   updateOutputReg(regShift(op, getImm(2)));
 }
 

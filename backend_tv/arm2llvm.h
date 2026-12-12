@@ -98,8 +98,6 @@ public:
   std::tuple<llvm::Value *, llvm::Value *, llvm::Value *, llvm::Value *>
   splitImmNZCV(uint64_t imm_flags);
 
-  bool disjoint(const std::set<int> &a, const std::set<int> &b);
-
   enum ExtendType { SXTB, SXTH, SXTW, SXTX, UXTB, UXTH, UXTW, UXTX };
 
   // Follows the "Library pseudocode for aarch64/instrs/extendreg/ExtendReg"
@@ -203,11 +201,15 @@ public:
 
   llvm::Value *readInputReg(int idx);
 
-  // FIXME: stop using this -- instructions should know what they're loading
-  // FIXME: then remove getInstSize!
-  // TODO: make it so that lshr generates code on register lookups
-  // some instructions make use of this, and the semantics need to be
-  // worked out
+  // the width, in bits, of the register that operand idx names
+  unsigned getOperandRegSize(int idx);
+
+  // read operand idx. without a size, a register is read at its own width
+  // (32 bits for W5, 64 for D5) and an immediate is an error, since it has
+  // no width of its own. with a size, an immediate is materialized at that
+  // width, and a register is read from its backing storage and truncated
+  // to 32 bits if size is 32, or to 64 bits if size is 64 and the backing
+  // register is 128 bits wide
   llvm::Value *readFromOperand(int idx, unsigned size = 0);
 
   llvm::Value *readFromFPOperand(int idx, unsigned size);
@@ -222,12 +224,6 @@ public:
 
   static const std::set<int> s_flag;
 
-  static const std::set<int> instrs_32;
-
-  static const std::set<int> instrs_64;
-
-  static const std::set<int> instrs_128;
-
   bool has_s(int instr);
 
   // decodeBitMasks - Decode a logical immediate value in the form
@@ -237,8 +233,6 @@ public:
   //
   // WARNING: tmask is untested
   std::pair<uint64_t, uint64_t> decodeBitMasks(uint64_t val, unsigned regSize);
-
-  unsigned getInstSize(int instr);
 
   // from getShiftType/getShiftValue:
   // https://github.com/llvm/llvm-project/blob/93d1a623cecb6f732db7900baf230a13e6ac6c6a/llvm/lib/Target/AArch64/MCTargetDesc/AArch64AddressingModes.h#L74

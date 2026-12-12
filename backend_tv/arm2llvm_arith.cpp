@@ -8,7 +8,7 @@ using namespace llvm;
 void arm2llvm::lift_udiv(unsigned opcode) {
   // can't directly lift ARM udiv to LLVM udiv because the latter
   // is UB for divide by zero
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto zero = getUnsignedIntConst(0, size);
   auto lhs = readFromOperand(1);
   auto rhs = readFromOperand(2);
@@ -19,7 +19,7 @@ void arm2llvm::lift_udiv(unsigned opcode) {
 void arm2llvm::lift_sdiv(unsigned opcode) {
   // can't directly lift ARM sdiv to LLVM sdiv because the latter
   // is UB for divide by zero and INT_MIN / -1
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto zero = getUnsignedIntConst(0, size);
   auto lhs = readFromOperand(1);
   auto rhs = readFromOperand(2);
@@ -127,14 +127,17 @@ void arm2llvm::lift_smaddl() {
 }
 
 void arm2llvm::lift_umadd(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  // UMADDL: Unsigned Multiply-Add Long multiplies two 32-bit register
+  // values, adds a 64-bit register value, and writes the result to the
+  // 64-bit destination register
+  auto ty = getIntTy(getOperandRegSize(0));
   auto mul_lhs = readFromOperand(1);
   auto mul_rhs = readFromOperand(2);
   auto addend = readFromOperand(3);
 
-  auto lhs_masked = createAnd(mul_lhs, getUnsignedIntConst(0xffffffffUL, size));
-  auto rhs_masked = createAnd(mul_rhs, getUnsignedIntConst(0xffffffffUL, size));
-  auto mul = createMul(lhs_masked, rhs_masked);
+  auto lhs_ext = createZExt(mul_lhs, ty);
+  auto rhs_ext = createZExt(mul_rhs, ty);
+  auto mul = createMul(lhs_ext, rhs_ext);
   auto add = createAdd(mul, addend);
   updateOutputReg(add);
 }
@@ -159,7 +162,7 @@ void arm2llvm::lift_add(unsigned opcode) {
   case AArch64::ADDSWrx:
   case AArch64::ADDXrx:
   case AArch64::ADDSXrx: {
-    auto size = getInstSize(opcode);
+    auto size = getOperandRegSize(0);
     auto ty = getIntTy(size);
     auto extendImm = getImm(3);
     auto extendType = ((extendImm >> 3) & 0x7);
@@ -190,7 +193,8 @@ void arm2llvm::lift_add(unsigned opcode) {
     break;
   }
   default:
-    b = readFromOperand(2);
+    // operand 2 is a register, an immediate, or a symbol (PC-relative)
+    b = readFromOperand(2, getOperandRegSize(0));
     b = regShift(b, getImm(3));
     if (b->getType()->isPointerTy()) {
       // This control path is for PC-Relative addressing.
@@ -266,7 +270,7 @@ void arm2llvm::lift_adc_sbc(unsigned opcode) {
 // unsigned extensions, we can use 8 << (extendType & 0x3) to calculate
 // the extension's byte size
 void arm2llvm::lift_sub(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto ty = getIntTy(size);
   assert(CurInst->getNumOperands() == 4); // dst, lhs, rhs, shift amt
   assert(CurInst->getOperand(3).isImm());
@@ -307,7 +311,8 @@ void arm2llvm::lift_sub(unsigned opcode) {
     break;
   }
   default:
-    b = readFromOperand(2);
+    // operand 2 is a register or an immediate
+    b = readFromOperand(2, size);
     b = regShift(b, getImm(3));
   }
 

@@ -68,7 +68,7 @@ void arm2llvm::lift_rev64_6() {
 void arm2llvm::lift_rev32(unsigned opcode) {
   // REV16Wr: Reverse bytes of 32 bit value in 16-bit half-words.
   // REV32Xr: Reverse bytes of 64 bit value in 32-bit words.
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto val = readFromOperand(1);
 
   // Reversing all of the bytes, then performing a rotation by half the
@@ -82,7 +82,7 @@ void arm2llvm::lift_rev32(unsigned opcode) {
 
 void arm2llvm::lift_rev16(unsigned opcode) {
   // REV16Xr: Reverse bytes of 64 bit value in 16-bit half-words.
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto val = readFromOperand(1);
   auto first_part = createMaskedShl(val, getUnsignedIntConst(8, size));
   auto first_part_and =
@@ -165,7 +165,7 @@ void arm2llvm::lift_ror() {
 void arm2llvm::lift_extr() {
   auto op1 = readFromOperand(1);
   auto op2 = readFromOperand(2);
-  auto shift = readFromOperand(3);
+  auto shift = readFromOperand(3, getOperandRegSize(0));
   auto result = createFShr(op1, op2, shift);
   updateOutputReg(result);
 }
@@ -179,7 +179,7 @@ void arm2llvm::lift_orrr() {
 }
 
 void arm2llvm::lift_orri(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto lhs = readFromOperand(1);
   auto imm = getImm(2);
   auto [wmask, _] = decodeBitMasks(imm, size);
@@ -188,7 +188,7 @@ void arm2llvm::lift_orri(unsigned opcode) {
 }
 
 void arm2llvm::lift_bfm(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto dst = readFromOperand(1);
   auto src = readFromOperand(2);
 
@@ -237,7 +237,7 @@ void arm2llvm::lift_bfm(unsigned opcode) {
 }
 
 void arm2llvm::lift_ubfm(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto src = readFromOperand(1);
   auto immr = getImm(2);
   auto imms = getImm(3);
@@ -335,7 +335,7 @@ void arm2llvm::lift_eorr() {
 }
 
 void arm2llvm::lift_eori(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   assert(CurInst->getNumOperands() == 3); // dst, src, imm
   assert(CurInst->getOperand(1).isReg() && CurInst->getOperand(2).isImm());
 
@@ -355,7 +355,7 @@ void arm2llvm::lift_sbfm(unsigned opcode) {
   auto i8 = getIntTy(8);
   auto i16 = getIntTy(16);
   auto i32 = getIntTy(32);
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto ty = getIntTy(size);
   auto src = readFromOperand(1);
   auto immr = getImm(2);
@@ -435,7 +435,7 @@ void arm2llvm::lift_sbfm(unsigned opcode) {
 }
 
 void arm2llvm::lift_and(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   Value *rhs = nullptr;
   if (CurInst->getOperand(2).isImm()) {
     auto [wmask, _] = decodeBitMasks(getImm(2), size);
@@ -464,7 +464,7 @@ void arm2llvm::lift_and(unsigned opcode) {
 }
 
 void arm2llvm::lift_asrv(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto a = readFromOperand(1);
   auto b = readFromOperand(2);
 

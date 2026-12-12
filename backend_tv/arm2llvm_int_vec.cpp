@@ -683,7 +683,10 @@ void arm2llvm::lift_vec_binop(unsigned opcode) {
   }
   }
   auto a = readFromOperand(1, op1Size);
-  auto b = readFromOperand(2);
+  // operand 2 is a register or a shift amount, which is materialized at the
+  // width of operand 1
+  auto b = readFromOperand(
+      2, CurInst->getOperand(2).isImm() ? getOperandRegSize(1) : 0);
   bool elementWise = false;
   bool splatImm2 = false;
   extKind ext = extKind::None;
@@ -1552,7 +1555,7 @@ void arm2llvm::lift_cm(unsigned opcode) {
   case AArch64::CMLTv4i32rz:
   case AArch64::CMLTv8i16rz:
   case AArch64::CMLTv8i8rz:
-    b = getUnsignedIntConst(0, getInstSize(opcode));
+    b = getUnsignedIntConst(0, getOperandRegSize(0));
     break;
   case AArch64::CMEQv1i64:
   case AArch64::CMEQv16i8:
@@ -1831,7 +1834,7 @@ void arm2llvm::lift_cm(unsigned opcode) {
   case AArch64::CMTSTv8i8: {
     auto *tmp = createAnd(a, b);
     auto *zero =
-        createBitCast(getUnsignedIntConst(0, getInstSize(opcode)), vTy);
+        createBitCast(getUnsignedIntConst(0, getOperandRegSize(0)), vTy);
     res = createICmp(ICmpInst::Predicate::ICMP_NE, tmp, zero);
     break;
   }

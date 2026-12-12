@@ -8,7 +8,7 @@ using namespace llvm;
 
 void arm2llvm::lift_tbz(unsigned opcode) {
   auto i1 = getIntTy(1);
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   auto operand = readFromOperand(0);
   assert(operand != nullptr && "operand is null");
   auto bit_pos = getImm(1);

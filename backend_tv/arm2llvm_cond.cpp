@@ -6,7 +6,7 @@ using namespace lifter;
 using namespace llvm;
 
 void arm2llvm::lift_csinc(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   assert(CurInst->getOperand(1).isReg() && CurInst->getOperand(2).isReg());
   assert(CurInst->getOperand(3).isImm());
 
@@ -23,7 +23,7 @@ void arm2llvm::lift_csinc(unsigned opcode) {
 }
 
 void arm2llvm::lift_csinv_csneg(unsigned opcode) {
-  auto size = getInstSize(opcode);
+  auto size = getOperandRegSize(0);
   // csinv dst, a, b, cond
   // if (cond) a else ~b
   assert(CurInst->getNumOperands() == 4); // dst, lhs, rhs, cond
@@ -53,7 +53,7 @@ void arm2llvm::lift_csinv_csneg(unsigned opcode) {
 
 void arm2llvm::lift_ccmn() {
   auto a = readFromOperand(0);
-  auto b = readFromOperand(1);
+  auto b = readFromOperand(1, getOperandRegSize(0));
   auto nzcv = getImm(2);
   auto cond_val_imm = getImm(3);
 
@@ -74,7 +74,7 @@ void arm2llvm::lift_ccmp(unsigned opcode) {
   assert(CurInst->getNumOperands() == 4);
 
   auto lhs = readFromOperand(0);
-  auto imm_rhs = readFromOperand(1);
+  auto imm_rhs = readFromOperand(1, getOperandRegSize(0));
 
   if (!lhs || !imm_rhs)
     visitError();
