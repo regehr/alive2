@@ -832,7 +832,7 @@ void mc2llvm::liftInst(MCInst &I) {
   llvm::raw_string_ostream ss{sss};
   I.dump_pretty(ss, InstPrinter);
   debug() << sss << " = " << std::flush;
-  if (debugOut && I.getOpcode() != sentinelNOP()) {
+  if (debugOut) {
     InstPrinter->printInst(&I, 100, "", *STI.get(), outs());
     outs().flush();
   }
@@ -897,7 +897,7 @@ void mc2llvm::parseAssembly() {
   MCCtx->setObjectFileInfo(MCOFI);
 
   Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), *InstPrinter,
-                                       *MRI, sentinelNOP(), lineMap, out);
+                                       *MRI, lineMap, out);
   Str->setUseAssemblerInfoForParsing(true);
   Str->rejectDataInCode = inlineAsmMode;
 
@@ -919,7 +919,6 @@ void mc2llvm::parseAssembly() {
     exit(-1);
   }
 
-  Str->removeEmptyBlocks();
   Str->checkEntryBlock(branchInst());
   Str->generateSuccessors();
 }
@@ -951,7 +950,7 @@ void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
 
   // A final conditional branch has no modeled destination for its untaken
   // path. A single successor must not make both outcomes take the branch.
-  if (MCBB == &Str->MF.BBs.back() &&
+  if (MCBB == &Str->MF.BBs.back() && !mc_instrs.empty() &&
       IA->isConditionalBranch(mc_instrs.back()))
     fallthroughBlocks.insert(LLVMBB);
 

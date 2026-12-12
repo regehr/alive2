@@ -63,10 +63,6 @@ unsigned riscv2llvm::branchInst() {
   return RISCV::C_J;
 }
 
-unsigned riscv2llvm::sentinelNOP() {
-  return RISCV::C_NOP_HINT;
-}
-
 MCRegister riscv2llvm::stackPointerReg() {
   return RISCV::X2;
 }

@@ -140,8 +140,6 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *checkIntegerABI(llvm::Value *V, llvm::Type *ty, bool isSExt,
                              bool isZExt);
 
-  unsigned sentinelNOP() override;
-
   llvm::MCRegister stackPointerReg() override;
   llvm::MCRegister framePointerReg() override;
   std::optional<std::pair<int64_t, int64_t>>

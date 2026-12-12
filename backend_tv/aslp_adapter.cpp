@@ -60,9 +60,6 @@ optional<aslp::opcode_t> arm_aslp_adapter::getArmOpcode(const MCInst &I) {
   SmallVector<MCFixup> Fixups{};
   SmallVector<char> Code{};
 
-  if (I.getOpcode() == L.sentinelNOP())
-    return nullopt;
-
   L.MCE->encodeInstruction(I, Code, Fixups, *L.STI.get());
 
   // do not hand any instructions with relocation fixups to aslp
@@ -84,8 +81,7 @@ bool lifter::tryLiftWithASLP(arm2llvm &L, MCInst &I, StringRef instStr) {
 
   auto a64Opcode = adapter.getArmOpcode(I);
   if (!a64Opcode) {
-    // arm opcode translation failed, possibly SentinelNOP. continue with
-    // classic.
+    // arm opcode translation failed. continue with classic.
     *L.out << "... arm opnum failed: " << instStr.str() << '\n';
     return false;
   }

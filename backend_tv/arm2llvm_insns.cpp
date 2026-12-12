@@ -49,12 +49,6 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::NOP:
     break;
 
-  // we're abusing this opcode as the sentinel for basic blocks,
-  // shouldn't be a problem
-  case AArch64::SEH_Nop:
-    assert(AArch64::SEH_Nop == sentinelNOP());
-    break;
-
   case AArch64::BRK:
     // FIXME -- look at the argument and emit ubsan_trap if appropriate
     createTrap();

@@ -177,13 +177,9 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   if (lab == ".Lfunc_end0")
     FunctionEnded = true;
   if (!FunctionEnded) {
+    // the block may stay empty, e.g. when another label follows at once;
+    // an empty block just falls through to the next one
     curBB = MF.addBlock(lab);
-    MCInst nop;
-    // subsequent logic can be a bit simpler if we assume each BB
-    // contains at least one instruction. might need to revisit this
-    // later on.
-    nop.setOpcode(SentinelNOP);
-    curBB->addInstBegin(std::move(nop));
     prev_line = ASMLine::label;
   }
 }
@@ -196,9 +192,10 @@ void MCStreamerWrapper::generateSuccessors() {
     if (i < MF.BBs.size() - 1)
       next_bb_ptr = &MF.BBs[i + 1];
 
+    // an empty block falls through
     if (cur_bb.empty()) {
-      debug() << "generateSuccessors, encountered basic block with 0 instructions"
-           << '\n';
+      if (next_bb_ptr)
+        cur_bb.addSucc(next_bb_ptr);
       continue;
     }
     auto &last_mc_instr = cur_bb.getInstrs().back();

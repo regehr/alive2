@@ -1285,12 +1285,6 @@ public:
    */
   virtual unsigned branchInst() = 0;
   /*
-   * return a nop opcode for this platform that is expected to not be
-   * otherwise used by lifted programs; we'll use this internally to
-   * artifically ensure there are not empty BBs
-   */
-  virtual unsigned sentinelNOP() = 0;
-  /*
    * exit unless this function's calling convention is supported
    */
   virtual void checkCallingConv(llvm::Function *fn) = 0;

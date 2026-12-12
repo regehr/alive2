@@ -142,7 +142,6 @@ private:
   bool FunctionEnded = false;
   unsigned curDebugLine = 0;
   std::vector<RODataItem> curROData;
-  unsigned SentinelNOP;
   std::unordered_map<unsigned, llvm::Instruction *> &lineMap;
   std::ostream *out;
 
@@ -204,10 +203,9 @@ public:
 
   MCStreamerWrapper(llvm::MCContext &Context, const llvm::MCInstrAnalysis &IA,
                     llvm::MCInstPrinter &InstPrinter, llvm::MCRegisterInfo &MRI,
-                    unsigned SentinelNOP,
                     std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
                     std::ostream *out)
-      : MCStreamer{Context}, IA{IA}, SentinelNOP{SentinelNOP}, lineMap{lineMap},
+      : MCStreamer{Context}, IA{IA}, lineMap{lineMap},
         out{out} {}
 
   void addConstant() {
@@ -388,11 +386,6 @@ public:
 
   // Fill in the CFG
   void generateSuccessors();
-
-  // Remove empty basic blocks, including .Lfunc_end
-  void removeEmptyBlocks() {
-    erase_if(MF.BBs, [](MCBasicBlock bb) { return bb.empty(); });
-  }
 };
 
 } // end namespace lifter

@@ -271,8 +271,6 @@ public:
   void checkArgSupport(llvm::Argument &arg) override;
   void checkTypeSupport(llvm::Type *ty) override;
 
-  unsigned sentinelNOP() override;
-
   void lift(llvm::MCInst &I) override;
   void lift_add(unsigned opcode);
   void lift_adc_sbc(unsigned opcode);
