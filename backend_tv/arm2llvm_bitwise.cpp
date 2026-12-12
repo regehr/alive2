@@ -269,11 +269,8 @@ void arm2llvm::lift_ubfm() {
   }
 
   // UBFX
-  // FIXME: this requires checking if UBFX is preferred.
-  // For now, assume this is always UBFX
-  // we mask from lsb to lsb + width and then perform a logical shift right
-  auto width = imms + 1;
-  auto mask = ((uint64_t)1 << width) - 1;
+  auto topBits = imms + 1;
+  auto mask = ((uint64_t)1 << topBits) - 1;
   auto pos = immr;
 
   auto masked = createAnd(src, getUnsignedIntConst(mask, size));
@@ -398,17 +395,16 @@ void arm2llvm::lift_sbfm() {
     return;
   }
 
-  // FIXME: this requires checking if SBFX is preferred.
-  // For now, assume this is always SBFX
-  auto width = imms + 1;
-  auto mask = ((uint64_t)1 << width) - 1;
+  // SBFX
+  auto topBits = imms + 1;
+  auto mask = ((uint64_t)1 << topBits) - 1;
   auto pos = immr;
 
   auto masked = createAnd(src, getUnsignedIntConst(mask, size));
   auto l_shifted =
-      createRawShl(masked, getUnsignedIntConst(size - width, size));
-  auto shifted_res =
-      createRawAShr(l_shifted, getUnsignedIntConst(size - width + pos, size));
+      createRawShl(masked, getUnsignedIntConst(size - topBits, size));
+  auto shifted_res = createRawAShr(
+      l_shifted, getUnsignedIntConst(size - topBits + pos, size));
   updateOutputReg(shifted_res);
 }
 
