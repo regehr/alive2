@@ -316,13 +316,7 @@ void arm2llvm::lift_eori() {
 
   auto a = readFromOperand(1);
   auto [wmask, _] = decodeBitMasks(getImm(2), size);
-  auto imm_val =
-      getUnsignedIntConst(wmask,
-                          size); // FIXME, need to decode immediate val
-  if (!a || !imm_val)
-    visitError();
-
-  auto res = createXor(a, imm_val);
+  auto res = createXor(a, getUnsignedIntConst(wmask, size));
   updateOutputReg(res);
 }
 
