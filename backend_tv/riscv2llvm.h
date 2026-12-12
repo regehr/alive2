@@ -93,12 +93,6 @@ class riscv2llvm final : public mc2llvm {
 
   void updateOutputReg(llvm::Value *V, bool SExt = false) override;
 
-  llvm::Value *makeLoadWithOffset(llvm::Value *base, llvm::Value *offset,
-                                  int size) override;
-
-  llvm::Value *getIndexedElement(unsigned idx, unsigned eltSize,
-                                 unsigned reg) override;
-
   void doCall(llvm::FunctionCallee FC, llvm::CallInst *llvmCI,
               const std::string &calleeName) override;
   void doIndirectCall();
@@ -163,10 +157,6 @@ class riscv2llvm final : public mc2llvm {
   void checkArgSupport(llvm::Argument &arg) override;
   void checkTypeSupport(llvm::Type *ty) override;
 
-  bool isGOT(uint16_t spec) override {
-    assert(false);
-  }
-
   // Returns bitWidth corresponding the registers
   unsigned getRegSize(unsigned Reg);
 
@@ -175,6 +165,15 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *readFromFPReg(unsigned Reg, llvm::Type *ty);
   llvm::Value *isNaNBoxed(unsigned Reg, unsigned width);
   llvm::Value *readFPABIReg(unsigned Reg, llvm::Type *ty);
+  // read register operand idx: an x register as an i64, or an f register
+  // as an FP value of the register's own width (32 bits for fa0 in
+  // fadd.s, 64 for fa0 in fadd.d). an f register is checked for NaN-boxing,
+  // and an improperly boxed value reads as the canonical NaN, unless
+  // checkNaNBox is false, as for the transfer instructions
+  llvm::Value *readFromRegOperand(int idx);
+  llvm::Value *readFromFPRegOperand(int idx, bool checkNaNBox = true);
+  // the same, read as type ty; this is for narrow stores, pointers, and
+  // the .vf vector instructions, whose f register is read at SEW
   llvm::Value *readFromRegOperand(int idx, llvm::Type *ty);
   llvm::Value *readFromFPRegOperand(int idx, llvm::Type *ty,
                                     bool checkNaNBox = true);

@@ -75,7 +75,7 @@ public:
   std::tuple<llvm::Value *, int> getParamsLoadImmed();
 
   llvm::Value *makeLoadWithOffset(llvm::Value *base, llvm::Value *offset,
-                                  int size) override;
+                                  int size);
 
   llvm::Value *makeLoadWithOffset(llvm::Value *base, int offset, unsigned size);
 
@@ -90,7 +90,7 @@ public:
     return CCAssigner::Target::AArch64;
   }
 
-  bool isGOT(uint16_t spec) override;
+  bool isGOT(uint16_t spec);
 
   std::tuple<llvm::Value *, llvm::Value *, llvm::Value *, llvm::Value *>
   FPCompare(llvm::Value *a, llvm::Value *b);
@@ -173,7 +173,7 @@ public:
                                       bool isSigned);
 
   llvm::Value *getIndexedElement(unsigned idx, unsigned eltSize,
-                                 unsigned reg) override;
+                                 unsigned reg);
 
   llvm::Value *getIndexedFPElement(unsigned idx, unsigned eltSize,
                                    unsigned reg);

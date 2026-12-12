@@ -619,17 +619,6 @@ void riscv2llvm::updateOutputReg(Value *V, bool SExt) {
   }
 }
 
-Value *riscv2llvm::makeLoadWithOffset(Value *base, Value *offset, int size) {
-  assert(false);
-  return nullptr;
-}
-
-Value *riscv2llvm::getIndexedElement(unsigned idx, unsigned eltSize,
-                                     unsigned reg) {
-  assert(false);
-  return nullptr;
-}
-
 vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
                                        const CallInst &llvmCI) {
   debug() << "entering marshallArgs()\n";
@@ -922,6 +911,17 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   } else {
     assert(retTy->isVoidTy());
   }
+}
+
+Value *riscv2llvm::readFromRegOperand(int idx) {
+  return readFromRegOperand(idx, getIntTy(64));
+}
+
+Value *riscv2llvm::readFromFPRegOperand(int idx, bool checkNaNBox) {
+  auto &op = CurInst->getOperand(idx);
+  assert(op.isReg());
+  return readFromFPRegOperand(idx, getFPType(getRegSize(op.getReg())),
+                              checkNaNBox);
 }
 
 Value *riscv2llvm::readFromRegOperand(int idx, Type *ty) {
@@ -1366,7 +1366,7 @@ Value *riscv2llvm::getPointerOperand() {
   if (CurInst->getOperand(2).isImm()) {
     auto imm = readFromImmOperand(2, 12, 64);
     return createGEP(getIntTy(8),
-                     readFromRegOperand(1, PointerType::get(Ctx, 0)), {imm},
+                     readPtrFromRegOperand(1), {imm},
                      nextName());
   }
 

@@ -373,9 +373,8 @@ void riscv2llvm::liftVMemAccess(VAddrMode mode, unsigned EEW, unsigned nf,
   auto active = createActiveMask(mask, n);
   auto activeBits = createBitCast(active, getIntTy(n));
 
-  auto i64ty = getIntTy(64);
-  auto base = readFromRegOperand(1, PointerType::get(Ctx, 0));
-  Value *stride = mode == VAddrMode::Strided ? readFromRegOperand(2, i64ty)
+  auto base = readPtrFromRegOperand(1);
+  Value *stride = mode == VAddrMode::Strided ? readFromRegOperand(2)
                                              : nullptr;
   Value *offsets = nullptr;
   if (indexed) {
@@ -495,7 +494,7 @@ void riscv2llvm::liftVWholeRegLoadStore(unsigned nregs, unsigned EEW,
   auto first = vregRange(CurInst->getOperand(0).getReg()).first;
   if (first % nregs != 0)
     vectorError("misaligned whole-register group, which is reserved");
-  auto base = readFromRegOperand(1, PointerType::get(Ctx, 0));
+  auto base = readPtrFromRegOperand(1);
   assertVAligned(base, EEW / 8, getBoolConst(true));
   // the in-memory and in-register byte layouts are identical, and the
   // lowest-numbered register is at the lowest address
@@ -522,7 +521,7 @@ void riscv2llvm::liftVMaskLoadStore(bool isStore) {
   getVConfig();
   unsigned n = VLEN / 8;
   auto vreg = vregRange(CurInst->getOperand(0).getReg()).first;
-  auto base = readFromRegOperand(1, PointerType::get(Ctx, 0));
+  auto base = readPtrFromRegOperand(1);
   // vl <= VLMAX <= VLEN, so evl <= VLEN / 8 and this does not overflow
   auto evl = createRawLShr(createAdd(readVL(), getUnsignedIntConst(7, 64)),
                            getUnsignedIntConst(3, 64));
@@ -697,7 +696,7 @@ Value *riscv2llvm::readVOperand(int idx, const VConfig &cfg, bool zextImm) {
 Value *riscv2llvm::readVScalarBits(int idx, unsigned SEW) {
   if (isFPRegOperand(idx))
     return createBitCast(readVFScalar(idx, SEW), getIntTy(SEW));
-  auto x = readFromRegOperand(idx, getIntTy(64));
+  auto x = readFromRegOperand(idx);
   return createTrunc(x, getIntTy(SEW));
 }
 
@@ -956,7 +955,7 @@ bool riscv2llvm::liftVFixedPointCSR(unsigned opcode) {
   // read the source before rd is written, since they can be the same
   Value *src = isImm
                    ? getUnsignedIntConst(CurInst->getOperand(2).getImm(), 64)
-                   : readFromRegOperand(2, i64ty);
+                   : readFromRegOperand(2);
   Value *val;
   switch (opcode) {
   case RISCV::CSRRW:
@@ -1594,7 +1593,7 @@ void riscv2llvm::liftVMvXS() {
 void riscv2llvm::liftVMvSX() {
   auto cfg = getVConfig();
   auto vd = vregRange(CurInst->getOperand(0).getReg()).first;
-  auto x = readFromRegOperand(2, getIntTy(64));
+  auto x = readFromRegOperand(2);
   writeVElt0(vd, createTrunc(x, getIntTy(cfg.SEW)), cfg);
 }
 
@@ -1644,7 +1643,7 @@ void riscv2llvm::liftVSlide(bool up) {
     if (up)
       keep = ConstantVector::get(keepLanes);
   } else {
-    auto off = createVSplat(readFromRegOperand(2, getIntTy(64)), n);
+    auto off = createVSplat(readFromRegOperand(2), n);
     auto lanes = getVLaneIndices(n);
     if (up) {
       keep = createICmp(ICmpInst::ICMP_ULT, lanes, off);
@@ -1749,7 +1748,7 @@ void riscv2llvm::liftVRGather(bool ei16) {
     auto inRange = createICmp(ICmpInst::ICMP_ULT, idx, createVSplat(VLMAX, n));
     res = createVDynGather(src, idx, inRange);
   } else {
-    auto x = readFromRegOperand(2, getIntTy(64));
+    auto x = readFromRegOperand(2);
     auto inRange = createICmp(ICmpInst::ICMP_ULT, x, VLMAX);
     auto safe = createSelect(inRange, x, getUnsignedIntConst(0, 64));
     auto elt = createSelect(inRange, createExtractElement(src, safe),
@@ -2006,7 +2005,7 @@ bool riscv2llvm::liftVector(unsigned opcode) {
                          /*isSigned=*/true);
     } else if (opcode == RISCV::VMV_V_X) {
       // SEW <= XLEN, so the low SEW bits of the register are used
-      auto x = readFromRegOperand(1, getIntTy(64));
+      auto x = readFromRegOperand(1);
       res = createVSplat(createTrunc(x, getIntTy(cfg.SEW)), n);
     } else {
       auto vs1 = vregRange(CurInst->getOperand(1).getReg()).first;

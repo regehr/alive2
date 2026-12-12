@@ -202,7 +202,6 @@ void riscv2llvm::lift(MCInst &I) {
   auto i32ty = getIntTy(32);
   auto i64ty = getIntTy(64);
   auto i128ty = getIntTy(128);
-  // auto ptrTy = llvm::PointerType::get(Ctx, 0);
 
   switch (opcode) {
 
@@ -278,8 +277,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::BEQ:
   case RISCV::BGE:
   case RISCV::BGEU: {
-    auto a = readFromRegOperand(0, i64ty);
-    auto b = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(0);
+    auto b = readFromRegOperand(1);
     auto [dst_true, dst_false] = getBranchTargetsOperand(2);
     ICmpInst::Predicate pred = ICmpInst::Predicate::BAD_ICMP_PREDICATE;
     switch (opcode) {
@@ -320,8 +319,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::SRL:
   case RISCV::SRA:
   case RISCV::SLL: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     Value *res{nullptr};
     switch (opcode) {
     case RISCV::C_ADD:
@@ -361,8 +360,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::SRLW:
   case RISCV::SLLW:
   case RISCV::SRAW: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     auto a32 = createTrunc(a, i32ty);
     auto b32 = createTrunc(b, i32ty);
     Value *res{nullptr};
@@ -432,45 +431,35 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::LW:
   case RISCV::LWU:
   case RISCV::LD: {
-    bool sExt;
+    Type *ty{nullptr};
+    bool sExt{true};
     switch (opcode) {
-    case RISCV::LB:
-    case RISCV::LH:
-    case RISCV::LW:
-    case RISCV::LD:
-      sExt = true;
-      break;
     case RISCV::LBU:
+      sExt = false;
+      [[fallthrough]];
+    case RISCV::LB:
+      ty = i8ty;
+      break;
     case RISCV::LHU:
+      sExt = false;
+      [[fallthrough]];
+    case RISCV::LH:
+      ty = i16ty;
+      break;
     case RISCV::LWU:
       sExt = false;
-      break;
-    default:
-      assert(false);
-    }
-    Type *size{nullptr};
-    switch (opcode) {
-    case RISCV::LB:
-    case RISCV::LBU:
-      size = i8ty;
-      break;
-    case RISCV::LH:
-    case RISCV::LHU:
-      size = i16ty;
-      break;
+      [[fallthrough]];
     case RISCV::LW:
-    case RISCV::LWU:
-      size = i32ty;
+      ty = i32ty;
       break;
     case RISCV::LD:
-    default:
-      size = i64ty;
+      ty = i64ty;
       break;
+    default:
       assert(false);
     }
-    Value *ptr = getPointerOperand();
-    Value *loaded = createLoad(size, ptr);
-    if (size != i64ty)
+    Value *loaded = createLoad(ty, getPointerOperand());
+    if (ty != i64ty)
       loaded = sExt ? createSExt(loaded, i64ty) : createZExt(loaded, i64ty);
     updateOutputReg(loaded);
     break;
@@ -480,32 +469,32 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::SH:
   case RISCV::SW:
   case RISCV::SD: {
-    Type *size{nullptr};
+    Type *ty{nullptr};
     switch (opcode) {
     case RISCV::SB:
-      size = i8ty;
+      ty = i8ty;
       break;
     case RISCV::SH:
-      size = i16ty;
+      ty = i16ty;
       break;
     case RISCV::SW:
-      size = i32ty;
+      ty = i32ty;
       break;
     case RISCV::SD:
-      size = i64ty;
+      ty = i64ty;
       break;
     default:
       assert(false);
     }
-    auto value = readFromRegOperand(0, size);
-    auto ptr = getPointerOperand();
-    createStore(value, ptr);
+    // the low bits of the source register
+    auto value = readFromRegOperand(0, ty);
+    createStore(value, getPointerOperand());
     break;
   }
 
   case RISCV::ADDI: {
     if (CurInst->getOperand(2).isImm()) {
-      auto a = readFromRegOperand(1, i64ty);
+      auto a = readFromRegOperand(1);
       auto imm = readFromImmOperand(2, 12, 64);
       updateOutputReg(createAdd(a, imm));
     } else {
@@ -521,7 +510,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::ANDI:
   case RISCV::XORI:
   case RISCV::ORI: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto b = readFromImmOperand(2, 12, 64);
     Value *res{nullptr};
     switch (opcode) {
@@ -551,7 +540,7 @@ void riscv2llvm::lift(MCInst &I) {
   }
 
   case RISCV::ADDIW: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto b = readFromImmOperand(2, 12, 32);
     auto a32 = createTrunc(a, i32ty);
     auto res = createAdd(a32, b);
@@ -562,7 +551,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::SLLIW:
   case RISCV::SRAIW:
   case RISCV::SRLIW: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto a32 = createTrunc(a, i32ty);
     auto imm_op = CurInst->getOperand(2);
     auto imm_int = imm_op.getImm() & ((1U << 5) - 1);
@@ -587,8 +576,8 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::SLTU:
   case RISCV::SLT: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     ICmpInst::Predicate pred = ICmpInst::Predicate::BAD_ICMP_PREDICATE;
     switch (opcode) {
     case RISCV::SLT:
@@ -608,7 +597,7 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::SLTI:
   case RISCV::SLTIU: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto b = readFromImmOperand(2, 12, 64);
     ICmpInst::Predicate pred = ICmpInst::Predicate::BAD_ICMP_PREDICATE;
     switch (opcode) {
@@ -665,8 +654,8 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::CZERO_EQZ:
   case RISCV::CZERO_NEZ: {
-    auto value = readFromRegOperand(1, i64ty);
-    auto condition = readFromRegOperand(2, i64ty);
+    auto value = readFromRegOperand(1);
+    auto condition = readFromRegOperand(2);
     auto zero = getUnsignedIntConst(0, 64);
     auto isZero = createICmp(ICmpInst::Predicate::ICMP_EQ, condition, zero);
     if (opcode == RISCV::CZERO_EQZ)
@@ -683,8 +672,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::MULH:
   case RISCV::MULHSU:
   case RISCV::MULHU: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     Value *ax{nullptr}, *bx{nullptr};
     if (opcode == RISCV::MULHU)
       ax = createZExt(a, i128ty);
@@ -706,8 +695,8 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::MUL:
   case RISCV::MULW: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     Value *res{nullptr};
     switch (opcode) {
     case RISCV::MUL:
@@ -734,8 +723,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::REMU:
   case RISCV::REMW:
   case RISCV::REMUW: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     Value *lhs{nullptr}, *rhs{nullptr};
     uint64_t size{-1UL};
     switch (opcode) {
@@ -792,8 +781,8 @@ void riscv2llvm::lift(MCInst &I) {
      */
 
   case RISCV::ADD_UW: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     auto a32 = createTrunc(a, i32ty);
     auto ax = createZExt(a32, i64ty);
     auto res = createAdd(b, ax);
@@ -803,7 +792,7 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::CLZ:
   case RISCV::CLZW: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto res = createCtlz(opcode == RISCV::CLZ ? a : createTrunc(a, i32ty));
     updateOutputReg(res, /*SExt=*/true);
     break;
@@ -811,7 +800,7 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::CPOP:
   case RISCV::CPOPW: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto res = createCtPop(opcode == RISCV::CPOP ? a : createTrunc(a, i32ty));
     updateOutputReg(res, /*SExt=*/true);
     break;
@@ -819,7 +808,7 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::CTZ:
   case RISCV::CTZW: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto res = createCttz(opcode == RISCV::CTZ ? a : createTrunc(a, i32ty));
     updateOutputReg(res, /*SExt=*/true);
     break;
@@ -833,8 +822,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::BCLR:
   case RISCV::BEXT:
   case RISCV::BINV: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     auto mask = getUnsignedIntConst(0b111111, 64);
     auto shamt = createAnd(b, mask);
     auto bit = createRawShl(getUnsignedIntConst(1, 64), shamt);
@@ -885,7 +874,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::BINVI:
   case RISCV::SLLI_UW: {
     // instructions with a 6-bit, unsigned immediate
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto op = CurInst->getOperand(2);
     assert(op.isImm());
     auto shamt = op.getImm() & 0b111111;
@@ -928,7 +917,7 @@ void riscv2llvm::lift(MCInst &I) {
   }
 
   case RISCV::ORC_B: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
 
     // smear byte to LSB
     auto t1 = createRawLShr(a, getUnsignedIntConst(1, 64));
@@ -954,7 +943,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::SEXT_B:
   case RISCV::SEXT_H:
   case RISCV::ZEXT_H_RV64: {
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
 
     Value *res{nullptr};
     switch (opcode) {
@@ -981,8 +970,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::MINU:
   case RISCV::MAX:
   case RISCV::MAXU: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     Value *res{nullptr};
     switch (opcode) {
     case RISCV::MIN:
@@ -1006,8 +995,8 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::ANDN:
   case RISCV::ORN: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     auto notb = createNot(b);
 
     Value *res{nullptr};
@@ -1026,8 +1015,8 @@ void riscv2llvm::lift(MCInst &I) {
   }
 
   case RISCV::XNOR: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
     auto res = createNot(createXor(a, b));
     updateOutputReg(res);
     break;
@@ -1039,8 +1028,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::SH2ADD_UW:
   case RISCV::SH3ADD:
   case RISCV::SH3ADD_UW: {
-    auto a = readFromRegOperand(1, i64ty);
-    auto b = readFromRegOperand(2, i64ty);
+    auto a = readFromRegOperand(1);
+    auto b = readFromRegOperand(2);
 
     uint64_t shamt = 0;
     switch (opcode) {
@@ -1109,7 +1098,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FCVT_Q_W: {
     auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
     auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto a32 = createTrunc(a, i32ty);
     auto f = liftRoundedFP(Intrinsic::experimental_constrained_sitofp,
                            operandTy, {a32}, CurInst->getOperand(2).getImm());
@@ -1123,7 +1112,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FCVT_Q_L: {
     auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
     auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto f = liftRoundedFP(Intrinsic::experimental_constrained_sitofp,
                            operandTy, {a}, CurInst->getOperand(2).getImm());
     updateOutputReg(f);
@@ -1136,7 +1125,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FCVT_Q_WU: {
     auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
     auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto a32 = createTrunc(a, i32ty);
     auto f = liftRoundedFP(Intrinsic::experimental_constrained_uitofp,
                            operandTy, {a32}, CurInst->getOperand(2).getImm());
@@ -1150,7 +1139,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FCVT_Q_LU: {
     auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
     auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     auto f = liftRoundedFP(Intrinsic::experimental_constrained_uitofp,
                            operandTy, {a}, CurInst->getOperand(2).getImm());
     updateOutputReg(f);
@@ -1158,9 +1147,7 @@ void riscv2llvm::lift(MCInst &I) {
   }
 
     CASE_FP_OPCODES(FCVT_W) : {
-      auto operandSize = getRegSize(CurInst->getOperand(1).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto f = readFromFPRegOperand(1, operandTy);
+      auto f = readFromFPRegOperand(1);
       auto f_round = liftRoundingToInt(f, CurInst->getOperand(2).getImm());
       Value *a = createFPToSI_sat(f_round, i32ty);
       // RISC-V maps NaNs to the maximum integer, whereas LLVM maps them to 0.
@@ -1170,9 +1157,7 @@ void riscv2llvm::lift(MCInst &I) {
     }
 
     CASE_FP_OPCODES(FCVT_WU) : {
-      auto operandSize = getRegSize(CurInst->getOperand(1).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto f = readFromFPRegOperand(1, operandTy);
+      auto f = readFromFPRegOperand(1);
       auto f_round = liftRoundingToInt(f, CurInst->getOperand(2).getImm());
       Value *a = createFPToUI_sat(f_round, i32ty);
       a = createSelect(createIsFPClass(f, fcNan), getAllOnesConst(32), a);
@@ -1181,9 +1166,7 @@ void riscv2llvm::lift(MCInst &I) {
     }
 
     CASE_FP_OPCODES(FCVT_L) : {
-      auto operandSize = getRegSize(CurInst->getOperand(1).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto f = readFromFPRegOperand(1, operandTy);
+      auto f = readFromFPRegOperand(1);
       auto f_round = liftRoundingToInt(f, CurInst->getOperand(2).getImm());
       Value *a = createFPToSI_sat(f_round, i64ty);
       a = createSelect(createIsFPClass(f, fcNan), getSignedMaxConst(64), a);
@@ -1192,9 +1175,7 @@ void riscv2llvm::lift(MCInst &I) {
     }
 
     CASE_FP_OPCODES(FCVT_LU) : {
-      auto operandSize = getRegSize(CurInst->getOperand(1).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto f = readFromFPRegOperand(1, operandTy);
+      auto f = readFromFPRegOperand(1);
       auto f_round = liftRoundingToInt(f, CurInst->getOperand(2).getImm());
       Value *a = createFPToUI_sat(f_round, i64ty);
       a = createSelect(createIsFPClass(f, fcNan), getAllOnesConst(64), a);
@@ -1204,7 +1185,7 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::FCVTMOD_W_D: {
     assert(CurInst->getOperand(2).getImm() == RISCVFPRndMode::RTZ);
-    auto src = readFromFPRegOperand(1, getFPType(64));
+    auto src = readFromFPRegOperand(1);
     auto bits = createBitCast(src, i64ty);
     auto exponent = createAnd(createRawLShr(bits, getUnsignedIntConst(52, 64)),
                               getUnsignedIntConst(0x7ff, 64));
@@ -1249,10 +1230,9 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FCVT_Q_S:
   case RISCV::FCVT_Q_D: {
     auto srcSize = getRegSize(CurInst->getOperand(1).getReg());
-    auto srcTy = getFPType(srcSize);
     auto tgtSize = getRegSize(CurInst->getOperand(0).getReg());
     auto tgtTy = getFPType(tgtSize);
-    auto src = readFromFPRegOperand(1, srcTy);
+    auto src = readFromFPRegOperand(1);
     auto tgt = srcSize > tgtSize
                    ? liftRoundedFP(Intrinsic::experimental_constrained_fptrunc,
                                     tgtTy, {src}, CurInst->getOperand(2).getImm())
@@ -1266,7 +1246,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FMV_D_X: {
     auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
     auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1, i64ty);
+    auto a = readFromRegOperand(1);
     if (operandSize != 64)
       a = createTrunc(a, i64ty->getWithNewBitWidth(operandSize));
     auto f = createBitCast(a, operandTy);
@@ -1277,9 +1257,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FMV_X_H:
   case RISCV::FMV_X_W:
   case RISCV::FMV_X_D: {
-    auto operandSize = getRegSize(CurInst->getOperand(1).getReg());
-    auto operandTy = getFPType(operandSize);
-    auto a = readFromFPRegOperand(1, operandTy, /*checkNaNBox=*/false);
+    auto a = readFromFPRegOperand(1, /*checkNaNBox=*/false);
     auto f = createBitCast(
         a, IntegerType::getIntNTy(a->getContext(),
                                   a->getType()->getScalarSizeInBits()));
@@ -1295,16 +1273,14 @@ void riscv2llvm::lift(MCInst &I) {
     // inexact flag; since we don't model fflags, it lifts identically.
     CASE_FP_OPCODES(FROUND) :
     CASE_FP_OPCODES(FROUNDNX) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto a = readFromFPRegOperand(1, getFPType(operandSize));
+      auto a = readFromFPRegOperand(1);
       auto res = liftRoundingToInt(a, CurInst->getOperand(2).getImm());
       updateOutputReg(canonicalizeNaN(res));
       break;
     }
 
     CASE_FP_OPCODES(FSQRT) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto a = readFromFPRegOperand(1, getFPType(operandSize));
+      auto a = readFromFPRegOperand(1);
       auto res = liftRoundedFP(Intrinsic::experimental_constrained_sqrt,
                                a->getType(), {a},
                                CurInst->getOperand(2).getImm());
@@ -1316,8 +1292,8 @@ void riscv2llvm::lift(MCInst &I) {
   CASE_FP_OPCODES(OPCODE) : {                                                  \
     auto operandSize = getRegSize(CurInst->getOperand(0).getReg());            \
     auto operandTy = getFPType(operandSize);                                   \
-    auto a = readFromFPRegOperand(1, operandTy);                               \
-    auto b = readFromFPRegOperand(2, operandTy);                               \
+    auto a = readFromFPRegOperand(1);                                          \
+    auto b = readFromFPRegOperand(2);                                          \
     Value *res;                                                               \
     if (Intrinsic::ROUNDING_ID != Intrinsic::not_intrinsic)                    \
       res = liftRoundedFP(Intrinsic::ROUNDING_ID, operandTy, {a, b},           \
@@ -1342,8 +1318,8 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FMAXM_S:
   case RISCV::FMAXM_D: {
     auto operandTy = getFPType(getRegSize(CurInst->getOperand(0).getReg()));
-    auto a = readFromFPRegOperand(1, operandTy);
-    auto b = readFromFPRegOperand(2, operandTy);
+    auto a = readFromFPRegOperand(1);
+    auto b = readFromFPRegOperand(2);
     // Zfa uses IEEE minimum/maximum: either NaN input produces a canonical NaN.
     auto id = opcode == RISCV::FMINM_S || opcode == RISCV::FMINM_D
                   ? Intrinsic::minimum
@@ -1355,10 +1331,8 @@ void riscv2llvm::lift(MCInst &I) {
   }
 
     CASE_FP_OPCODES(FSGNJN) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1, operandTy);
-      auto b = readFromFPRegOperand(2, operandTy);
+      auto a = readFromFPRegOperand(1);
+      auto b = readFromFPRegOperand(2);
       auto res = createCopySign(a, createFNeg(b));
       updateOutputReg(res);
       break;
@@ -1367,8 +1341,8 @@ void riscv2llvm::lift(MCInst &I) {
     CASE_FP_OPCODES(FSGNJX) : {
       auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
       auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1, operandTy);
-      auto b = readFromFPRegOperand(2, operandTy);
+      auto a = readFromFPRegOperand(1);
+      auto b = readFromFPRegOperand(2);
       auto bitsTy = getIntTy(operandSize);
       auto abits = createBitCast(a, bitsTy);
       auto bbits = createBitCast(b, bitsTy);
@@ -1385,10 +1359,8 @@ void riscv2llvm::lift(MCInst &I) {
     }
 
     CASE_FP_OPCODES(FSGNJ) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1, operandTy);
-      auto b = readFromFPRegOperand(2, operandTy);
+      auto a = readFromFPRegOperand(1);
+      auto b = readFromFPRegOperand(2);
       auto res = createCopySign(a, b);
       updateOutputReg(res);
       break;
@@ -1396,10 +1368,8 @@ void riscv2llvm::lift(MCInst &I) {
 
 #define HANDLE_FP_CMP_OP(OPCODE, INST)                                         \
   CASE_FP_OPCODES(OPCODE) : {                                                  \
-    auto operandSize = getRegSize(CurInst->getOperand(1).getReg());            \
-    auto operandTy = getFPType(operandSize);                                   \
-    auto a = readFromFPRegOperand(1, operandTy);                               \
-    auto b = readFromFPRegOperand(2, operandTy);                               \
+    auto a = readFromFPRegOperand(1);                                          \
+    auto b = readFromFPRegOperand(2);                                          \
     auto res = createFCmp(FCmpInst::FCMP_##INST, a, b);                        \
     updateOutputReg(createZExt(res, i64ty));                                   \
     break;                                                                     \
@@ -1419,9 +1389,9 @@ void riscv2llvm::lift(MCInst &I) {
     CASE_FP_OPCODES(FMADD) : {
       auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
       auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1, operandTy);
-      auto b = readFromFPRegOperand(2, operandTy);
-      auto c = readFromFPRegOperand(3, operandTy);
+      auto a = readFromFPRegOperand(1);
+      auto b = readFromFPRegOperand(2);
+      auto c = readFromFPRegOperand(3);
       auto res = liftRoundedFP(Intrinsic::experimental_constrained_fma,
                                operandTy, {a, b, c},
                                CurInst->getOperand(4).getImm());
@@ -1432,9 +1402,9 @@ void riscv2llvm::lift(MCInst &I) {
     CASE_FP_OPCODES(FMSUB) : {
       auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
       auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1, operandTy);
-      auto b = readFromFPRegOperand(2, operandTy);
-      auto c = readFromFPRegOperand(3, operandTy);
+      auto a = readFromFPRegOperand(1);
+      auto b = readFromFPRegOperand(2);
+      auto c = readFromFPRegOperand(3);
       auto res = liftRoundedFP(Intrinsic::experimental_constrained_fma,
                                operandTy, {a, b, createFNeg(c)},
                                CurInst->getOperand(4).getImm());
@@ -1445,9 +1415,9 @@ void riscv2llvm::lift(MCInst &I) {
     CASE_FP_OPCODES(FNMADD) : {
       auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
       auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1, operandTy);
-      auto b = readFromFPRegOperand(2, operandTy);
-      auto c = readFromFPRegOperand(3, operandTy);
+      auto a = readFromFPRegOperand(1);
+      auto b = readFromFPRegOperand(2);
+      auto c = readFromFPRegOperand(3);
       // Negate operands before the fused operation: negating the rounded sum
       // gives the wrong sign for exact zero and reverses directed rounding.
       auto res = liftRoundedFP(Intrinsic::experimental_constrained_fma,
@@ -1460,9 +1430,9 @@ void riscv2llvm::lift(MCInst &I) {
     CASE_FP_OPCODES(FNMSUB) : {
       auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
       auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1, operandTy);
-      auto b = readFromFPRegOperand(2, operandTy);
-      auto c = readFromFPRegOperand(3, operandTy);
+      auto a = readFromFPRegOperand(1);
+      auto b = readFromFPRegOperand(2);
+      auto c = readFromFPRegOperand(3);
       auto res = liftRoundedFP(Intrinsic::experimental_constrained_fma,
                                operandTy, {createFNeg(a), b, c},
                                CurInst->getOperand(4).getImm());
@@ -1471,9 +1441,7 @@ void riscv2llvm::lift(MCInst &I) {
     }
 
     CASE_FP_OPCODES(FCLASS) : {
-      auto operandSize = getRegSize(CurInst->getOperand(1).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1, operandTy);
+      auto a = readFromFPRegOperand(1);
       Value *res = ConstantInt::get(i64ty, 1); // fcNegInf -> 1 << 0
       auto createIte = [&](FPClassTest test, uint32_t Bit) {
         res = createSelect(createIsFPClass(a, test),
@@ -1510,9 +1478,7 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FSW:
   case RISCV::FSD:
   case RISCV::FSQ: {
-    auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-    auto operandTy = getFPType(operandSize);
-    auto value = readFromFPRegOperand(0, operandTy, /*checkNaNBox=*/false);
+    auto value = readFromFPRegOperand(0, /*checkNaNBox=*/false);
     auto ptr = getPointerOperand();
     createStore(value, ptr);
     break;

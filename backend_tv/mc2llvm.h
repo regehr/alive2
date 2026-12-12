@@ -1291,11 +1291,6 @@ public:
    */
   virtual unsigned sentinelNOP() = 0;
   /*
-   * does this target-specific relocation specifier indicate that the
-   * symbol is indirected through the global offset table?
-   */
-  virtual bool isGOT(uint16_t spec) = 0;
-  /*
    * exit unless this function's calling convention is supported
    */
   virtual void checkCallingConv(llvm::Function *fn) = 0;
@@ -1312,16 +1307,6 @@ public:
    * asked to
    */
   virtual void updateOutputReg(llvm::Value *V, bool SExt = false) = 0;
-  /*
-   * load size bytes from base + offset
-   */
-  virtual llvm::Value *makeLoadWithOffset(llvm::Value *base,
-                                          llvm::Value *offset, int size) = 0;
-  /*
-   * read element idx, of width eltSize, out of a vector register
-   */
-  virtual llvm::Value *getIndexedElement(unsigned idx, unsigned eltSize,
-                                         unsigned reg) = 0;
 };
 
 } // end namespace lifter
