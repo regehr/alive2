@@ -386,9 +386,9 @@ void arm2llvm::lift_qxtn(unsigned opcode) {
   }
 
   auto &op1 = CurInst->getOperand(srcReg);
-  assert(isSIMDandFPRegOperand(op0) && isSIMDandFPRegOperand(op0));
+  assert(isSIMDandFPRegOperand(op0) && isSIMDandFPRegOperand(op1));
 
-  Value *src = readFromRegOld(op1.getReg());
+  Value *src = readFromOperand(srcReg);
   assert(getBitWidth(src) == 128 &&
          "Source value is not a vector with 128 bits");
 
@@ -464,7 +464,7 @@ void arm2llvm::lift_qxtn(unsigned opcode) {
   if (part) {
     // Preserve the lower 64 bits so, read from destination register
     // and insert to the upper 64 bits
-    Value *dest = readFromRegOld(op0.getReg());
+    Value *dest = readFromOperand(0);
     Value *original_dest_vector = createBitCast(dest, getVecTy(64, 2));
 
     Value *element = createBitCast(final_vector, i64);
@@ -485,9 +485,9 @@ void arm2llvm::lift_xtn(unsigned opcode) {
                         ? 1
                         : 2;
   auto &op1 = CurInst->getOperand(srcReg);
-  assert(isSIMDandFPRegOperand(op0) && isSIMDandFPRegOperand(op0));
+  assert(isSIMDandFPRegOperand(op0) && isSIMDandFPRegOperand(op1));
 
-  Value *src = readFromRegOld(op1.getReg());
+  Value *src = readFromOperand(srcReg);
   assert(getBitWidth(src) == 128 &&
          "Source value is not a vector with 128 bits");
 
@@ -528,7 +528,7 @@ void arm2llvm::lift_xtn(unsigned opcode) {
   if (part) {
     // Preserve the lower 64 bits so, read from destination register
     // and insert to the upper 64 bits
-    Value *dest = readFromRegOld(op0.getReg());
+    Value *dest = readFromOperand(0);
     Value *original_dest_vector = createBitCast(dest, getVecTy(64, 2));
 
     Value *element = createBitCast(narrowed_vector, i64);

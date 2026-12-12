@@ -13,7 +13,6 @@ using namespace std;
 #include "Target/AArch64/AArch64GenRegisterInfo.inc"
 
 void arm2llvm::lift_stp_2(unsigned opcode) {
-  auto i32 = getIntTy(32);
   auto i64 = getIntTy(64);
   auto &op0 = CurInst->getOperand(0);
   auto &op1 = CurInst->getOperand(1);
@@ -24,8 +23,6 @@ void arm2llvm::lift_stp_2(unsigned opcode) {
   assert(op0.getReg() == op3.getReg());
   assert(op4.isImm());
 
-  auto srcReg1 = op1.getReg();
-  auto srcReg2 = op2.getReg();
   auto baseReg = op3.getReg();
   auto imm = op4.getImm();
   assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
@@ -35,44 +32,30 @@ void arm2llvm::lift_stp_2(unsigned opcode) {
   auto baseAddr = createPtrToInt(base, i64);
 
   unsigned scale;
-  Value *loaded1, *loaded2;
-
   switch (opcode) {
   case AArch64::STPWpre:
   case AArch64::STPSpre:
   case AArch64::STPWpost:
-  case AArch64::STPSpost: {
+  case AArch64::STPSpost:
     scale = 2;
-    loaded1 = createTrunc(readFromRegOld(srcReg1), i32);
-    loaded2 = createTrunc(readFromRegOld(srcReg2), i32);
     break;
-  }
   case AArch64::STPXpre:
-  case AArch64::STPXpost: {
-    scale = 3;
-    loaded1 = readFromRegOld(srcReg1);
-    loaded2 = readFromRegOld(srcReg2);
-    break;
-  }
+  case AArch64::STPXpost:
   case AArch64::STPDpre:
-  case AArch64::STPDpost: {
+  case AArch64::STPDpost:
     scale = 3;
-    loaded1 = createTrunc(readFromRegOld(srcReg1), i64);
-    loaded2 = createTrunc(readFromRegOld(srcReg2), i64);
     break;
-  }
   case AArch64::STPQpre:
-  case AArch64::STPQpost: {
+  case AArch64::STPQpost:
     scale = 4;
-    loaded1 = readFromRegOld(srcReg1);
-    loaded2 = readFromRegOld(srcReg2);
     break;
-  }
   default: {
     *out << "\nError Unknown opcode\n";
     visitError();
   }
   }
+  auto loaded1 = readFromOperand(1);
+  auto loaded2 = readFromOperand(2);
   unsigned size = pow(2, scale);
 
   // Start offset as 7-bit signed integer
@@ -99,8 +82,6 @@ void arm2llvm::lift_stp_2(unsigned opcode) {
 }
 
 void arm2llvm::lift_stp_1(unsigned opcode) {
-  auto i32 = getIntTy(32);
-  auto i64 = getIntTy(64);
   auto &op0 = CurInst->getOperand(0);
   auto &op1 = CurInst->getOperand(1);
   auto &op2 = CurInst->getOperand(2);
@@ -113,8 +94,8 @@ void arm2llvm::lift_stp_1(unsigned opcode) {
          (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
          (baseReg == AArch64::FP));
   auto baseAddr = readPtrFromReg(baseReg);
-  auto val1 = readFromRegOld(op0.getReg());
-  auto val2 = readFromRegOld(op1.getReg());
+  auto val1 = readFromOperand(0);
+  auto val2 = readFromOperand(1);
 
   auto imm = op3.getImm();
 
@@ -123,8 +104,6 @@ void arm2llvm::lift_stp_1(unsigned opcode) {
   case AArch64::STPWi:
   case AArch64::STPSi: {
     size = 4;
-    val1 = createTrunc(val1, i32);
-    val2 = createTrunc(val2, i32);
     break;
   }
   case AArch64::STPXi: {
@@ -133,8 +112,6 @@ void arm2llvm::lift_stp_1(unsigned opcode) {
   }
   case AArch64::STPDi: {
     size = 8;
-    val1 = createTrunc(val1, i64);
-    val2 = createTrunc(val2, i64);
     break;
   }
   case AArch64::STPQi: {
@@ -474,7 +451,7 @@ void arm2llvm::lift_str_5(unsigned opcode) {
   if (isPost) {
     if (CurInst->getOperand(3).isReg() &&
         CurInst->getOperand(3).getReg() != AArch64::XZR) {
-      offset = readFromRegOld(CurInst->getOperand(3).getReg());
+      offset = readFromOperand(3);
     } else {
       offset = getUnsignedIntConst(nregs * numElts * (eltSize / 8), 64);
     }
@@ -582,7 +559,7 @@ void arm2llvm::lift_str_4(unsigned opcode) {
   if (isPost) {
     if (CurInst->getOperand(4).isReg() &&
         CurInst->getOperand(4).getReg() != AArch64::XZR) {
-      offset = readFromRegOld(CurInst->getOperand(4).getReg());
+      offset = readFromOperand(4);
     } else {
       offset = getUnsignedIntConst(nregs * (eltSize / 8), 64);
     }

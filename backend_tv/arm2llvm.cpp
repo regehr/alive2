@@ -219,11 +219,11 @@ tuple<Value *, int, Value *> arm2llvm::getStoreParams() {
            (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
            (baseReg == AArch64::FP) || (baseReg == AArch64::XZR));
     auto baseAddr = readPtrFromReg(baseReg);
-    return make_tuple(baseAddr, op2.getImm(), readFromRegOld(op0.getReg()));
+    return make_tuple(baseAddr, op2.getImm(), readFromOperand(0));
   } else {
     assert(op2.isExpr());
     auto [globalVar, _] = getExprVar(op2.getExpr());
-    return make_tuple(globalVar, 0, readFromRegOld(op0.getReg()));
+    return make_tuple(globalVar, 0, readFromOperand(0));
   }
 }
 
@@ -710,7 +710,7 @@ tuple<Value *, Value *, Value *> arm2llvm::getParamsStoreReg() {
   auto offset = extendAndShiftValue(readFromRegOld(offsetReg),
                                     (ExtendType)extTyp, shiftAmt);
 
-  return make_tuple(baseAddr, offset, readFromRegOld(op0.getReg()));
+  return make_tuple(baseAddr, offset, readFromOperand(0));
 }
 
 void arm2llvm::doIndirectCall() {
@@ -1708,17 +1708,9 @@ Value *arm2llvm::splatImm(Value *v, unsigned numElts, unsigned eltSize,
   return res;
 }
 
-const set<int> arm2llvm::s_flag = {
-    AArch64::ADDSWri, AArch64::ADDSWrs, AArch64::ADDSWrx, AArch64::ADDSXri,
-    AArch64::ADDSXrs, AArch64::ADDSXrx, AArch64::SUBSWri, AArch64::SUBSWrs,
-    AArch64::SUBSWrx, AArch64::SUBSXri, AArch64::SUBSXrs, AArch64::SUBSXrx,
-    AArch64::ANDSWri, AArch64::ANDSWrr, AArch64::ANDSWrs, AArch64::ANDSXri,
-    AArch64::ANDSXrr, AArch64::ANDSXrs, AArch64::BICSWrs, AArch64::BICSXrs,
-    AArch64::ADCSWr,  AArch64::ADCSXr,  AArch64::SBCSWr,  AArch64::SBCSXr,
-};
-
+// does this instruction set the condition flags? (ADDS, ANDS, etc.)
 bool arm2llvm::has_s(int instr) {
-  return s_flag.contains(instr);
+  return MCII->get(instr).hasImplicitDefOfPhysReg(AArch64::NZCV);
 }
 
 // decodeBitMasks - Decode a logical immediate value in the form

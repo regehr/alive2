@@ -464,7 +464,7 @@ void arm2llvm::lift_ld2(unsigned opcode) {
   if (isPost) {
     if (CurInst->getOperand(3).isReg() &&
         CurInst->getOperand(3).getReg() != AArch64::XZR) {
-      offset = readFromRegOld(CurInst->getOperand(3).getReg());
+      offset = readFromOperand(3);
     } else {
       offset = getUnsignedIntConst(nregs * numElts * (eltSize / 8), 64);
     }
@@ -579,7 +579,7 @@ void arm2llvm::lift_ld1r(unsigned opcode) {
   if (isPost) {
     if (CurInst->getOperand(3).isReg() &&
         CurInst->getOperand(3).getReg() != AArch64::XZR) {
-      offset = readFromRegOld(CurInst->getOperand(3).getReg());
+      offset = readFromOperand(3);
     } else {
       offset = getUnsignedIntConst((eltSize / 8), 64);
     }
@@ -645,7 +645,7 @@ void arm2llvm::lift_ld1(unsigned opcode) {
   if (isPost) {
     if (CurInst->getOperand(5).isReg() &&
         CurInst->getOperand(5).getReg() != AArch64::XZR) {
-      totalOffset = readFromRegOld(CurInst->getOperand(5).getReg());
+      totalOffset = readFromOperand(5);
     } else {
       totalOffset = getUnsignedIntConst(nregs * (eltSize / 8), 64);
     }

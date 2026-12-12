@@ -219,8 +219,6 @@ public:
   llvm::Value *splatImm(llvm::Value *v, unsigned numElts, unsigned eltSize,
                         bool shift);
 
-  static const std::set<int> s_flag;
-
   bool has_s(int instr);
 
   // decodeBitMasks - Decode a logical immediate value in the form
