@@ -120,7 +120,7 @@ public:
     return nullptr;
   }
 
-  void checkEntryBlock(unsigned);
+  void checkEntryBlock(unsigned, llvm::MCContext &);
 };
 
 /*
@@ -376,12 +376,12 @@ public:
         }
       }
     }
-    assert(false && "could not find target label in arm branch instruction");
+    llvm_unreachable("could not find target label in branch instruction");
   }
 
   // Make sure that we have an entry label with no predecessors
   void checkEntryBlock(unsigned jumpOpcode) {
-    MF.checkEntryBlock(jumpOpcode);
+    MF.checkEntryBlock(jumpOpcode, getContext());
   }
 
   // Fill in the CFG

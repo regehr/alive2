@@ -4,15 +4,18 @@ using namespace std;
 using namespace llvm;
 using namespace lifter;
 
-void MCFunction::checkEntryBlock(unsigned jumpOpcode) {
+void MCFunction::checkEntryBlock(unsigned jumpOpcode, MCContext &Ctx) {
   // LLVM doesn't let the entry block be a jump target, but assembly
   // does; we can fix that up by adding an extra block at the start
   // of the function. simplifyCFG will clean this up when it's not
   // needed.
+  assert(!BBs.empty() && "expected at least one block");
+  auto *firstSym = Ctx.getOrCreateSymbol(BBs[0].getName());
   BBs.emplace(BBs.begin(), "entry");
   MCInst jmp_instr;
   jmp_instr.setOpcode(jumpOpcode);
-  jmp_instr.addOperand(MCOperand::createImm(1));
+  jmp_instr.addOperand(
+      MCOperand::createExpr(MCSymbolRefExpr::create(firstSym, Ctx)));
   BBs[0].addInstBegin(std::move(jmp_instr));
 }
 
@@ -199,15 +202,6 @@ void MCStreamerWrapper::generateSuccessors() {
       continue;
     }
     auto &last_mc_instr = cur_bb.getInstrs().back();
-    // handle the special case of adding where we have added a new entry block
-    // with no predecessors. This is hacky because I don't know the API to
-    // create an MCExpr and have to create a branch with an immediate operand
-    // instead
-    if (i == 0 && (IA.isUnconditionalBranch(last_mc_instr)) &&
-        last_mc_instr.getOperand(0).isImm()) {
-      cur_bb.addSucc(next_bb_ptr);
-      continue;
-    }
     if (IA.isConditionalBranch(last_mc_instr)) {
       std::string target = findTargetLabel(last_mc_instr);
       auto target_bb = MF.findBlockByName(target);

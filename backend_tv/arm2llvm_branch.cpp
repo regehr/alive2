@@ -41,15 +41,7 @@ void arm2llvm::lift_cbz() {
 }
 
 void arm2llvm::lift_branch() {
-  BasicBlock *dst{nullptr};
-  // JDR: I don't understand this
-  if (CurInst->getOperand(0).isImm()) {
-    // handles the case when we add an entry block with no predecessors
-    auto &dst_name = Str->MF.BBs[getImm(0)].getName();
-    dst = getBBByName(dst_name);
-  } else {
-    dst = getBB(CurInst->getOperand(0));
-  }
+  auto *dst = getBB(CurInst->getOperand(0));
   if (dst) {
     createBranch(dst);
   } else if (inlineAsmMode) {

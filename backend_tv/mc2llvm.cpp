@@ -884,6 +884,35 @@ void mc2llvm::createRegStorage(unsigned Reg, unsigned Width,
   RegFile[Reg] = A;
 }
 
+// branch targets, adr/adrp, literal loads and the like are only lifted when
+// they refer to a label. a number there is an offset from an address the
+// lifter does not know, and the CFG code would mistake it for a block
+void mc2llvm::rejectNumericPCRelOperands() {
+  for (auto &mbb : Str->MF.BBs) {
+    for (auto &inst : mbb.getInstrs()) {
+      auto opInfo = MCII->get(inst.getOpcode()).operands();
+      auto n = min<size_t>(inst.getNumOperands(), opInfo.size());
+      for (size_t i = 0; i < n; ++i) {
+        if (opInfo[i].OperandType != MCOI::OPERAND_PCREL ||
+            !inst.getOperand(i).isImm())
+          continue;
+        string text;
+        raw_string_ostream os(text);
+        InstPrinter->printInst(&inst, 0, "", *STI, os);
+        replace(text.begin(), text.end(), '\t', ' ');
+        string msg = "a numeric PC-relative operand is not supported, use a "
+                     "label instead: " +
+                     string(StringRef(text).trim());
+        if (inlineAsmMode)
+          asmError(msg);
+        *out << "\nERROR: " << msg << "\n\n";
+        out->flush();
+        exit(-1);
+      }
+    }
+  }
+}
+
 void mc2llvm::parseAssembly() {
   SrcMgr.AddNewSourceBuffer(std::move(MB), llvm::SMLoc());
 
@@ -919,6 +948,7 @@ void mc2llvm::parseAssembly() {
     exit(-1);
   }
 
+  rejectNumericPCRelOperands();
   Str->checkEntryBlock(branchInst());
   Str->generateSuccessors();
 }

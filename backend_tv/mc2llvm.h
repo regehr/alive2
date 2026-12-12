@@ -1226,6 +1226,7 @@ public:
   llvm::Function *moveHelperToModule(llvm::Function *helper,
                                      llvm::Module *dest);
   [[noreturn]] void asmError(const std::string &msg);
+  void rejectNumericPCRelOperands();
 
   /*
    * can this backend lift inline asm found in the source function? if
