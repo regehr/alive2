@@ -344,7 +344,22 @@ expr expr::mkFreshVar(const char *prefix, const expr &type) {
 }
 
 expr expr::some(const expr &type) {
-  return type.isBool() ? expr(false) : mkNumber("3", type);
+  C2(type);
+  return some(type.sort());
+}
+
+expr expr::some(Z3_sort sort) {
+  switch (Z3_get_sort_kind(ctx(), sort)) {
+  case Z3_BOOL_SORT:
+    return false;
+  case Z3_ARRAY_SORT: {
+    auto value = some(Z3_get_array_sort_range(ctx(), sort));
+    return Z3_mk_const_array(ctx(), Z3_get_array_sort_domain(ctx(), sort),
+                              value());
+  }
+  default:
+    return Z3_mk_numeral(ctx(), "3", sort);
+  }
 }
 
 expr expr::IntSMin(unsigned bits) {
