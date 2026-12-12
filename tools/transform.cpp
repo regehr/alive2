@@ -1225,6 +1225,11 @@ static void calculateAndInitConstants(Transform &t) {
         observes_addresses |= assume->getKind() == Assume::Align;
       }
     }
+
+    // Initializing local memory in assembly implicitly stores arbitrary
+    // integer bytes, even if all explicit accesses use pointer types.
+    if (cur_num_locals && fn->has(FnAttrs::Asm))
+      does_int_store = true;
   }
 
   unsigned num_nonlocals_inst_src;
