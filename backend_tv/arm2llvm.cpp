@@ -1625,75 +1625,47 @@ void arm2llvm::updateReg(Value *V, uint64_t reg, bool SExt) {
   createStore(V, dealiasReg(reg));
 }
 
-Value *arm2llvm::readInputReg(int idx) {
-  auto op = CurInst->getOperand(idx);
-  assert(op.isReg());
-  auto reg = op.getReg();
-  auto regSize = getRegSize(reg);
-  return readFromRegTyped(reg, getIntTy(regSize));
-}
-
 unsigned arm2llvm::getOperandRegSize(int idx) {
   auto &op = CurInst->getOperand(idx);
   assert(op.isReg());
   return getRegSize(op.getReg());
 }
 
-Value *arm2llvm::readFromOperand(int idx, unsigned size) {
-  auto op = CurInst->getOperand(idx);
-  // Expr operand is required for a combination of ADRP and ADDXri address
-  // calculation
-  assert(op.isImm() || op.isReg() || op.isExpr());
+Value *arm2llvm::readFromOperand(int idx, unsigned immSize) {
+  auto &op = CurInst->getOperand(idx);
 
-  if (!size) {
-    if (op.isImm()) {
-      // an immediate has no width of its own; the caller has to know it.
-      // this is a lifter bug, not an unsupported instruction
+  if (op.isReg()) {
+    // read the register at its own width, e.g. 32 bits for W5 and 64 bits
+    // for D5, which is the low part of its backing register
+    auto reg = op.getReg();
+    return createTrunc(readFromRegOld(reg), getIntTy(getRegSize(reg)));
+  }
+
+  if (op.isImm()) {
+    // an immediate has no width of its own; the caller has to know it.
+    // getting this wrong is a lifter bug, not an unsupported instruction
+    if (!(immSize == 8 || immSize == 16 || immSize == 32 || immSize == 64 ||
+          immSize == 128)) {
       *out << "\nERROR: lifter bug: immediate operand " << idx << " of "
            << (string)InstPrinter->getOpcodeName(CurInst->getOpcode())
-           << " read without a width\n\n";
+           << " read with bad width " << immSize << "\n\n";
       exit(-1);
     }
-    if (op.isReg()) {
-      // read the register at its own width, e.g. 32 bits for W5 and 64
-      // bits for D5, which is the low part of its backing register
-      auto V = readFromRegOld(op.getReg());
-      return createTrunc(V, getIntTy(getRegSize(op.getReg())));
-    }
-    auto [val, _] = getExprVar(op.getExpr());
-    return val;
+    return getUnsignedIntConst(op.getImm(), immSize);
   }
 
-  if (!(size == 8 || size == 16 || size == 32 || size == 64 || size == 128)) {
-    *out << "\nERROR: Registers can be 8, 16, 32, 64 or 128 bits\n\n";
-    exit(-1);
-  }
-
-  Value *V = nullptr;
-  if (op.isImm()) {
-    V = getUnsignedIntConst(op.getImm(), size);
-  } else if (op.isReg()) {
-    V = readFromRegOld(op.getReg());
-    if (size == 32) {
-      // Always truncate since backing registers are either 64 or 128 bits
-      V = createTrunc(V, getIntTy(32));
-    } else if (size == 64 && getBitWidth(V) == 128) {
-      // Only truncate if the backing register read from is 128 bits
-      // i.e. If value V is 128 bits
-      V = createTrunc(V, getIntTy(64));
-    }
-  } else {
-    auto [val, _] = getExprVar(op.getExpr());
-    V = val;
-  }
-  return V;
+  // Expr operand is required for a combination of ADRP and ADDXri address
+  // calculation
+  assert(op.isExpr());
+  auto [val, _] = getExprVar(op.getExpr());
+  return val;
 }
 
-Value *arm2llvm::readFromFPOperand(int idx, unsigned size) {
+Value *arm2llvm::readFromFPOperand(int idx) {
+  auto size = getOperandRegSize(idx);
   assert((size == 16 || size == 32 || size == 64) &&
          "Only 16, 32 and 64 bit FP regs");
-  auto val = readFromOperand(idx, size);
-  return createBitCast(val, getFPType(size));
+  return createBitCast(readFromOperand(idx), getFPType(size));
 }
 
 Value *arm2llvm::readFromVecOperand(int idx, unsigned eltSize, unsigned numElts,

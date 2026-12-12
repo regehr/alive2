@@ -5,7 +5,7 @@
 using namespace lifter;
 using namespace llvm;
 
-void arm2llvm::lift_udiv(unsigned opcode) {
+void arm2llvm::lift_udiv() {
   // can't directly lift ARM udiv to LLVM udiv because the latter
   // is UB for divide by zero
   auto size = getOperandRegSize(0);
@@ -16,7 +16,7 @@ void arm2llvm::lift_udiv(unsigned opcode) {
   updateOutputReg(result);
 }
 
-void arm2llvm::lift_sdiv(unsigned opcode) {
+void arm2llvm::lift_sdiv() {
   // can't directly lift ARM sdiv to LLVM sdiv because the latter
   // is UB for divide by zero and INT_MIN / -1
   auto size = getOperandRegSize(0);
@@ -126,7 +126,7 @@ void arm2llvm::lift_smaddl() {
   updateOutputReg(add);
 }
 
-void arm2llvm::lift_umadd(unsigned opcode) {
+void arm2llvm::lift_umadd() {
   // UMADDL: Unsigned Multiply-Add Long multiplies two 32-bit register
   // values, adds a 64-bit register value, and writes the result to the
   // 64-bit destination register
@@ -142,7 +142,7 @@ void arm2llvm::lift_umadd(unsigned opcode) {
   updateOutputReg(add);
 }
 
-void arm2llvm::lift_madd(unsigned opcode) {
+void arm2llvm::lift_madd() {
   auto mul_lhs = readFromOperand(1);
   auto mul_rhs = readFromOperand(2);
   auto addend = readFromOperand(3);

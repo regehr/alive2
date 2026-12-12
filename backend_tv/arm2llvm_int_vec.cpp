@@ -56,14 +56,14 @@ void arm2llvm::lift_mull(unsigned opcode) {
   case AArch64::UMULLv8i16_indexed:
   case AArch64::UMULLv4i32_indexed:
     a = createZExt(createBitCast(readFromOperand(1), vTy1), vBigTy1);
-    b = createZExt(createBitCast(readFromOperand(2, 128), vTy2), vBigTy2);
+    b = createZExt(createBitCast(readFromOperand(2), vTy2), vBigTy2);
     break;
   case AArch64::SMULLv4i32_indexed:
   case AArch64::SMULLv8i16_indexed:
   case AArch64::SMULLv4i16_indexed:
   case AArch64::SMULLv2i32_indexed:
     a = createSExt(createBitCast(readFromOperand(1), vTy1), vBigTy1);
-    b = createSExt(createBitCast(readFromOperand(2, 128), vTy2), vBigTy2);
+    b = createSExt(createBitCast(readFromOperand(2), vTy2), vBigTy2);
     break;
   default:
     assert(false);
@@ -664,29 +664,10 @@ void arm2llvm::lift_addp() {
 }
 
 void arm2llvm::lift_vec_binop(unsigned opcode) {
-  unsigned op1Size = 0;
-  switch (opcode) {
-  case AArch64::UADDWv8i8_v8i16:
-  case AArch64::UADDWv4i16_v4i32:
-  case AArch64::UADDWv2i32_v2i64:
-  case AArch64::USUBWv8i8_v8i16:
-  case AArch64::USUBWv4i16_v4i32:
-  case AArch64::USUBWv2i32_v2i64:
-  case AArch64::SADDWv8i8_v8i16:
-  case AArch64::SADDWv4i16_v4i32:
-  case AArch64::SADDWv2i32_v2i64:
-  case AArch64::SSUBWv8i8_v8i16:
-  case AArch64::SSUBWv4i16_v4i32:
-  case AArch64::SSUBWv2i32_v2i64: {
-    op1Size = 128;
-    break;
-  }
-  }
-  auto a = readFromOperand(1, op1Size);
+  auto a = readFromOperand(1);
   // operand 2 is a register or a shift amount, which is materialized at the
   // width of operand 1
-  auto b = readFromOperand(
-      2, CurInst->getOperand(2).isImm() ? getOperandRegSize(1) : 0);
+  auto b = readFromOperand(2, getOperandRegSize(1));
   bool elementWise = false;
   bool splatImm2 = false;
   extKind ext = extKind::None;

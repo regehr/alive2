@@ -65,7 +65,7 @@ void arm2llvm::lift_rev64_6() {
   updateOutputReg(v);
 }
 
-void arm2llvm::lift_rev32(unsigned opcode) {
+void arm2llvm::lift_rev32() {
   // REV16Wr: Reverse bytes of 32 bit value in 16-bit half-words.
   // REV32Xr: Reverse bytes of 64 bit value in 32-bit words.
   auto size = getOperandRegSize(0);
@@ -80,7 +80,7 @@ void arm2llvm::lift_rev32(unsigned opcode) {
   updateOutputReg(ret);
 }
 
-void arm2llvm::lift_rev16(unsigned opcode) {
+void arm2llvm::lift_rev16() {
   // REV16Xr: Reverse bytes of 64 bit value in 16-bit half-words.
   auto size = getOperandRegSize(0);
   auto val = readFromOperand(1);
@@ -178,7 +178,7 @@ void arm2llvm::lift_orrr() {
   updateOutputReg(result);
 }
 
-void arm2llvm::lift_orri(unsigned opcode) {
+void arm2llvm::lift_orri() {
   auto size = getOperandRegSize(0);
   auto lhs = readFromOperand(1);
   auto imm = getImm(2);
@@ -187,7 +187,7 @@ void arm2llvm::lift_orri(unsigned opcode) {
   updateOutputReg(result);
 }
 
-void arm2llvm::lift_bfm(unsigned opcode) {
+void arm2llvm::lift_bfm() {
   auto size = getOperandRegSize(0);
   auto dst = readFromOperand(1);
   auto src = readFromOperand(2);
@@ -236,7 +236,7 @@ void arm2llvm::lift_bfm(unsigned opcode) {
   }
 }
 
-void arm2llvm::lift_ubfm(unsigned opcode) {
+void arm2llvm::lift_ubfm() {
   auto size = getOperandRegSize(0);
   auto src = readFromOperand(1);
   auto immr = getImm(2);
@@ -334,7 +334,7 @@ void arm2llvm::lift_eorr() {
   updateOutputReg(result);
 }
 
-void arm2llvm::lift_eori(unsigned opcode) {
+void arm2llvm::lift_eori() {
   auto size = getOperandRegSize(0);
   assert(CurInst->getNumOperands() == 3); // dst, src, imm
   assert(CurInst->getOperand(1).isReg() && CurInst->getOperand(2).isImm());
@@ -351,7 +351,7 @@ void arm2llvm::lift_eori(unsigned opcode) {
   updateOutputReg(res);
 }
 
-void arm2llvm::lift_sbfm(unsigned opcode) {
+void arm2llvm::lift_sbfm() {
   auto i8 = getIntTy(8);
   auto i16 = getIntTy(16);
   auto i32 = getIntTy(32);
@@ -463,7 +463,7 @@ void arm2llvm::lift_and(unsigned opcode) {
   updateOutputReg(and_op);
 }
 
-void arm2llvm::lift_asrv(unsigned opcode) {
+void arm2llvm::lift_asrv() {
   auto size = getOperandRegSize(0);
   auto a = readFromOperand(1);
   auto b = readFromOperand(2);

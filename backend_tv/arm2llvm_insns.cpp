@@ -122,7 +122,7 @@ void arm2llvm::lift(MCInst &I) {
 
   case AArch64::ASRVWr:
   case AArch64::ASRVXr:
-    lift_asrv(opcode);
+    lift_asrv();
     break;
 
   case AArch64::SUBWri:
@@ -145,7 +145,7 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCSELSrrr:
   case AArch64::CSELWr:
   case AArch64::CSELXr:
-    lift_csel(opcode);
+    lift_csel();
     break;
 
   case AArch64::ANDWri:
@@ -165,11 +165,11 @@ void arm2llvm::lift(MCInst &I) {
 
   case AArch64::MADDWrrr:
   case AArch64::MADDXrrr:
-    lift_madd(opcode);
+    lift_madd();
     break;
 
   case AArch64::UMADDLrrr:
-    lift_umadd(opcode);
+    lift_umadd();
     break;
 
   case AArch64::SMADDLrrr:
@@ -193,19 +193,19 @@ void arm2llvm::lift(MCInst &I) {
 
   case AArch64::SBFMWri:
   case AArch64::SBFMXri:
-    lift_sbfm(opcode);
+    lift_sbfm();
     break;
 
   case AArch64::CCMPWi:
   case AArch64::CCMPWr:
   case AArch64::CCMPXi:
   case AArch64::CCMPXr:
-    lift_ccmp(opcode);
+    lift_ccmp();
     break;
 
   case AArch64::EORWri:
   case AArch64::EORXri:
-    lift_eori(opcode);
+    lift_eori();
     break;
 
   case AArch64::EORWrs:
@@ -229,12 +229,12 @@ void arm2llvm::lift(MCInst &I) {
 
   case AArch64::CSINCWr:
   case AArch64::CSINCXr:
-    lift_csinc(opcode);
+    lift_csinc();
     break;
 
   case AArch64::MOVZWi:
   case AArch64::MOVZXi:
-    lift_movz(opcode);
+    lift_movz();
     break;
 
   case AArch64::MOVNWi:
@@ -264,17 +264,17 @@ void arm2llvm::lift(MCInst &I) {
 
   case AArch64::UBFMWri:
   case AArch64::UBFMXri:
-    lift_ubfm(opcode);
+    lift_ubfm();
     break;
 
   case AArch64::BFMWri:
   case AArch64::BFMXri:
-    lift_bfm(opcode);
+    lift_bfm();
     break;
 
   case AArch64::ORRWri:
   case AArch64::ORRXri:
-    lift_orri(opcode);
+    lift_orri();
     break;
 
   case AArch64::ORRWrs:
@@ -284,12 +284,12 @@ void arm2llvm::lift(MCInst &I) {
 
   case AArch64::SDIVWr:
   case AArch64::SDIVXr:
-    lift_sdiv(opcode);
+    lift_sdiv();
     break;
 
   case AArch64::UDIVWr:
   case AArch64::UDIVXr:
-    lift_udiv(opcode);
+    lift_udiv();
     break;
 
   case AArch64::EXTRWrri:
@@ -327,12 +327,12 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::REV16Xr:
-    lift_rev16(opcode);
+    lift_rev16();
     break;
 
   case AArch64::REV16Wr:
   case AArch64::REV32Xr:
-    lift_rev32(opcode);
+    lift_rev32();
     break;
 
   case AArch64::LDRSBXui:

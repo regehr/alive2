@@ -199,20 +199,17 @@ public:
 
   void updateReg(llvm::Value *V, uint64_t reg, bool SExt = false);
 
-  llvm::Value *readInputReg(int idx);
-
   // the width, in bits, of the register that operand idx names
   unsigned getOperandRegSize(int idx);
 
-  // read operand idx. without a size, a register is read at its own width
-  // (32 bits for W5, 64 for D5) and an immediate is an error, since it has
-  // no width of its own. with a size, an immediate is materialized at that
-  // width, and a register is read from its backing storage and truncated
-  // to 32 bits if size is 32, or to 64 bits if size is 64 and the backing
-  // register is 128 bits wide
-  llvm::Value *readFromOperand(int idx, unsigned size = 0);
+  // read operand idx as an integer. a register is read at its own width
+  // (32 bits for W5, 64 for D5); an immediate is materialized with immSize
+  // bits, which the caller must supply since an immediate has no width of
+  // its own. immSize is ignored for other operands
+  llvm::Value *readFromOperand(int idx, unsigned immSize = 0);
 
-  llvm::Value *readFromFPOperand(int idx, unsigned size);
+  // read register operand idx as a scalar FP value of the register's width
+  llvm::Value *readFromFPOperand(int idx);
 
   llvm::Value *readFromVecOperand(int idx, unsigned eltSize, unsigned numElts,
                                   bool isUpperHalf = false, bool isFP = false);
@@ -285,43 +282,43 @@ public:
   void lift_bcc();
   void lift_mrs();
   void lift_msr();
-  void lift_asrv(unsigned opcode);
+  void lift_asrv();
   void lift_sub(unsigned opcode);
-  void lift_csel(unsigned opcode);
+  void lift_csel();
   void lift_and(unsigned opcode);
-  void lift_madd(unsigned opcode);
-  void lift_umadd(unsigned opcode);
+  void lift_madd();
+  void lift_umadd();
   void lift_smaddl();
   void lift_msubl(unsigned opcode);
   void lift_mulh(unsigned opcode);
   void lift_msub();
-  void lift_sbfm(unsigned opcode);
-  void lift_ccmp(unsigned opcode);
-  void lift_eori(unsigned opcode);
+  void lift_sbfm();
+  void lift_ccmp();
+  void lift_eori();
   void lift_eorr();
   void lift_ccmn();
   void lift_csinv_csneg(unsigned opcode);
-  void lift_csinc(unsigned opcode);
-  void lift_movz(unsigned opcode);
+  void lift_csinc();
+  void lift_movz();
   void lift_movn();
   void lift_movk(unsigned opcode);
-  void lift_bfm(unsigned opcode);
-  void lift_ubfm(unsigned opcode);
+  void lift_bfm();
+  void lift_ubfm();
   void lift_orn();
   void lift_lsrv();
   void lift_lslv();
-  void lift_orri(unsigned opcode);
+  void lift_orri();
   void lift_orrr();
-  void lift_udiv(unsigned opcode);
-  void lift_sdiv(unsigned opcode);
+  void lift_udiv();
+  void lift_sdiv();
   void lift_eon_bic(unsigned opcode);
   void lift_clz();
   void lift_rev();
   void lift_rbit();
   void lift_ror();
   void lift_extr();
-  void lift_rev16(unsigned opcode);
-  void lift_rev32(unsigned opcode);
+  void lift_rev16();
+  void lift_rev32();
   void lift_ld1r(unsigned opcode);
   void lift_ld1(unsigned opcode);
   void lift_ldr3(unsigned opcode);

@@ -46,7 +46,7 @@ void arm2llvm::lift_movn() {
   updateOutputReg(not_lhs);
 }
 
-void arm2llvm::lift_movz(unsigned opcode) {
+void arm2llvm::lift_movz() {
   assert(CurInst->getOperand(0).isReg());
   assert(CurInst->getOperand(1).isImm());
   auto op = readFromOperand(1, getOperandRegSize(0));

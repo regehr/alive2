@@ -5,7 +5,7 @@
 using namespace lifter;
 using namespace llvm;
 
-void arm2llvm::lift_csinc(unsigned opcode) {
+void arm2llvm::lift_csinc() {
   auto size = getOperandRegSize(0);
   assert(CurInst->getOperand(1).isReg() && CurInst->getOperand(2).isReg());
   assert(CurInst->getOperand(3).isImm());
@@ -70,7 +70,7 @@ void arm2llvm::lift_ccmn() {
   setV(createSelect(cond, v, (nzcv & 1) ? one : zero));
 }
 
-void arm2llvm::lift_ccmp(unsigned opcode) {
+void arm2llvm::lift_ccmp() {
   assert(CurInst->getNumOperands() == 4);
 
   auto lhs = readFromOperand(0);
@@ -104,7 +104,7 @@ void arm2llvm::lift_ccmp(unsigned opcode) {
   setV(new_v_flag);
 }
 
-void arm2llvm::lift_csel(unsigned opcode) {
+void arm2llvm::lift_csel() {
   assert(CurInst->getNumOperands() == 4); // dst, lhs, rhs, cond
   // TODO decode condition and find the approprate cond val
   assert(CurInst->getOperand(1).isReg() && CurInst->getOperand(2).isReg());

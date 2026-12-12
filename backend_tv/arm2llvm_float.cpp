@@ -8,9 +8,8 @@ using namespace lifter;
 using namespace llvm;
 
 void arm2llvm::lift_fccmp() {
-  auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-  auto a = readFromFPOperand(0, operandSize);
-  auto b = readFromFPOperand(1, operandSize);
+  auto a = readFromFPOperand(0);
+  auto b = readFromFPOperand(1);
 
   auto [imm_n, imm_z, imm_c, imm_v] = splitImmNZCV(getImm(2));
   auto [n, z, c, v] = FPCompare(a, b);
@@ -30,13 +29,13 @@ void arm2llvm::lift_fccmp() {
 
 void arm2llvm::lift_fcmp(unsigned opcode) {
   auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-  auto a = readFromFPOperand(0, operandSize);
+  auto a = readFromFPOperand(0);
   Value *b;
   if (opcode == AArch64::FCMPSri || opcode == AArch64::FCMPDri ||
       opcode == AArch64::FCMPESri || opcode == AArch64::FCMPEDri) {
     b = ConstantFP::get(getFPType(operandSize), 0.0);
   } else {
-    b = readFromFPOperand(1, operandSize);
+    b = readFromFPOperand(1);
   }
   auto [n, z, c, v] = FPCompare(a, b);
   setN(n);
@@ -46,8 +45,7 @@ void arm2llvm::lift_fcmp(unsigned opcode) {
 }
 
 void arm2llvm::lift_fsqrt() {
-  auto operandSize = getRegSize(CurInst->getOperand(1).getReg());
-  auto a = readFromFPOperand(1, operandSize);
+  auto a = readFromFPOperand(1);
   auto res = createSQRT(a);
   updateOutputReg(res);
 }
@@ -79,9 +77,9 @@ void arm2llvm::lift_fnm(unsigned opcode) {
   }
   }
 
-  auto a = readFromFPOperand(1, getRegSize(op1.getReg()));
-  auto b = readFromFPOperand(2, getRegSize(op2.getReg()));
-  auto c = readFromFPOperand(3, getRegSize(op3.getReg()));
+  auto a = readFromFPOperand(1);
+  auto b = readFromFPOperand(2);
+  auto c = readFromFPOperand(3);
 
   if (negateProduct) {
     a = createFNeg(a);
@@ -112,8 +110,8 @@ void arm2llvm::lift_fmla_mls(unsigned opcode) {
   }
 
   auto eltSize = getRegSize(op2.getReg());
-  auto c = readFromFPOperand(1, getRegSize(op1.getReg()));
-  auto a = readFromFPOperand(2, eltSize);
+  auto c = readFromFPOperand(1);
+  auto a = readFromFPOperand(2);
   auto b = getIndexedFPElement(op4.getImm(), eltSize, op3.getReg());
 
   if (negateProduct)
@@ -141,7 +139,7 @@ void arm2llvm::lift_fmul_idx(unsigned opcode) {
   }
 
   auto eltSize = getRegSize(op1.getReg());
-  auto a = readFromFPOperand(1, eltSize);
+  auto a = readFromFPOperand(1);
   auto b = getIndexedFPElement(op3.getImm(), eltSize, op2.getReg());
   auto res = createBinop(a, b, op);
   updateOutputReg(res);
@@ -162,8 +160,8 @@ void arm2llvm::lift_fpbinop(unsigned opcode) {
     assert(false && "missed a case");
   }
 
-  auto a = readFromFPOperand(1, getRegSize(CurInst->getOperand(1).getReg()));
-  auto b = readFromFPOperand(2, getRegSize(CurInst->getOperand(2).getReg()));
+  auto a = readFromFPOperand(1);
+  auto b = readFromFPOperand(2);
 
   Value *res = createBinop(a, b, op);
   if (opcode == AArch64::FNMULSrr || opcode == AArch64::FNMULDrr) {
@@ -293,8 +291,8 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
 
   Value *a, *b;
   if (numElts == -1) {
-    a = readFromFPOperand(1, getRegSize(CurInst->getOperand(1).getReg()));
-    b = readFromFPOperand(2, getRegSize(CurInst->getOperand(2).getReg()));
+    a = readFromFPOperand(1);
+    b = readFromFPOperand(2);
   } else {
     a = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
                            /*isFP=*/true);
@@ -456,7 +454,7 @@ void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
 }
 
 void arm2llvm::lift_fabs() {
-  auto a = readFromFPOperand(1, getRegSize(CurInst->getOperand(1).getReg()));
+  auto a = readFromFPOperand(1);
   auto res = createFAbs(a);
   updateOutputReg(res);
 }
@@ -484,7 +482,7 @@ void arm2llvm::lift_cvtf_1(unsigned opcode) {
       opcode == AArch64::SCVTFUXSri || opcode == AArch64::SCVTFUXDri;
 
   auto fTy = getFPType(getRegSize(op0.getReg()));
-  auto val = readFromOperand(1, getRegSize(op1.getReg()));
+  auto val = readFromOperand(1);
   auto converted = isSigned ? createSIToFP(val, fTy) : createUIToFP(val, fTy);
 
   updateOutputReg(converted);
@@ -493,7 +491,7 @@ void arm2llvm::lift_cvtf_1(unsigned opcode) {
 void arm2llvm::lift_frint(unsigned opcode) {
   auto &op1 = CurInst->getOperand(1);
   assert(op1.isReg());
-  auto *v = readFromFPOperand(1, getRegSize(op1.getReg()));
+  auto *v = readFromFPOperand(1);
   auto md = MDString::get(Ctx, "fpexcept.strict");
   Value *converted{nullptr};
   switch (opcode) {
@@ -532,7 +530,7 @@ void arm2llvm::lift_fcvt_4() {
   auto op1Size = getRegSize(op1.getReg());
 
   auto fTy = getFPType(op0Size);
-  auto fp_val = readFromFPOperand(1, op1Size);
+  auto fp_val = readFromFPOperand(1);
 
   auto converted =
       op0Size < op1Size ? createFPTrunc(fp_val, fTy) : createFPExt(fp_val, fTy);
@@ -558,17 +556,15 @@ void arm2llvm::lift_fcvt_1(unsigned opcode) {
       opcode == AArch64::FCVTZSUXSr || opcode == AArch64::FCVTZSUXDr;
 
   auto op0Size = getRegSize(op0.getReg());
-  auto op1Size = getRegSize(op1.getReg());
 
-  auto fp_val = readFromFPOperand(1, op1Size);
+  auto fp_val = readFromFPOperand(1);
   auto converted = isSigned ? createFPToSI_sat(fp_val, getIntTy(op0Size))
                             : createFPToUI_sat(fp_val, getIntTy(op0Size));
   updateOutputReg(converted);
 }
 
 void arm2llvm::lift_fneg() {
-  auto operandSize = getRegSize(CurInst->getOperand(1).getReg());
-  auto fVal = readFromFPOperand(1, operandSize);
+  auto fVal = readFromFPOperand(1);
   auto res = createFNeg(fVal);
   updateOutputReg(res);
 }
