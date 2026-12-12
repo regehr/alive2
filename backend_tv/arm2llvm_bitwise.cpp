@@ -195,45 +195,23 @@ void arm2llvm::lift_bfm() {
   auto immr = getImm(3);
   auto imms = getImm(4);
 
-  // FIXME -- would be better to use decodeBitMasks() here, as
-  // shown in the ARM docs
+  // BFM pseudocode from the ARM docs:
+  //   (wmask, tmask) = DecodeBitMasks(N, imms, immr, FALSE, datasize)
+  //   bot = (dst AND NOT(wmask)) OR (ROR(src, R) AND wmask)
+  //   result = (dst AND NOT(tmask)) OR (bot AND tmask)
+  // which simplifies to: bits under (wmask AND tmask) come from
+  // ROR(src, R), all other bits come from dst
+  uint64_t N = (size == 64) ? 1 : 0;
+  auto [wmask, tmask] =
+      decodeBitMasks((N << 12) | (immr << 6) | imms, size, false);
+  // decodeBitMasks() leaves the bits above a 32-bit register clear
+  uint64_t mask = wmask & tmask;
+  uint64_t keep = ~mask & (size == 64 ? ~0ULL : 0xffffffffULL);
 
-  if (imms >= immr) {
-    // BFXIL
-
-    auto bits = (imms - immr + 1);
-    auto pos = immr;
-    auto mask = (((uint64_t)1 << bits) - 1) << pos;
-
-    auto masked = createAnd(src, getUnsignedIntConst(mask, size));
-    auto shifted = createMaskedLShr(masked, getUnsignedIntConst(pos, size));
-    auto cleared =
-        createAnd(dst, getSignedIntConst((uint64_t)-1 << bits, size));
-    auto res = createOr(cleared, shifted);
-    updateOutputReg(res);
-  } else {
-    auto bits = imms + 1;
-    auto pos = size - immr;
-
-    // This mask deletes `bits` number of bits starting at `pos`.
-    // If the mask is for a 32 bit value, it will chop off the top 32 bits
-    // of the 64 bit mask to keep the mask to a size of 32 bits
-    auto mask =
-        ~((((uint64_t)1 << bits) - 1) << pos) & ((uint64_t)-1 >> (64 - size));
-
-    // get `bits` number of bits from the least significant bits
-    auto bitfield =
-        createAnd(src, getUnsignedIntConst(~((uint64_t)-1 << bits), size));
-
-    // move the bitfield into position
-    auto moved = createMaskedShl(bitfield, getUnsignedIntConst(pos, size));
-
-    // carve out a place for the bitfield
-    auto masked = createAnd(dst, getUnsignedIntConst(mask, size));
-    // place the bitfield
-    auto res = createOr(masked, moved);
-    updateOutputReg(res);
-  }
+  auto rotated = createFShr(src, src, getUnsignedIntConst(immr, size));
+  auto inserted = createAnd(rotated, getUnsignedIntConst(mask, size));
+  auto kept = createAnd(dst, getUnsignedIntConst(keep, size));
+  updateOutputReg(createOr(kept, inserted));
 }
 
 void arm2llvm::lift_ubfm() {

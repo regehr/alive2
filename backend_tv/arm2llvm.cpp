@@ -1693,10 +1693,9 @@ bool arm2llvm::has_s(int instr) {
 // "N:immr:imms" (where the immr and imms fields are each 6 bits) into the
 // integer value it represents with regSize bits. Implementation of the
 // DecodeBitMasks function from the ARMv8 manual.
-//
-// WARNING: tmask is untested
 pair<uint64_t, uint64_t> arm2llvm::decodeBitMasks(uint64_t val,
-                                                  unsigned regSize) {
+                                                  unsigned regSize,
+                                                  bool immediate) {
   // Extract the N, imms, and immr fields.
   unsigned N = (val >> 12) & 1;
   unsigned immr = (val >> 6) & 0x3f;
@@ -1709,10 +1708,12 @@ pair<uint64_t, uint64_t> arm2llvm::decodeBitMasks(uint64_t val,
   unsigned R = immr & (size - 1);
   unsigned S = imms & (size - 1);
   unsigned d = ((S - R) & (size - 1));
-  assert(S != size - 1 && d <= size - 1 &&
+  assert((!immediate || S != size - 1) &&
          "undefined logical immediate encoding");
-  uint64_t wmask = (1ULL << (S + 1)) - 1;
-  uint64_t tmask = (1ULL << min(d + 1, (unsigned)63)) - 1;
+  // Ones(n) for 1 <= n <= 64, avoiding an undefined shift by 64
+  auto ones = [](unsigned n) { return n == 64 ? ~0ULL : (1ULL << n) - 1; };
+  uint64_t wmask = ones(S + 1);
+  uint64_t tmask = ones(d + 1);
   // Rotate wmask right R times to get wmask
   for (unsigned i = 0; i < R; ++i)
     wmask = ((wmask & 1) << (size - 1)) | (wmask >> 1);

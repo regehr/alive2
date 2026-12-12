@@ -224,10 +224,11 @@ public:
   // decodeBitMasks - Decode a logical immediate value in the form
   // "N:immr:imms" (where the immr and imms fields are each 6 bits) into the
   // integer value it represents with regSize bits. Implementation of the
-  // DecodeBitMasks function from the ARMv8 manual.
-  //
-  // WARNING: tmask is untested
-  std::pair<uint64_t, uint64_t> decodeBitMasks(uint64_t val, unsigned regSize);
+  // DecodeBitMasks function from the ARMv8 manual. Pass immediate=false
+  // for the bitfield instructions (BFM/SBFM/UBFM), which permit the
+  // S == esize-1 encoding that is reserved for logical immediates.
+  std::pair<uint64_t, uint64_t> decodeBitMasks(uint64_t val, unsigned regSize,
+                                               bool immediate = true);
 
   // from getShiftType/getShiftValue:
   // https://github.com/llvm/llvm-project/blob/93d1a623cecb6f732db7900baf230a13e6ac6c6a/llvm/lib/Target/AArch64/MCTargetDesc/AArch64AddressingModes.h#L74
