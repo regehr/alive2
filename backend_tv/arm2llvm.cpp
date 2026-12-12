@@ -607,26 +607,6 @@ Value *arm2llvm::makeLoadWithOffset(Value *base, Value *offset, int size) {
 
   debug() << "[makeLoadWithOffset size = " << size << "]\n";
 
-  // FIXME -- this code should not be needed, the ABI guarantees
-  // that loading an i1 should have the rest of the bits clear
-  if (false && size == 1) {
-    *out << "[it's a 1-byte load]\n";
-    if (auto llvmInst = getCurLLVMInst()) {
-      if (auto LI = dyn_cast<LoadInst>(llvmInst)) {
-        if (LI->getType() == getIntTy(1)) {
-          *out << "[following ABI rules for i1]\n";
-          loaded = createAnd(loaded, getUnsignedIntConst(1, 8));
-        } else {
-          *out << "[LLVM inst for this ARM load isn't a load i1]\n";
-        }
-      } else {
-        *out << "[LLVM inst for this ARM load is not a load]\n";
-      }
-    } else {
-      *out << "[can't find an LLVM inst for this ARM load]\n";
-    }
-  }
-
   return loaded;
 }
 
@@ -1768,8 +1748,7 @@ Value *arm2llvm::regShift(Value *value, int encodedShift) {
     // ROR shift
     return createFShr(value, value, exp);
   default:
-    // FIXME: handle other case (msl)
-    *out << "\nERROR: shift type not supported\n\n";
+    *out << "\nERROR: invalid shift type in regShift()\n\n";
     exit(-1);
   }
 }
