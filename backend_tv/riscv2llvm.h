@@ -183,8 +183,6 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *canonicalizeNaN(llvm::Value *V);
   llvm::Value *readFromImmOperand(int idx, unsigned immed_width,
                                   unsigned result_width);
-  std::tuple<llvm::BasicBlock *, llvm::BasicBlock *>
-  getBranchTargetsOperand(int op);
   llvm::Value *getPointerFromMCExpr();
   llvm::Value *getPointerOperand();
   std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,

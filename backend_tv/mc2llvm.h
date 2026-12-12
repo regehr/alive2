@@ -23,6 +23,7 @@
 #include "llvm/MC/MCTargetOptions.h"
 #include "llvm/MC/MCTargetOptionsCommandFlags.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetMachine.h"
 #include <cstdint>
@@ -230,8 +231,15 @@ public:
       if (bb.getName() == name)
         return &bb;
     }
-    assert(false && "basic block not found in getBBByName()");
+    llvm_unreachable("basic block not found in getBBByName()");
   }
+
+  // For a conditional branch whose target is operand op, returns the
+  // block that is reached when the branch is taken, and the block that
+  // is reached when it falls through. When the current machine block
+  // has a single successor, both are that block.
+  std::pair<llvm::BasicBlock *, llvm::BasicBlock *>
+  getBranchTargetsOperand(int op);
 
   llvm::Constant *getUnsignedIntConst(uint64_t val, uint64_t bits) {
     return llvm::ConstantInt::get(Ctx, llvm::APInt(bits, val));

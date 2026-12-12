@@ -987,6 +987,27 @@ void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
   }
 }
 
+pair<BasicBlock *, BasicBlock *> mc2llvm::getBranchTargetsOperand(int op) {
+  auto &jmp_tgt_op = CurInst->getOperand(op);
+  assert(jmp_tgt_op.isExpr() && "expected expression");
+  assert((jmp_tgt_op.getExpr()->getKind() == MCExpr::ExprKind::SymbolRef) &&
+         "expected symbol ref as branch operand");
+  const auto &SRE = cast<MCSymbolRefExpr>(*jmp_tgt_op.getExpr());
+  StringRef name = SRE.getSymbol().getName();
+  auto *taken = getBBByName(name);
+  auto &succs = MCBB->getSuccs();
+  assert(succs.size() == 1 || succs.size() == 2);
+  const string *not_taken_name = nullptr;
+  for (auto &succ : succs) {
+    if (succ->getName() != name) {
+      not_taken_name = &succ->getName();
+      break;
+    }
+  }
+  auto *not_taken = not_taken_name ? getBBByName(*not_taken_name) : taken;
+  return {taken, not_taken};
+}
+
 // allocate stackBytes of stack, plus the stack slots, in LLVMBB. the
 // memory comes from a custom allocator, which fixupOptimizedTgt() turns
 // into an alloca once optimization is done
