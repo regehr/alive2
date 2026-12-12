@@ -57,6 +57,7 @@ class expr {
   static expr mkUInt(uint64_t n, Z3_sort sort);
   static expr mkInt(int64_t n, Z3_sort sort);
   static expr mkConst(Z3_decl decl);
+  static expr some(Z3_sort sort);
 
   bool isUnOp(expr &a, int z3op) const;
   bool isBinOp(expr &a, expr &b, int z3op) const;
