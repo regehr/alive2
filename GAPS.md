@@ -33,17 +33,35 @@ by how much they matter for verifying code that `llc` actually emits.
 ## 1.A Bugs and soundness holes
 
 1. **Calls are matched to source calls via debug line info.** When codegen
-   merges calls, the merged call gets line 0 and debug info can't say which
-   source call it came from. Since 2026-12-12 the lifter then looks for
-   every source call to the same callee (`findSourceCall`), and goes ahead
-   if they agree on the signature and the attributes it reads. This handles
-   tail merging and the AArch64 8-case switch that becomes `madd` + `bl g`
-   (`tests/*/calls/merged-*`). It still fails when the candidates disagree,
-   e.g. `call @g(i8 signext %a)` merged with `call @g(i8 %b)`, and for an
-   indirect call when the source also makes direct calls. If that turns out
-   to matter, give every call with the same facts the same line number and
-   make the column unique: LLVM keeps the line when it merges two locations
-   on the same line.
+   merges calls (tail merging, or a switch whose cases all call the same
+   function), the merged call gets line 0 and debug info can't say which
+   source call it came from.
+
+   Done (2026-12-12):
+   - Source instructions are numbered from 1, so line 0 means "unknown".
+     Before, line 0 named the first source instruction: a merged call
+     either failed to lift, or silently took the attributes of an unrelated
+     first call (a false alarm on RV64, an Alive2 crash on AArch64).
+   - When debug info doesn't name a call to the same callee,
+     `findSourceCall` collects every source call the asm call could have
+     come from. If they agree on everything the lifter reads from a source
+     call (type, calling convention, and the extension, `sret`, `inreg`,
+     `noreturn` and `memory` attributes), it uses any one of them.
+     Otherwise it stops with an error. The GAPS reproducer and the AArch64
+     8-case switch (`madd` + `bl g`) now verify (`tests/*/calls/merged-*`).
+   - The AArch64 lifter now copies a call site's `memory(...)` attribute
+     onto the lifted call, as RV64 already did. Without it, a source call
+     with `memory(none)` crashed Alive2 (`tests/*/calls/call-memory-none`).
+
+   Remains:
+   - Merged calls whose candidates disagree are still rejected, e.g.
+     `call @g(i8 signext %a)` merged with `call @g(i8 %b)`.
+   - A merged indirect call is rejected if the function also makes any
+     direct call, because a direct call can be emitted as an indirect one
+     through the GOT.
+   - If either case turns out to matter: give every call with the same
+     facts the same line number and make the column unique. LLVM keeps the
+     line when it merges two locations on the same line.
 
 2. **Realigned frames give false alarms.** An over-aligned alloca makes the
    prologue realign SP (AArch64 `and sp, x9, #-64`, RV64 `andi sp`). The
@@ -592,10 +610,3 @@ any order of association.
   `fsqrt` plus a fallback call) used to fail call matching (1.A.1). That
   is fixed; even without a loop, scalar `sqrt` still times out (1.F).
 
-## 4.H Suggested order
-
-1. The 4.B quick wins and the 4.E `uabal` crash: small and independent.
-2. The 4.A asm-mode slowdown and a default unroll policy. This is the real
-   gate: nothing with a loop verifies until it's fixed.
-3. 4.C VP/EVL semantics for RV64, and the 4.E NEON instructions for AArch64.
-4. 4.D pointer vectors, 4.F reductions, then 4.G.
