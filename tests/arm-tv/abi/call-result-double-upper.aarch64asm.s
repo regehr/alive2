@@ -4,7 +4,7 @@
 	.type	test,@function
 test:
 	str x30, [sp, #-16]!
-	.loc 1 1 0
+	.loc 1 2 0
 	bl produce
 	umov x0, v0.d[1]
 	ldr x30, [sp], #16

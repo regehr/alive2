@@ -3,7 +3,7 @@
 	.globl	test
 	.type	test,@function
 test:
-	.loc	1 1 0
+	.loc	1 2 0
 	call	callee
 	ret
 .Lfunc_end0:

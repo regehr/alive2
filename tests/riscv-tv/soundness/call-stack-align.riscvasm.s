@@ -5,7 +5,7 @@
 test:
 addi sp, sp, -8
 sd ra, 0(sp)
-.loc 1 0 0
+.loc 1 1 0
 call check_alignment
 ld ra, 0(sp)
 addi sp, sp, 8

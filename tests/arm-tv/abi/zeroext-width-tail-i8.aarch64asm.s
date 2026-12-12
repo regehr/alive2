@@ -3,6 +3,6 @@
 	.globl	test
 	.type	test,@function
 test:
-	.loc 1 1 0
+	.loc 1 2 0
 	b produce
 	.size	test, .-test

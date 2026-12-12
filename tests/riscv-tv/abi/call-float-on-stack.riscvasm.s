@@ -23,7 +23,7 @@ test:
 	li a6, 0
 	li a7, 0
 	sw t0, 0(sp)
-	.loc 1 1 0
+	.loc 1 2 0
 	call consume
 	ld ra, 8(sp)
 	addi sp, sp, 16

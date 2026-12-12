@@ -4,7 +4,7 @@
 	.type	test,@function
 test:
 	xori	ra, ra, 1
-	.loc	1 1 0
+	.loc	1 2 0
 	tail	callee
 .Lfunc_end0:
 	.size	test, .-test

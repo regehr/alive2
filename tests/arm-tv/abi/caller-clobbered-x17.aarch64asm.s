@@ -5,7 +5,7 @@
 test:
 	str x30, [sp, #-16]!
 	mov x17, #42
-	.loc 1 1 0
+	.loc 1 2 0
 	bl clobber
 	mov x0, x17
 	ldr x30, [sp], #16

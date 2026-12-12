@@ -4,6 +4,6 @@
 	.type	test,@function
 test:
 	sub sp, sp, #16
-	.loc 1 1 0
+	.loc 1 2 0
 	b callee
 	.size	test, .-test

@@ -5,7 +5,7 @@
 test:
 	str x30, [sp, #-16]!
 	movi v7.2d, #0
-	.loc 1 1 0
+	.loc 1 2 0
 	bl clobber
 	fmov x0, d7
 	ldr x30, [sp], #16

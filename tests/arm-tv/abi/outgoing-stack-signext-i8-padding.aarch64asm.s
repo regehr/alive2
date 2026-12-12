@@ -8,7 +8,7 @@ test:
 	mov w9, #-1
 	movk x9, #123, lsl #32
 	str x9, [sp]
-	.loc 1 1 0
+	.loc 1 2 0
 	bl consume
 	add sp, sp, #16
 	ldr x30, [sp], #16

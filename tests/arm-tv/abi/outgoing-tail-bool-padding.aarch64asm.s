@@ -4,6 +4,6 @@
 	.type	test,@function
 test:
 	mov w0, #257
-	.loc 1 1 0
+	.loc 1 2 0
 	b consume
 	.size	test, .-test

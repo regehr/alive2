@@ -4,6 +4,6 @@
 	.type	test,@function
 test:
 	mov x19, #0
-	.loc 1 1 0
+	.loc 1 2 0
 	b callee
 	.size	test, .-test

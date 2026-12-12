@@ -8,7 +8,7 @@ test:
 	fli.s fa0, 1.0
 	li a0, 255
 	li a1, 0xffffffff
-	.loc 1 1 0
+	.loc 1 2 0
 	call consume
 	ld ra, 8(sp)
 	addi sp, sp, 16

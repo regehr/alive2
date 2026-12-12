@@ -5,7 +5,7 @@
 test:
 	str x30, [sp, #-16]!
 	mov w0, #257
-	.loc 1 1 0
+	.loc 1 2 0
 	bl consume
 	ldr x30, [sp], #16
 	ret

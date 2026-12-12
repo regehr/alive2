@@ -6,7 +6,7 @@ test:
 	addi sp, sp, -16
 	sd ra, 8(sp)
 	fli.d ft0, 1.0
-	.loc 1 1 0
+	.loc 1 2 0
 	call clobber
 	fmv.d fa0, ft0
 	ld ra, 8(sp)

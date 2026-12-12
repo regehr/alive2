@@ -721,26 +721,15 @@ tuple<Value *, Value *, Value *> arm2llvm::getParamsStoreReg() {
 }
 
 void arm2llvm::doIndirectCall() {
-  if (auto llvmInst = getCurLLVMInst()) {
-    if (auto CI = dyn_cast<CallInst>(llvmInst)) {
-      if (!CI->isIndirectCall()) {
-        *out << "OOPS: expected BR/BLR to map to an indirect call\n\n";
-        exit(-1);
-      }
-      auto reg = CurInst->getOperand(0).getReg();
-      auto fnPtr = readPtrFromReg(reg);
-      FunctionCallee FC(CI->getFunctionType(), fnPtr);
-      doCall(FC, CI, "");
-    } else {
-      *out << "OOPS: debuginfo gave us something that's not a callinst\n";
-      *out << "Can't process BR/BLR instruction\n\n";
-      exit(-1);
-    }
-  } else {
-    *out << "OOPS: no debuginfo mapping exists\n";
-    *out << "Can't process BR/BLR instruction\n\n";
+  auto *CI = findSourceCall(nullptr);
+  if (!CI->isIndirectCall()) {
+    *out << "\nERROR: expected BR/BLR to map to an indirect call\n\n";
     exit(-1);
   }
+  auto reg = CurInst->getOperand(0).getReg();
+  auto fnPtr = readPtrFromReg(reg);
+  FunctionCallee FC(CI->getFunctionType(), fnPtr);
+  doCall(FC, CI, "");
 }
 
 void arm2llvm::doReturn() {
@@ -1214,6 +1203,13 @@ void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
     auto a2 = a.addFnAttribute(Ctx, Attribute::NoReturn);
     CI->setAttributes(a2);
   }
+  // a call-site memory attribute (e.g. "call @f() memory(none)") is a fact
+  // about this call, so it holds for the lifted call as well; without it
+  // the target call may write memory the source call can't, which
+  // Alive2's call-state matching doesn't handle
+  auto memAttr = llvmCI->getAttributes().getFnAttr(Attribute::Memory);
+  if (memAttr.isValid())
+    CI->addFnAttr(memAttr);
   // NB we have to check for both function attributes and call site
   // attributes
   if (llvmCI->hasRetAttr(Attribute::SExt))

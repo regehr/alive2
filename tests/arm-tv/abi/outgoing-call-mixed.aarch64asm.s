@@ -7,7 +7,7 @@ test:
 	fmov s0, #1.0
 	mov w0, #-1
 	mov w1, #1
-	.loc 1 1 0
+	.loc 1 2 0
 	bl consume
 	ldr x30, [sp], #16
 	ret

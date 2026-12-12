@@ -11,7 +11,7 @@ test:
 	fld fs0, 8(sp)
 	ld s0, 0(sp)
 	addi sp, sp, 16
-	.loc 1 1 0
+	.loc 1 2 0
 	tail callee
 .Lfunc_end0:
 	.size	test, .-test

@@ -6,7 +6,7 @@ test:
 	str d8, [sp, #-16]!
 	str x30, [sp, #8]
 	fmov d8, x0
-	.loc 1 1 0
+	.loc 1 2 0
 	bl clobber
 	fmov x0, d8
 	ldr x30, [sp, #8]

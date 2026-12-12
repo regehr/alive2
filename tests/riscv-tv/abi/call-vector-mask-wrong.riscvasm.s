@@ -3,7 +3,7 @@
 	.globl	f
 	.type	f,@function
 f:
-	.loc	1 0 0
+	.loc	1 1 0
 	addi	sp, sp, -48
 	sd	ra, 40(sp)
 	csrr	a0, vlenb
@@ -13,10 +13,10 @@ f:
 	call	g
 	addi	a0, sp, 32
 	vl1r.v	v8, (a0)
-	.loc	1 1 0
+	.loc	1 2 0
 	vsetvli	a0, zero, e8, mf2, ta, ma
 	vmxor.mm	v0, v0, v8
-	.loc	1 2 0
+	.loc	1 3 0
 	csrr	a0, vlenb
 	add	sp, sp, a0
 	ld	ra, 40(sp)

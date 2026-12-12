@@ -5,7 +5,7 @@
 test:
   addi sp, sp, -16
   sd ra, 8(sp)
-  .loc 1 0 0
+  .loc 1 1 0
   call callee
   ld ra, 8(sp)
   addi sp, sp, 16

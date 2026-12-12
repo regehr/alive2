@@ -1042,6 +1042,17 @@ public:
   llvm::Value *guardIntegerABI(llvm::Value *value, llvm::Value *valid);
   void doDirectCall();
   llvm::Instruction *getCurLLVMInst();
+  // the source call whose call-site facts (signature, calling convention,
+  // attributes) the current assembly call takes. callee is the function or
+  // other global the assembly calls, or null for an indirect call. exits
+  // with an error if no source call can be identified
+  llvm::CallInst *findSourceCall(llvm::Value *callee);
+  // the type that a direct call to callee is lifted with, when it came from
+  // the source call CI
+  static llvm::FunctionType *directCallType(const llvm::CallInst &CI,
+                                            const llvm::Value *callee);
+  // the intrinsic that a symbol the assembly calls stands for, if any
+  llvm::Intrinsic::ID intrinsicFor(llvm::StringRef name) const;
   void liftInst(llvm::MCInst &I);
   void invalidateReg(unsigned Reg, unsigned Width);
   void createRegStorage(unsigned Reg, unsigned Width, const std::string &Name);

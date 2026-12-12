@@ -69,7 +69,10 @@ void addDebugInfo(Function *srcFn,
                                     Ty, 0, DINode::FlagPrototyped,
                                     DISubprogram::SPFlagDefinition);
   srcFn->setSubprogram(SP);
-  unsigned line = 0;
+  // line 0 means "no source location": the backend gives it to an
+  // instruction it made by merging others from different lines, so no
+  // instruction may be numbered 0
+  unsigned line = 1;
   for (auto &bb : *srcFn) {
     for (auto &i : bb) {
       lineMap[line] = &i;

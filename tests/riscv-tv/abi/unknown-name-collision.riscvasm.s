@@ -5,7 +5,7 @@
 test:
 	addi sp, sp, -16
 	sd ra, 8(sp)
-	.loc 1 1 0
+	.loc 1 2 0
 	call __backend_tv_unknown_i64
 	li a0, 0
 	ld ra, 8(sp)

@@ -21,7 +21,7 @@ test:
 	fmv.d.x fs1, zero
 	fmv.d.x fs2, zero
 	fmv.d.x fs11, zero
-	.loc 1 1 0
+	.loc 1 2 0
 	call clobber
 	fcvt.l.d a0, fs0, rtz
 	add a0, a0, s0

@@ -32,25 +32,18 @@ by how much they matter for verifying code that `llc` actually emits.
 
 ## 1.A Bugs and soundness holes
 
-1. **Calls are matched to source calls via debug line info**, so when codegen
-   merges calls, lifting fails ("can't locate corresponding source-side call
-   instruction"). Confirmed on both targets. On AArch64, an 8-case switch
-   where each case calls `@g(i32 K)` becomes a single `madd` + `bl g`. A
-   smaller reproducer, where tail merging leaves a single call:
-   ```llvm
-   declare void @g(i64)
-   define void @f(i1 %c, i64 %a, i64 %b) {
-     br i1 %c, label %x, label %y
-   x:
-     call void @g(i64 %a)
-     br label %e
-   y:
-     call void @g(i64 %b)
-     br label %e
-   e:
-     ret void
-   }
-   ```
+1. **Calls are matched to source calls via debug line info.** When codegen
+   merges calls, the merged call gets line 0 and debug info can't say which
+   source call it came from. Since 2026-12-12 the lifter then looks for
+   every source call to the same callee (`findSourceCall`), and goes ahead
+   if they agree on the signature and the attributes it reads. This handles
+   tail merging and the AArch64 8-case switch that becomes `madd` + `bl g`
+   (`tests/*/calls/merged-*`). It still fails when the candidates disagree,
+   e.g. `call @g(i8 signext %a)` merged with `call @g(i8 %b)`, and for an
+   indirect call when the source also makes direct calls. If that turns out
+   to matter, give every call with the same facts the same line number and
+   make the column unique: LLVM keeps the line when it merges two locations
+   on the same line.
 
 2. **Realigned frames give false alarms.** An over-aligned alloca makes the
    prologue realign SP (AArch64 `and sp, x9, #-64`, RV64 `andi sp`). The
@@ -596,8 +589,8 @@ any order of association.
 - **Vector FP is expensive for the solver even outside loops:** small-vector
   `fptosi`, `sqrt`, and `fma` time out on RV64 at 30 s (1.F).
 - **A loop that calls `sqrt`** (math-errno is on by default, so llc emits
-  `fsqrt` plus a fallback call) fails call matching ("can't locate
-  corresponding source-side call instruction"; 1.A.1).
+  `fsqrt` plus a fallback call) used to fail call matching (1.A.1). That
+  is fixed; even without a loop, scalar `sqrt` still times out (1.F).
 
 ## 4.H Suggested order
 

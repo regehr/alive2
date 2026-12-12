@@ -7,6 +7,6 @@ test:
 	mov x19, #0
 	mov x30, #0
 	ldp x19, x30, [sp], #16
-	.loc 1 1 0
+	.loc 1 2 0
 	b callee
 	.size	test, .-test

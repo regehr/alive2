@@ -5,7 +5,7 @@
 test:
 	stp x29, x30, [sp, #-16]!
 	mov x29, sp
-	.loc 1 1 0
+	.loc 1 2 0
 	bl callee
 	ldp x29, x30, [sp], #16
 	ret

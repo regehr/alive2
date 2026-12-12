@@ -15,7 +15,7 @@ test:
 	fli.d fa5, 1.0
 	fli.d fa6, 1.0
 	fli.d fa7, 1.0
-	.loc 1 1 0
+	.loc 1 2 0
 	call consume
 	ld ra, 8(sp)
 	addi sp, sp, 16

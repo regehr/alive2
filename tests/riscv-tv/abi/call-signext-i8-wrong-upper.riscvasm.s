@@ -6,7 +6,7 @@ test:
 	addi sp, sp, -16
 	sd ra, 8(sp)
 	li a0, 0xffffffff
-	.loc 1 1 0
+	.loc 1 2 0
 	call consume
 	ld ra, 8(sp)
 	addi sp, sp, 16

@@ -4,7 +4,7 @@
 	.type	test,@function
 test:
 	fmv.d.x fs11, zero
-	.loc 1 1 0
+	.loc 1 2 0
 	tail clobber
 .Lfunc_end0:
 	.size	test, .-test

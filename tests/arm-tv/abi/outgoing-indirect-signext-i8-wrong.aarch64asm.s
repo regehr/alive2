@@ -6,7 +6,7 @@ test:
 	str x30, [sp, #-16]!
 	mov x9, x0
 	mov w0, #255
-	.loc 1 1 0
+	.loc 1 2 0
 	blr x9
 	ldr x30, [sp], #16
 	ret

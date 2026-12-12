@@ -644,42 +644,8 @@ void mc2llvm::doDirectCall() {
     exit(-1);
   }
 
-  auto llvmInst = getCurLLVMInst();
-  CallInst *llvmCI{nullptr};
-  if (!llvmInst) {
-    *out << "oops, no debuginfo mapping exists\n";
-  } else {
-    llvmCI = dyn_cast<CallInst>(llvmInst);
-    if (!llvmCI)
-      *out << "oops, debuginfo gave us something that's not a callinst\n";
-  }
-  if (!llvmCI) {
-    *out << "error: can't locate corresponding source-side call instruction\n";
-    exit(-1);
-  }
-
-  // Prefer the call site's signature. LLVM lets it differ from the callee's
-  // declaration -- `call void @g0()' against `declare void @g0(i32)' is legal
-  // -- and the assembly was generated from the call site, so it is what says
-  // how many arguments were really passed. Indexing the declaration's
-  // parameters into a shorter argument list used to trip an assertion inside
-  // LLVM. When the symbol is not a function at all, as in a call to a global
-  // variable, the call site is the only signature there is.
-  //
-  // Two cases have to fall back to the declaration. A variadic call site does
-  // not list its variadic arguments, so it under-describes the call: for
-  // `call void (ptr, ...) @g0(ptr %0, i32 42)' the site has one parameter and
-  // the assembly passed two. And where the backend synthesized the callee --
-  // lowering llvm.memset.p0.i32 into a call to memset, which we map to
-  // llvm.memset.p0.i64 -- the arguments belong to that synthesized callee.
-  auto *srcCallee = dyn_cast_or_null<Function>(llvmCI->getCalledOperand());
-  auto *siteTy = llvmCI->getFunctionType();
-  auto *fnTy = siteTy;
-  if (callee) {
-    bool sameFn = srcCallee && srcCallee->getName() == callee->getName();
-    if (siteTy->isVarArg() || !sameFn)
-      fnTy = callee->getFunctionType();
-  }
+  auto *llvmCI = findSourceCall(expr);
+  auto *fnTy = directCallType(*llvmCI, expr);
   if (fnTy->isVarArg()) {
     *out << "\nERROR: varargs not supported\n\n";
     exit(-1);
@@ -690,6 +656,160 @@ void mc2llvm::doDirectCall() {
 
 Instruction *mc2llvm::getCurLLVMInst() {
   return (Instruction *)(CurInst->getLoc().getPointer());
+}
+
+// Prefer the call site's signature. LLVM lets it differ from the callee's
+// declaration -- `call void @g0()' against `declare void @g0(i32)' is legal
+// -- and the assembly was generated from the call site, so it is what says
+// how many arguments were really passed. Indexing the declaration's
+// parameters into a shorter argument list used to trip an assertion inside
+// LLVM. When the symbol is not a function at all, as in a call to a global
+// variable, the call site is the only signature there is.
+//
+// Two cases have to fall back to the declaration. A variadic call site does
+// not list its variadic arguments, so it under-describes the call: for
+// `call void (ptr, ...) @g0(ptr %0, i32 42)' the site has one parameter and
+// the assembly passed two. And where the backend synthesized the callee --
+// lowering llvm.memset.p0.i32 into a call to memset, which we map to
+// llvm.memset.p0.i64 -- the arguments belong to that synthesized callee.
+FunctionType *mc2llvm::directCallType(const CallInst &CI,
+                                      const Value *callee) {
+  auto *siteTy = CI.getFunctionType();
+  auto *fn = dyn_cast<Function>(callee);
+  if (!fn)
+    return siteTy;
+  auto *srcCallee = dyn_cast_or_null<Function>(CI.getCalledOperand());
+  bool sameFn = srcCallee && srcCallee->getName() == fn->getName();
+  if (siteTy->isVarArg() || !sameFn)
+    return fn->getFunctionType();
+  return siteTy;
+}
+
+Intrinsic::ID mc2llvm::intrinsicFor(StringRef name) const {
+  // lookupIntrinsicID() asserts that it is given an llvm.* name
+  if (name.starts_with("llvm."))
+    return Intrinsic::lookupIntrinsicID(name);
+  // a libcall name the backend synthesizes, such as memset, when the source
+  // declares a function of that name, so lazyAddGlobal() kept it
+  auto got = intrinsic_names.find(name.str());
+  if (got == intrinsic_names.end())
+    return Intrinsic::not_intrinsic;
+  return Intrinsic::lookupIntrinsicID(got->second);
+}
+
+namespace {
+
+// Whether lifting a call from a or from b would come out the same: the
+// lifters read only these facts from the source call. Anything that
+// doDirectCall(), the targets' doIndirectCall(), doCall(), or marshallArgs()
+// starts reading from the source call has to be compared here too.
+// CallBase::paramHasAttr(), hasRetAttr() and hasFnAttr() also consult the
+// called function's declaration, so its attributes are covered.
+bool sameCallSiteFacts(const CallInst &a, FunctionType *aTy, const CallInst &b,
+                       FunctionType *bTy) {
+  if (aTy != bTy || a.getCallingConv() != b.getCallingConv() ||
+      a.arg_size() != b.arg_size())
+    return false;
+  for (auto kind : {Attribute::SExt, Attribute::ZExt})
+    if (a.hasRetAttr(kind) != b.hasRetAttr(kind))
+      return false;
+  if (a.hasFnAttr(Attribute::NoReturn) != b.hasFnAttr(Attribute::NoReturn))
+    return false;
+  if (a.getAttributes().getFnAttr(Attribute::Memory) !=
+      b.getAttributes().getFnAttr(Attribute::Memory))
+    return false;
+  for (unsigned i = 0; i < a.arg_size(); ++i)
+    for (auto kind : {Attribute::SExt, Attribute::ZExt, Attribute::StructRet,
+                      Attribute::InReg})
+      if (a.paramHasAttr(i, kind) != b.paramHasAttr(i, kind))
+        return false;
+  return true;
+}
+
+} // namespace
+
+// Debug line info says which source instruction each assembly instruction
+// came from, but it can't always say: when the backend merges calls, as tail
+// merging does with the same call in both arms of a branch, the merged call
+// gets line 0, "no location". And a call that has no .loc of its own takes
+// the line of whatever came before it.
+//
+// The lifter doesn't need to know which source call this was, though, only
+// facts about it that it uses to lift the call. So believe the line info
+// when it names a call to the same callee, and otherwise find every source
+// call that the assembly call might have come from: if they all agree on
+// those facts, any of them will do.
+CallInst *mc2llvm::findSourceCall(Value *callee) {
+  bool indirect = !callee;
+  string name = indirect ? "" : callee->getName().str();
+  auto id = indirect ? Intrinsic::not_intrinsic : intrinsicFor(name);
+
+  // a call the line info can be believed about: a direct call to the same
+  // function, global, or intrinsic, or an indirect call for an indirect one
+  auto matches = [&](const CallInst &CI) {
+    auto *op = CI.getCalledOperand()->stripPointerCasts();
+    if (indirect)
+      return !isa<Function>(op);
+    if (auto *gv = dyn_cast<GlobalValue>(op); gv && gv->getName() == name)
+      return true;
+    auto *fn = dyn_cast<Function>(op);
+    return fn && id != Intrinsic::not_intrinsic && fn->getIntrinsicID() == id;
+  };
+
+  if (auto *CI = dyn_cast_or_null<CallInst>(getCurLLVMInst());
+      CI && !CI->isInlineAsm() && matches(*CI))
+    return CI;
+
+  // Otherwise, every source call the assembly call could have come from. For
+  // a direct call that includes indirect source calls, since the backend
+  // can fold a call through a known pointer into a direct one. For an
+  // indirect call it includes direct calls, which the backend calls through
+  // the GOT in some configurations; we can't tell those apart, so finding
+  // one is an error. Intrinsics that the backend turns into libcalls call
+  // them directly. The __backend_tv_ helpers come from source-side inline
+  // asm that has been lifted, and the assembly can't call them.
+  auto candidate = [&](const CallInst &CI) {
+    if (CI.isInlineAsm())
+      return false;
+    auto *fn = CI.getCalledFunction();
+    if (indirect)
+      return !fn || !(fn->isIntrinsic() || fn->getName().starts_with(
+                                                    "__backend_tv_"));
+    return matches(CI) || !fn;
+  };
+
+  CallInst *found = nullptr;
+  FunctionType *foundTy = nullptr;
+  for (auto &i : instructions(*srcFn)) {
+    auto *CI = dyn_cast<CallInst>(&i);
+    if (!CI || !candidate(*CI))
+      continue;
+    if (indirect && CI->getCalledFunction()) {
+      *out << "\nERROR: debug info doesn't identify the source call of an "
+              "indirect call, and it may have come from the direct call to "
+           << CI->getCalledFunction()->getName().str() << "\n\n";
+      exit(-1);
+    }
+    auto *ty = indirect ? CI->getFunctionType() : directCallType(*CI, callee);
+    if (!found) {
+      found = CI;
+      foundTy = ty;
+    } else if (!sameCallSiteFacts(*found, foundTy, *CI, ty)) {
+      *out << "\nERROR: debug info doesn't identify the source call of a "
+              "call to "
+           << (indirect ? string("a function pointer") : name)
+           << ", and the source calls it might have come from differ in "
+              "their signatures or attributes\n\n";
+      exit(-1);
+    }
+  }
+  if (!found) {
+    *out << "\nERROR: can't locate corresponding source-side call "
+            "instruction\n\n";
+    exit(-1);
+  }
+  debug() << "source call found by callee, not by debug info\n";
+  return found;
 }
 
 void mc2llvm::storeToMemoryValOffset(Value *base, Value *offset, uint64_t size,

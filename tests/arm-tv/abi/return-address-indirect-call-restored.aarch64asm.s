@@ -4,7 +4,7 @@
 	.type	test,@function
 test:
 	stp x29, x30, [sp, #-16]!
-	.loc 1 1 0
+	.loc 1 2 0
 	blr x0
 	ldp x29, x30, [sp], #16
 	ret

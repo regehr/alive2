@@ -30,7 +30,10 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
   if (prev_line == ASMLine::terminator)
     curBB = MF.addBlock(MF.getLabel());
 
-  Instruction *LLVMInst = lineMap[curDebugLine];
+  // line 0, and any line not in the map, says nothing about where the
+  // instruction came from
+  auto found = lineMap.find(curDebugLine);
+  Instruction *LLVMInst = found == lineMap.end() ? nullptr : found->second;
   SMLoc Loc = SMLoc::getFromPointer((char *)LLVMInst);
   MCInst i(Inst);
   i.setLoc(Loc);

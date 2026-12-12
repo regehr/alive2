@@ -9,7 +9,7 @@ test:
 	sd s1, 8(sp)
 	li s1, 2
 .Lloop:
-	.loc 1 2 0
+	.loc 1 3 0
 	call clobber
 	addi s1, s1, -1
 	beqz s1, .Lexit

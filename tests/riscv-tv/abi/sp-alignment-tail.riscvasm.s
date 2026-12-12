@@ -5,7 +5,7 @@
 test:
   addi sp, sp, -16
   addi sp, sp, 16
-  .loc 1 0 0
+  .loc 1 1 0
   tail callee
 .Lfunc_end0:
 .size test,.-test
