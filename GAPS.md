@@ -212,17 +212,17 @@ split into those two before comparison.
 
 ## 1.H Already working on both
 
-Calls with arguments in registers and on the stack, i128 arguments,
-indirect and tail calls, calls to `sym+c`, globals and constant tables
-(including self-referencing initializers and `sym±c` offsets folded into
-address operands, such as `:lo12:g+8` and `%lo(g+8)`), `memcpy`/`memset`/
-`memmove` libcalls, `sincos`, frames larger than 2048 (and 64 KiB) bytes, stack
-protectors, source-side inline asm. The stack size comes from the code generator's `MachineFrameInfo`, recorded
-by a pass that runs right after prologue/epilogue insertion. It falls back to
-the CFI (for `--asm-input`, and for frames with scalable or variable-sized
-objects), and then to 2048 bytes. Stored `i1` values are constrained: a
-hand-written store of 3 for `store i1 true` is rejected with a memory mismatch
-on both targets.
+Calls with arguments in registers and on the stack, i128 arguments, indirect
+and tail calls, calls to `sym+c`, globals and constant tables (including
+self-referencing initializers and `sym±c` offsets folded into address
+operands, such as `:lo12:g+8` and `%lo(g+8)`), `memcpy`/`memset`/`memmove`
+libcalls, `sincos`, frames larger than 2048 (and 64 KiB) bytes, stack
+protectors, source-side inline asm. The stack size comes from the code
+generator's `MachineFrameInfo`, recorded by a pass that runs right after
+prologue/epilogue insertion. It falls back to the CFI (for `--asm-input`, and
+for frames with scalable or variable-sized objects), and then to 2048 bytes.
+Stored `i1` values are constrained: a hand-written store of 3 for `store i1
+true` is rejected with a memory mismatch on both targets.
 
 # Part 2: RV64 only
 
@@ -230,24 +230,7 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 
 ## 2.A Bugs and soundness holes
 
-1. **A branch to an `unreachable` block at the end of the function is
-   rejected** with "Assembly falls through past the end of the function". The
-   RISC-V backend keeps `beqz a0, .LBB0_2` pointing at an empty label at the
-   end of the function; AArch64's llc deletes the branch, so it isn't affected.
-   Lifting that block as `unreachable` would be sound, since it only adds UB to
-   the target.
-   ```llvm
-   define i64 @f(i64 %a) {
-     %c = icmp eq i64 %a, 0
-     br i1 %c, label %u, label %r
-   u:
-     unreachable
-   r:
-     ret i64 %a
-   }
-   ```
-
-2. **`vset{i}vli` picks `vl` independently each time.** With AVL between
+1. **`vset{i}vli` picks `vl` independently each time.** With AVL between
    VLMAX and 2×VLMAX, the spec lets the implementation choose `vl`, but the
    same AVL and VLMAX always give the same `vl`. The lifter lets each
    `vsetivli` choose on its own. In the target this is a false alarm
@@ -256,6 +239,19 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
    (`tests/riscv-tv/inline-asm/vsetvli-deterministic-wrong`). Both tests are
    XFAIL. The planned fix is a shared uninterpreted function for
    speculatable pure calls.
+
+Fixed (2026-12-13): **control running off the end of the function**, as
+when RV64's llc keeps `beqz a0, .LBB0_2` pointing at an empty label at the
+end for an `unreachable` block. The lifter used to reject this with
+"Assembly falls through past the end of the function". Now it lifts it as a
+call to an opaque function, `__backend_tv_fell_off_function_end`, so the
+code verifies only where the source is UB. A plain `unreachable` would be
+unsound, since the target is optimized before the comparison and the
+branch to it could be folded away; a trap would wrongly match a source
+trap (`tests/riscv-tv/branch/branch-to-*`, `fallthrough-*`). The lifter is
+shared, so AArch64 gets this too. A final conditional branch whose untaken
+path leaves the function with no block after it is still rejected with the
+old error, and so is falling out of inline asm.
 
 Fixed (2026-12-13): `unimp` (what llc emits for `llvm.trap`), `c.unimp`,
 `ebreak` and `c.ebreak` are lifted as a trap followed by `unreachable`, and
@@ -358,18 +354,18 @@ these fail later, at lifting, with "Unsupported instruction":
 
 ## 2.F Already working
 
-RV64I/M, `llvm.trap`, `llvm.prefetch`, Zba/Zbb/Zbs, Zicond, compressed instructions, F/D/Zfhmin/Zfa
-(including `fli`, `fround`, `fminm`, `fcvtmod`), and NaN-boxing checks on FP
-registers. FP arguments that spill to GPRs or the stack are handled. Most
-of V: integer, fixed-point (`vxrm`/`vxsat`), FP, masks, permutes,
-reductions, and unit-stride, strided, indexed, segment, and whole-register
-memory accesses. Also Zvbb/Zvkb and Zvfhmin. Fixed and scalable vectors
-are passed in RVV register groups, and `riscv_vector_cc` callee-saved
+RV64I/M, `llvm.trap`, `llvm.prefetch`, Zba/Zbb/Zbs, Zicond, compressed
+instructions, F/D/Zfhmin/Zfa (including `fli`, `fround`, `fminm`, `fcvtmod`),
+and NaN-boxing checks on FP registers. FP arguments that spill to GPRs or the
+stack are handled. Most of V: integer, fixed-point (`vxrm`/`vxsat`), FP,
+masks, permutes, reductions, and unit-stride, strided, indexed, segment, and
+whole-register memory accesses. Also Zvbb/Zvkb and Zvfhmin. Fixed and scalable
+vectors are passed in RVV register groups, and `riscv_vector_cc` callee-saved
 registers are checked. `vp.add`, `vector.splice`, and `interleave2` work at
 the IR level. Every SP write is checked for 16-byte alignment, and every
 return checks SP, ra, gp, tp, s0–s11 and fs0–fs11. Nonstandard codegen
-attributes (shadow call stack, `interrupt`, `naked`, patchable entries,
-stack probing, save-restore, CFI, kcfi) are rejected with clear errors.
+attributes (shadow call stack, `interrupt`, `naked`, patchable entries, stack
+probing, save-restore, CFI, kcfi) are rejected with clear errors.
 
 # Part 3: AArch64 only
 
@@ -388,24 +384,22 @@ stack probing, save-restore, CFI, kcfi) are rejected with clear errors.
    }
    ```
 
-2. **SVE/scalable types abort the tool** (exit 134, LLVM fatal error inside
-   llc) instead of failing with a clean `ERROR:`. Happens for `llvm.vscale`
-   ("Cannot select") and for `<vscale x …>` arguments ("Don't know how to
-   legalize this scalable vector type"). Re-confirmed 2026-12-13. Calls
-   that pass or return scalable vectors are now rejected cleanly.
-
-3. **A `brk` followed by more instructions breaks lifting.** Every `brk`
-   becomes trap+`unreachable`, so anything after it in the same block lands
-   after a terminator. llc only emitted this for `llvm.debugtrap`, which is now
-   rejected, so it can now only come from hand-written or inline asm.
-   With `--asm-input`, `brk #1` followed by an instruction still gives
-   "Lifted module is broken".
-
-4. **SP alignment isn't checked at SP-based loads and stores.** It is checked
+2. **SP alignment isn't checked at SP-based loads and stores.** It is checked
    at calls and returns, but a function that makes no call can misalign SP and
    access memory through it, which faults on Linux. The RV64 lifter already
    asserts 16-byte alignment every time SP is written; doing the same here
    would fix this.
+
+Fixed (2026-12-13):
+- **SVE/scalable types no longer abort the tool.** llc used to die (exit
+  134) on `llvm.vscale` and on any scalable vector it had to lower. They
+  are now rejected before codegen with "scalable vectors and llvm.vscale
+  are not supported on AArch64" (`tests/arm-tv/unhandled/sve-*`). Unused
+  scalable arguments still get the calling convention model's message.
+- **A `brk` followed by more instructions** gave "Lifted module is broken".
+  The code after it is now lifted into an unreachable block, on the classic
+  path and (untested, since ASLP is off here) the ASLP path
+  (`tests/arm-tv/misc/brk-*`).
 
 ## 3.B ABI / calling convention
 
@@ -509,8 +503,8 @@ code, struct copy). Each was compiled with `clang -O3 -fno-unroll-loops`
 (RV64 with `-march=rva23u64`) and run through backend-tv.
 
 - **As compiled:** almost nothing verifies; 25 of 36 kernels on each target
-  stop at `noalias`.
-- **With `noalias` stripped from copies:**
+  stopped at `noalias`. backend-tv now strips it, with a warning (4.B).
+- **With `noalias` stripped from copies** (what backend-tv now does itself):
   - RV64: only two kernels with real vector code verify, both SLP. Every
     vectorized loop is "failed-to-prove" because of the `vp.*` intrinsics.
   - AArch64: only one SLP kernel verifies. The loops time out, or hit
@@ -616,8 +610,9 @@ any order of association.
   Vectorized code works for any VLEN, and clang marks it
   `vscale_range(2,1024)`, so it should be checked at several. This waits on
   the multi-vscale work.
-- **AArch64 SVE isn't modeled at all** (3.A.2). Generic AArch64 doesn't use
-  it, but `-march=armv9-a` and Neoverse targets do.
+- **AArch64 SVE isn't modeled at all**; it is rejected cleanly (3.A).
+  Generic AArch64 doesn't use it, but `-march=armv9-a` and Neoverse targets
+  do.
 - **Vector FP is expensive for the solver even outside loops:** small-vector
   `fptosi`, `sqrt`, and `fma` time out on RV64 at 30 s (1.F).
 - **A loop that calls `sqrt`** (math-errno is on by default, so llc emits

@@ -309,6 +309,28 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
       for (auto &Op : I.operands())
         check(Op->getType());
     }
+
+    // SVE isn't modeled, and at our generic AArch64 target llc aborts on
+    // any scalable vector it has to lower, and on llvm.vscale. Unused
+    // scalable arguments get through codegen; the calling convention model
+    // rejects them with a more specific message, so only the body is
+    // checked here. With -asm-input there is no codegen to protect.
+    if (opt_backend == "aarch64" && opt_asm_input == "") {
+      for (auto &I : llvm::instructions(*srcFn)) {
+        bool bad = I.getType()->isScalableTy();
+        for (auto &Op : I.operands())
+          bad |= Op->getType()->isScalableTy();
+        if (auto *AI = llvm::dyn_cast<llvm::AllocaInst>(&I))
+          bad |= AI->getAllocatedType()->isScalableTy();
+        if (auto *II = llvm::dyn_cast<llvm::IntrinsicInst>(&I))
+          bad |= II->getIntrinsicID() == llvm::Intrinsic::vscale;
+        if (bad) {
+          *out << "\nERROR: scalable vectors and llvm.vscale are not supported "
+                  "on AArch64 (SVE is not modeled)\n\n";
+          exit(-1);
+        }
+      }
+    }
   }
 
   // thread-local variables that the function can reach, directly, through

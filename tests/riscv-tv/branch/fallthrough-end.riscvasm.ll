@@ -1,4 +1,4 @@
-; CHECK: ERROR: Assembly falls through past the end of the function
+; CHECK: 1 incorrect transformations
 ; CHECK-NOT: Transformation seems to be correct!
 
 ; Reaching the end of the assembly must not supply a missing return.

@@ -12,6 +12,13 @@ void arm2llvm::lift(MCInst &I) {
 
   StringRef instStr = InstPrinter->getOpcodeName(I.getOpcode());
 
+  // the previous instruction ended its block without leaving the
+  // function's control flow, as BRK does (trap + unreachable): whatever
+  // follows in the same machine block is unreachable, so lift it into a
+  // fresh block with no predecessors
+  if (LLVMBB->hasTerminator())
+    LLVMBB = BasicBlock::Create(Ctx, "lifter_" + nextName(), liftedFn);
+
   if (tryLiftWithASLP(*this, I, instStr))
     return;
 

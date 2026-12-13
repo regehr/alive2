@@ -1005,9 +1005,21 @@ void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
   // machine code falls through but LLVM isn't allowed to
   if (!LLVMBB->hasTerminator()) {
     auto succs = MCBB->getSuccs().size();
-    if (succs == 0) {
-      // Supply a terminator for now, but reject any reachable fallthrough
-      // before optimization could exploit this unreachable.
+    if (succs == 0 && !inlineAsmMode) {
+      // Control runs off the end of the function, into whatever code
+      // comes next. Model that as a call to an opaque function that
+      // nothing in the source can match, so the code verifies only where
+      // the source is UB. A bare unreachable would be unsound: the target
+      // is optimized before the comparison, and the optimizer could fold
+      // away the branch leading here. An llvm.trap would be unsound too,
+      // since it would match a trap in the source.
+      auto *FT = FunctionType::get(Type::getVoidTy(Ctx), false);
+      auto callee = LiftedModule->getOrInsertFunction(
+          "__backend_tv_fell_off_function_end", FT);
+      CallInst::Create(callee, {}, "", LLVMBB);
+      createUnreachable();
+    } else if (succs == 0) {
+      // inline asm must leave at its end; the caller rejects this
       fallthroughBlocks.insert(LLVMBB);
       createUnreachable();
     } else if (succs == 1) {
