@@ -1,4 +1,8 @@
 ; XFAIL: Value mismatch
+; The same LLVM codegen bug as ub-3.aarch64.ll: the udiv overwrites the
+; dividend in w8, then "msub w8, w8, w0, w8" reads w8 again as if it still
+; held the dividend. The sshl.sat by a huge amount is poison, so the frozen
+; dividend is arbitrary, and llc leaves it in whatever w8 held on entry.
 target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
 
 define i16 @f(i16 %0, i64 %1) {

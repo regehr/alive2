@@ -79,7 +79,9 @@ class Alive2TestCase(lit.Test.Test):
 class Alive2Test(TestFormat):
   def __init__(self):
     self.regex_errs = re.compile(r";\s*(ERROR:.*)")
-    self.regex_xfail = re.compile(r";\s*XFAIL:\s*(.*)")
+    # [ \t] rather than \s, which would let a bare "; XFAIL:" take the
+    # next line as its text
+    self.regex_xfail = re.compile(r";[ \t]*XFAIL:[ \t]*(.*)")
     self.regex_args = re.compile(r"(?:;|//)\s*TEST-ARGS:(.*)")
     self.regex_check = re.compile(r"(?:;|//)\s*CHECK:(.*)")
     self.regex_check_not = re.compile(r"(?:;|//)\s*CHECK-NOT:(.*)")
@@ -189,6 +191,12 @@ class Alive2Test(TestFormat):
       
     input = readFile(test)
 
+    # an XFAIL with no text would match any output
+    xfail = self.regex_xfail.search(input)
+    if xfail != None and xfail.group(1).strip() == '':
+      return lit.Test.FAIL, \
+        'XFAIL needs the text that the failing output contains'
+
     # add test-specific args
     m = self.regex_args.search(input)
     if m != None:
@@ -227,7 +235,6 @@ class Alive2Test(TestFormat):
     out, err, exitCode = executeCommand(cmd, {'ASLP': str(int(bool(testcase.aslp)))})
     output = out + err
 
-    xfail = self.regex_xfail.search(input)
     if xfail != None and output.find(xfail.group(1)) != -1:
       return lit.Test.XFAIL, ''
 
