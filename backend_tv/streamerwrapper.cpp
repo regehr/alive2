@@ -89,10 +89,15 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
     if (Size == 8)
       return;
     Value->dump();
-    *out << "\nERROR: unsupported " << Size
-         << "-byte symbolic value emitted into section '" << curSec
-         << "'\n\n";
-    exit(-1);
+    error("unsupported " + std::to_string(Size) +
+          "-byte symbolic value emitted into section '" + curSec + "'");
+  };
+  // anything we can't model has to stop us: leaving it out of the global
+  // would move everything after it
+  auto unsupported = [&](const char *what) {
+    Value->dump();
+    error(std::string("unsupported ") + what + " emitted into section '" +
+          curSec + "'");
   };
   if (auto SR = dyn_cast<MCSymbolRefExpr>(Value)) {
     requirePointerWidth();
@@ -101,14 +106,10 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
     debug() << "[emitValue MCSymbolRefExpr= " << name << "]\n";
     OffsetSym s{name, 0};
     curROData.push_back(RODataItem{s});
-  } else if (auto CE = dyn_cast<MCConstantExpr>(Value)) {
-    *out << "[emitValue MCConstantExpr]\n";
-    CE->dump();
-    assert(false && "handle this");
-  } else if (auto UE = dyn_cast<MCUnaryExpr>(Value)) {
-    *out << "[emitValue MCUnaryExpr]\n";
-    UE->dump();
-    assert(false && "handle this");
+  } else if (isa<MCConstantExpr>(Value)) {
+    unsupported("constant expression");
+  } else if (isa<MCUnaryExpr>(Value)) {
+    unsupported("unary expression");
   } else if (auto BE = dyn_cast<MCBinaryExpr>(Value)) {
     debug() << "[emitValue MCBinaryExpr]\n";
     auto *LHS = dyn_cast<MCSymbolRefExpr>(BE->getLHS());
@@ -122,10 +123,7 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
       // difference, which is what XRay sled tables, pcsections and exception
       // tables emit, describes where the code landed rather than a value the
       // program can load, so there is nothing to relate it back to.
-      BE->dump();
-      *out << "\nERROR: unsupported relocatable expression emitted into "
-              "section '" << curSec << "'\n\n";
-      exit(-1);
+      unsupported("relocatable expression");
     }
     requirePointerWidth();
     // negate in uint64_t so that symbol - INT64_MIN wraps instead of
@@ -134,19 +132,14 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
     int64_t off = isSub ? (int64_t)(0 - (uint64_t)C) : C;
     OffsetSym s{(std::string)LHS->getSymbol().getName(), off};
     curROData.push_back(RODataItem{s});
-  } else if (auto TE = dyn_cast<MCTargetExpr>(Value)) {
-    *out << "[emitValue MCTargetExpr]\n";
-    TE->dump();
-    assert(false && "handle this");
+  } else if (isa<MCTargetExpr>(Value)) {
+    unsupported("target-specific expression");
   } else if (isa<MCSpecifierExpr>(Value)) {
     // e.g. %pltpcrel(f) in a relative vtable: a PC-relative offset,
     // which our symbol+constant representation can't express
-    Value->dump();
-    *out << "\nERROR: unsupported relocation specifier expression emitted "
-            "into section '" << curSec << "'\n\n";
-    exit(-1);
+    unsupported("relocation specifier expression");
   } else {
-    assert(false && "unexpected MCExpr type");
+    unsupported("expression");
   }
 }
 
@@ -170,6 +163,10 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
 
   addConstant();
 
+  // a .p2align before this label aligns what the label names; without
+  // one, nothing is known beyond byte alignment
+  curAlign = pendingAlign;
+  pendingAlign = Align(1);
   curSym = Symbol->getName().str();
   curSec = (std::string)sp.first->getName();
 
@@ -201,7 +198,9 @@ void MCStreamerWrapper::generateSuccessors() {
     if (IA.isConditionalBranch(last_mc_instr)) {
       std::string target = findTargetLabel(last_mc_instr);
       auto target_bb = MF.findBlockByName(target);
-      assert(target_bb);
+      if (!target_bb)
+        error("conditional branch to '" + target +
+              "', which is not a label in this function");
       cur_bb.addSucc(target_bb);
       if (next_bb_ptr)
         cur_bb.addSucc(next_bb_ptr);
@@ -232,7 +231,7 @@ void MCStreamerWrapper::emitCommonSymbol(MCSymbol *Symbol, uint64_t Size,
   vector<RODataItem> data;
   std::string name{Symbol->getName()};
   for (uint64_t i = 0; i < Size; ++i)
-    data.push_back(RODataItem{'0'});
+    data.push_back(RODataItem{'\0'});
   MCGlobal g{
       .name = name,
       .align = ByteAlignment,
@@ -257,15 +256,14 @@ void MCStreamerWrapper::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
                                  SMLoc Loc) {
   checkDataInCode(".space, .zero, or .fill");
   auto ce = dyn_cast<MCConstantExpr>(&NumBytes);
-  if (ce) {
-    assert(FillValue < 256);
-    auto bytes = ce->getValue();
-    debug() << "[emitFill value = " << FillValue << ", size = " << bytes << "]\n";
-    for (int i = 0; i < bytes; ++i) {
-      auto rod = RODataItem{(char)FillValue};
-      curROData.push_back(rod);
-    }
-  } else {
-    *out << "[emitFill is unknown!]\n";
-  }
+  if (!ce)
+    error(".space, .zero, or .fill whose size is not a constant is not "
+          "supported");
+  if (FillValue >= 256)
+    error(".space, .zero, or .fill with a fill value wider than a byte is "
+          "not supported");
+  auto bytes = ce->getValue();
+  debug() << "[emitFill value = " << FillValue << ", size = " << bytes << "]\n";
+  for (int64_t i = 0; i < bytes; ++i)
+    curROData.push_back(RODataItem{(char)FillValue});
 }

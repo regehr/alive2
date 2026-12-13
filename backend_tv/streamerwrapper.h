@@ -135,7 +135,10 @@ private:
   const llvm::MCInstrAnalysis &IA;
   MCBasicBlock *curBB{nullptr};
   unsigned prev_line{0};
+  // the alignment of the global being collected, and the alignment set
+  // by the most recent .p2align, which belongs to the next label
   llvm::Align curAlign;
+  llvm::Align pendingAlign;
   std::string curSym;
   std::string curSec;
   bool FunctionEnded = false;
@@ -152,6 +155,13 @@ public:
   // a code section there would be executed as instructions, which the
   // lifter can't see, so they're rejected rather than dropped
   bool rejectDataInCode{false};
+
+  [[noreturn]] void error(const std::string &msg) {
+    *out << "\nERROR: " << msg << "\n\n";
+    out->flush();
+    exit(-1);
+  }
+
   void checkDataInCode(const char *directive) {
     auto *sec = getCurrentSectionOnly();
     if (!rejectDataInCode || !sec || !sec->isText())
@@ -170,11 +180,15 @@ public:
     checkDataInCode(".sleb128");
   }
 
-  // .fill with a size; MCStreamer ignores these, and so do we, except in
-  // code
+  // .fill with a size. llc doesn't emit these, and we don't model them;
+  // dropping one from a global would shift everything after it
   virtual void emitFill(const llvm::MCExpr &NumValues, int64_t Size,
                         int64_t Expr, llvm::SMLoc Loc) override {
     checkDataInCode(".fill");
+    auto *sec = getCurrentSectionOnly();
+    if (sec && sec->getName().starts_with(".debug"))
+      return;
+    error(".fill with a size is not supported");
   }
   using llvm::MCStreamer::emitFill;
 
@@ -226,19 +240,6 @@ public:
   emitInstruction(const llvm::MCInst &Inst,
                   const llvm::MCSubtargetInfo & /* unused */) override;
 
-  std::string attrName(llvm::MCSymbolAttr A) {
-    switch (A) {
-    case llvm::MCSA_ELF_TypeFunction:
-      return "ELF function";
-    case llvm::MCSA_ELF_TypeObject:
-      return "ELF object";
-    case llvm::MCSA_Global:
-      return "global";
-    default:
-      assert(false && "unknown symbol attribute");
-    }
-  }
-
   virtual bool emitSymbolAttribute(llvm::MCSymbol *Symbol,
                                    llvm::MCSymbolAttr Attribute) override {
     debug() << "[emitSymbolAttribute '" << Symbol->getName().str() << "']\n";
@@ -284,7 +285,7 @@ public:
                                     uint8_t FillLen = 1,
                                     unsigned MaxBytesToEmit = 0) override {
     debug() << "[emitValueToAlignment= " << Alignment.value() << "]\n";
-    curAlign = Alignment;
+    pendingAlign = Alignment;
   }
 
   virtual void emitAssignment(llvm::MCSymbol *Symbol,
@@ -375,11 +376,13 @@ public:
         }
       }
     }
-    llvm_unreachable("could not find target label in branch instruction");
+    error("branch target is not a plain label");
   }
 
   // Make sure that we have an entry label with no predecessors
   void checkEntryBlock(unsigned jumpOpcode) {
+    if (MF.BBs.empty())
+      error("the assembly has no code");
     MF.checkEntryBlock(jumpOpcode, getContext());
   }
 
