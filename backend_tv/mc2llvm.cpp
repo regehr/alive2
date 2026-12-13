@@ -57,12 +57,6 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
       newGlobal = got->second;
   }
 
-  if (newGlobal == "__stack_chk_fail") {
-    return new GlobalVariable(*LiftedModule, getIntTy(8), false,
-                              GlobalValue::LinkageTypes::ExternalLinkage,
-                              nullptr, "__stack_chk_fail");
-  }
-
   // is the global the address of a function?
   if (newGlobal == liftedFn->getName()) {
     // pointer to the function we're lifting into is a special case
@@ -75,6 +69,19 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
       continue;
     debug() << "  creating function '" << newGlobal << "'\n";
     return copyFunctionToTarget(&f, newGlobal);
+  }
+
+  // the stack protector's failure handler. doDirectCall() lifts calls
+  // to it as llvm.trap, but the symbol itself still needs a value. this
+  // comes after the loop above so that a src declaration, if there is
+  // one, is used instead
+  if (newGlobal == "__stack_chk_fail") {
+    auto *fn = Function::Create(FunctionType::get(Type::getVoidTy(Ctx), false),
+                                GlobalValue::ExternalLinkage, newGlobal,
+                                LiftedModule);
+    fn->addFnAttr(Attribute::NoReturn);
+    fn->addFnAttr(Attribute::NoUnwind);
+    return fn;
   }
 
   // globals that are definitions in the assembly can be lifted

@@ -91,7 +91,6 @@ public:
         .name = "__stack_chk_guard",
         .align = llvm::Align(8),
         .section = ".rodata",
-        // FIXME -- use symbolic data here? does this matter?
         .data = {'7', '7', '7', '7', '7', '7', '7', '7'},
     };
     MCglobals.push_back(g);
