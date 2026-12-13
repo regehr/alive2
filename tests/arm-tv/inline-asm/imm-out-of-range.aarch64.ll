@@ -1,4 +1,4 @@
-; ERROR: inline asm: immediate operand 2 is out of range for its constraint
+; ERROR: code generation failed: value out of range for constraint 'I'
 ;
 ; 4097 isn't an add immediate, shifted or not
 define i64 @f(i64 %a) {
