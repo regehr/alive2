@@ -822,15 +822,15 @@ void mc2llvm::liftInst(MCInst &I) {
   debug() << "mcinst: " << I.getOpcode() << " = ";
   CurInst = &I;
 
+  // the MCInst, then the same instruction as assembly text; both go to the
+  // debug stream, which follows -o, rather than to stdout
   std::string sss;
   llvm::raw_string_ostream ss{sss};
   I.dump_pretty(ss, InstPrinter);
-  debug() << sss << " = " << std::flush;
-  if (debugOut) {
-    InstPrinter->printInst(&I, 100, "", *STI.get(), outs());
-    outs().flush();
-  }
-  debug() << std::endl;
+  ss << " = ";
+  if (debugOut)
+    InstPrinter->printInst(&I, 100, "", *STI.get(), ss);
+  debug() << sss << std::endl;
 
   lift(I);
 }

@@ -135,7 +135,10 @@ llvm::cl::opt<string> opt_asm_input(
 // prints the assembly code. backend-tv emits debug info which we don't print
 // when --terse is set.
 void printAsm(llvm::StringRef Asm) {
-  bool inDebugSection = false;
+  // whether the current section, and the one .previous returns to, is a
+  // debug section; and the sections that .popsection returns to
+  bool inDebugSection = false, prevDebugSection = false;
+  llvm::SmallVector<bool, 4> pushed;
   while (!Asm.empty()) {
     auto eol = Asm.find('\n');
     auto line = eol == llvm::StringRef::npos ? Asm : Asm.take_front(eol + 1);
@@ -143,9 +146,23 @@ void printAsm(llvm::StringRef Asm) {
     if (opt_terse) {
       auto directive = line.trim();
       auto name = directive.take_until(llvm::isSpace);
-      if (name == ".section")
-        inDebugSection =
-            directive.drop_front(name.size()).ltrim().starts_with(".debug_");
+      bool isDebug =
+          directive.drop_front(name.size()).ltrim().starts_with(".debug_");
+      if (name == ".section") {
+        prevDebugSection = inDebugSection;
+        inDebugSection = isDebug;
+      } else if (name == ".pushsection") {
+        pushed.push_back(inDebugSection);
+        inDebugSection = isDebug;
+      } else if (name == ".popsection") {
+        if (!pushed.empty())
+          inDebugSection = pushed.pop_back_val();
+      } else if (name == ".previous") {
+        std::swap(inDebugSection, prevDebugSection);
+      } else if (name == ".text" || name == ".data" || name == ".bss") {
+        prevDebugSection = inDebugSection;
+        inDebugSection = false;
+      }
       if (inDebugSection || name == ".loc" || name == ".file")
         continue;
     }
@@ -294,10 +311,36 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
     }
   }
 
-  for (auto &global : srcModule->globals()) {
-    if (global.isThreadLocal()) {
-      *out << "\nERROR: thread_local not supported\n\n";
-      exit(-1);
+  // thread-local variables that the function can reach, directly, through
+  // a constant expression, or through another global's initializer; ones
+  // that only other functions use don't matter, since their bodies are
+  // deleted below
+  {
+    llvm::SmallPtrSet<const llvm::Constant *, 16> seen;
+    llvm::SmallVector<const llvm::Constant *, 16> work;
+    for (auto &I : llvm::instructions(*srcFn))
+      for (auto &Op : I.operands())
+        if (auto *C = llvm::dyn_cast<llvm::Constant>(Op))
+          work.push_back(C);
+    while (!work.empty()) {
+      auto *C = work.pop_back_val();
+      if (!seen.insert(C).second)
+        continue;
+      if (auto *GV = llvm::dyn_cast<llvm::GlobalValue>(C)) {
+        if (GV->isThreadLocal()) {
+          *out << "\nERROR: thread_local not supported\n\n";
+          exit(-1);
+        }
+        if (auto *Var = llvm::dyn_cast<llvm::GlobalVariable>(GV);
+            Var && Var->hasInitializer())
+          work.push_back(Var->getInitializer());
+        else if (auto *GA = llvm::dyn_cast<llvm::GlobalAlias>(GV))
+          work.push_back(GA->getAliasee());
+        continue;
+      }
+      for (auto &Op : C->operands())
+        if (auto *Sub = llvm::dyn_cast<llvm::Constant>(Op))
+          work.push_back(Sub);
     }
   }
   
