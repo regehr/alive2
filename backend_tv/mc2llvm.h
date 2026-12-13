@@ -187,10 +187,6 @@ public:
 
   std::map<std::string, unsigned> encodingCounts;
 
-  // maps each MCInst that referenced a global symbol to that symbol's name;
-  // populated by mapExprVar
-  std::unordered_map<llvm::MCInst *, std::string> instExprVarMap;
-
   struct deferredGlobal {
     std::string name;
     llvm::GlobalVariable *val;
@@ -1018,14 +1014,20 @@ public:
     return getBitWidth(V->getType());
   }
 
-  std::tuple<std::string, long> getOffset(const std::string &var);
-  // Reads an Expr and maps containing string variable to a global variable
-  std::string mapExprVar(const llvm::MCExpr *expr);
-  std::pair<std::string, uint16_t>
-  MCExprToName(const llvm::MCExpr *expr);
+  // a symbol operand of an instruction: a symbol plus a constant offset,
+  // under a relocation specifier such as AArch64's :lo12: or RISC-V's %lo
+  // (NO_SPECIFIER if there is none)
+  struct SymbolOperand {
+    std::string name;
+    int64_t offset{0};
+    uint16_t specifier{0};
+  };
+  // decode sym, sym + c, or sym - c, optionally wrapped in a specifier;
+  // exit with an error for any other expression
+  SymbolOperand decodeSymbolOperand(const llvm::MCExpr *expr);
   std::string demangle(const std::string &name);
-  // Reads an Expr and gets the global variable corresponding the containing
-  // string variable. Assuming the Expr consists of a single global variable.
+  // the address that a symbol operand refers to -- its lifted global plus
+  // its offset -- and the operand's specifier
   std::pair<llvm::Value *, uint16_t> getExprVar(const llvm::MCExpr *expr);
   // The signed low byte controls direction; oversized shifts produce zero.
   llvm::Value *createUSHL(llvm::Value *a, llvm::Value *b);
@@ -1098,15 +1100,6 @@ public:
   virtual llvm::MCRegister stackPointerReg() = 0;
   virtual llvm::MCRegister framePointerReg() = 0;
 
-  /*
-   * resolve a symbol reference to the corresponding lifted global. used by
-   * the RISC-V lifter and, through the ASLP adapter, by ASLP's ADRP path
-   *
-   * FIXME -- this should take an MCSymbolRef, not a generic MCExpr
-   */
-  llvm::Value *lookupExprVar(const llvm::MCExpr &expr) {
-    return lookupGlobal(mapExprVar(&expr));
-  }
   void assertTrue(llvm::Value *cond);
   void storeToMemoryValOffset(llvm::Value *base, llvm::Value *offset,
                               uint64_t size, llvm::Value *val);

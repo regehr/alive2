@@ -7,7 +7,10 @@ using namespace llvm;
 
 void arm2llvm::lift_adrp() {
   assert(CurInst->getOperand(0).isReg());
-  mapExprVar(CurInst->getOperand(1).getExpr());
+  // the lifted :lo12: (or :got_lo12:) instruction that completes the
+  // address produces all of it, so this one writes nothing; just make sure
+  // that the symbol exists
+  lookupGlobal(decodeSymbolOperand(CurInst->getOperand(1).getExpr()).name);
 }
 
 void arm2llvm::lift_movk(unsigned opcode) {

@@ -11,7 +11,6 @@
 #include "backend_tv/mc2llvm.h"
 
 #include <functional>
-#include <regex>
 
 using namespace std;
 using namespace llvm;
@@ -287,20 +286,6 @@ Value *mc2llvm::getMaskByType(Type *llvm_ty) {
   return mask_value;
 }
 
-std::tuple<string, long> mc2llvm::getOffset(const string &var) {
-  std::smatch m;
-  std::regex offset("^(.*)\\+([0-9]+)$");
-  if (std::regex_search(var, m, offset)) {
-    auto root = m[1];
-    auto offset = m[2];
-    debug() << "  root = " << root << "\n";
-    debug() << "  offset = " << offset << "\n";
-    return make_tuple(root, stol(offset));
-  } else {
-    return make_tuple(var, 0);
-  }
-}
-
 string mc2llvm::demangle(const string &name) {
   assert(name != "");
   if (name.rfind(".L.", 0) == 0) {
@@ -312,79 +297,51 @@ string mc2llvm::demangle(const string &name) {
   }
 }
 
-pair<std::string, uint16_t> mc2llvm::MCExprToName(const MCExpr *expr) {
-  auto sr = dyn_cast<MCSymbolRefExpr>(expr);
-  if (sr) {
-    debug() << "raw symbol ref expr\n";
-    return make_pair(demangle((string)sr->getSymbol().getName()), NO_SPECIFIER);
+mc2llvm::SymbolOperand mc2llvm::decodeSymbolOperand(const MCExpr *expr) {
+  const MCExpr *orig = expr;
+  SymbolOperand res;
+  res.specifier = NO_SPECIFIER;
+  if (auto *spec = dyn_cast<MCSpecifierExpr>(expr)) {
+    res.specifier = spec->getSpecifier();
+    expr = spec->getSubExpr();
   }
-  auto spec = dyn_cast<MCSpecifierExpr>(expr);
-  assert(spec);
-  auto specifier = spec->getSpecifier();
-  auto var = spec->getSubExpr();
-  assert(var);
-  sr = dyn_cast<MCSymbolRefExpr>(var);
-  assert(sr);
-  return make_pair(demangle((string)sr->getSymbol().getName()), specifier);
-}
-
-std::string mc2llvm::mapExprVar(const MCExpr *expr) {
-  auto [name, specifier] = MCExprToName(expr);
-
-  // FIXME -- we'll probably need to deal with offsets
-
-  if (!lookupGlobal(name)) {
-    *out << "\ncan't find global '" << name << "'\n";
-    *out << "ERROR: Unknown global in symbol reference\n\n";
+  // the code generator folds a constant offset from a symbol into the
+  // operand, as in "adrp x0, g+4" and "add x0, x0, :lo12:g+4"
+  if (auto *bin = dyn_cast<MCBinaryExpr>(expr)) {
+    auto opc = bin->getOpcode();
+    auto *c = dyn_cast<MCConstantExpr>(bin->getRHS());
+    if (c && (opc == MCBinaryExpr::Add || opc == MCBinaryExpr::Sub)) {
+      // unsigned, so that negating INT64_MIN is defined
+      uint64_t v = c->getValue();
+      res.offset = (int64_t)(opc == MCBinaryExpr::Sub ? 0 - v : v);
+      expr = bin->getLHS();
+    }
+  }
+  auto *sr = dyn_cast<MCSymbolRefExpr>(expr);
+  if (!sr) {
+    string str;
+    raw_string_ostream os(str);
+    MAI->printExpr(os, *orig);
+    *out << "\nERROR: unsupported symbol operand '" << str << "'\n\n";
     exit(-1);
   }
-
-  instExprVarMap[CurInst] = name;
-  return name;
+  res.name = demangle(sr->getSymbol().getName().str());
+  return res;
 }
 
 pair<Value *, uint16_t> mc2llvm::getExprVar(const MCExpr *expr) {
-  auto [name, specifier] = MCExprToName(expr);
+  auto sym = decodeSymbolOperand(expr);
+  debug() << "getExprVar = " << sym.name << " + " << sym.offset << "\n";
 
-  debug() << "getExprVar = " << name << "\n";
-
-  Value *globalVar = lookupGlobal(name);
+  Value *globalVar = lookupGlobal(sym.name);
   if (!globalVar) {
-    *out << "\nERROR: global '" << name << "' not found\n\n";
+    *out << "\nERROR: global '" << sym.name << "' not found\n\n";
     exit(-1);
   }
-
-  // FIXME?
-  long offset = 0;
-
-#if 0
-  if (specifier != NO_SPECIFIER) {
-    // Look through all visited ADRP instructions to find one in which
-    // name was the operand used.
-    bool foundStringVar = false;
-    for (const auto &exprVar : instExprVarMap) {
-      if (exprVar.second == name) {
-        foundStringVar = true;
-        break;
-      }
-    }
-    if (!foundStringVar) {
-      *out << "\nERROR: Did not use \"" << name
-           << "\" in an ADRP instruction\n\n";
-      exit(-1);
-    }
-  }
-#endif
-
-  if (offset != 0) {
-    // FIXME -- would be better to return the root symbol and the
-    // offset separately, and let the caller do the pointer
-    // arithmetic?
+  if (sym.offset != 0)
     globalVar = createGEP(getIntTy(8), globalVar,
-                          {getUnsignedIntConst(offset, 64)}, "");
-  }
-
-  return make_pair(globalVar, specifier);
+                          {getSignedIntConst(sym.offset, 64)}, nextName());
+  return make_pair(globalVar, sym.specifier);
 }
 
 Value *mc2llvm::createUSHL(Value *a, Value *b) {
@@ -641,6 +598,12 @@ void mc2llvm::doDirectCall() {
 
   auto &op0 = CurInst->getOperand(0);
   assert(op0.isExpr());
+  // a call to an address past the start of a function isn't a call to any
+  // function that we know about
+  if (decodeSymbolOperand(op0.getExpr()).offset != 0) {
+    *out << "\nERROR: calls to a symbol plus an offset are not supported\n\n";
+    exit(-1);
+  }
   auto [expr, _] = getExprVar(op0.getExpr());
   assert(expr);
   string calleeName = (string)expr->getName();

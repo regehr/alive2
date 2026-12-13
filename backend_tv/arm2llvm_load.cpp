@@ -893,6 +893,11 @@ void arm2llvm::lift_ldr1(unsigned opcode) {
     debug() << "[operand 2 is expr]\n";
     auto [globalVar, specifier] = getExprVar(op2.getExpr());
     if (isGOT(specifier)) {
+      // a GOT entry holds the address of a symbol, not of an offset from it
+      if (decodeSymbolOperand(op2.getExpr()).offset != 0) {
+        *out << "\nERROR: GOT reference with an offset\n\n";
+        exit(-1);
+      }
       Value *ptrToInt = createPtrToInt(globalVar, getIntTy(size * 8));
       updateOutputReg(ptrToInt, sExt);
     } else {

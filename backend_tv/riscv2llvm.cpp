@@ -1293,47 +1293,18 @@ void riscv2llvm::createRegisterFile() {
  * FIXME -- we need to verify that the hi part is actually present in
  * the specified register. but for now we'll just assume that the
  * backend got this right.
- *
- * FIXME -- we should be dealing with the offset computation in
- * portable code, not in RISC-V code. there's even some portable code
- * in mc2llvm.cpp that kind of almost handles this already
  */
 Value *riscv2llvm::getPointerFromMCExpr() {
   auto op1 = CurInst->getOperand(1);
   auto op2 = CurInst->getOperand(2);
   assert(op1.isReg());
   assert(op2.isExpr());
-  auto rvExpr = dyn_cast<MCSpecifierExpr>(op2.getExpr());
-  assert(rvExpr);
-  auto specifier = rvExpr->getSpecifier();
-  assert(specifier == RISCV::S_LO);
-  auto addrExpr = rvExpr->getSubExpr();
-  assert(addrExpr);
-  if (auto binaryExpr = dyn_cast<MCBinaryExpr>(addrExpr)) {
-    auto opc = binaryExpr->getOpcode();
-    if (opc == MCBinaryExpr::Add || opc == MCBinaryExpr::Sub) {
-      auto LHS = binaryExpr->getLHS();
-      auto RHS = binaryExpr->getRHS();
-      assert(LHS && LHS->getKind() == MCExpr::SymbolRef);
-      auto ptr = lookupExprVar(*LHS);
-      assert(RHS);
-      auto CE = dyn_cast<MCConstantExpr>(RHS);
-      assert(CE);
-      auto offset = CE->getValue();
-      auto i8ty = getIntTy(8);
-      Value *offsetVal = getSignedIntConst(offset, 64);
-      auto zero = getSignedIntConst(0, 64);
-      if (opc == MCBinaryExpr::Sub)
-        offsetVal = createSub(zero, offsetVal);
-      ptr = createGEP(i8ty, ptr, {offsetVal}, nextName());
-      return ptr;
-    } else {
-      assert(false && "unhandled MCBinaryExpr");
-    }
-  } else {
-    assert(addrExpr->getKind() == MCExpr::SymbolRef);
-    return lookupExprVar(*addrExpr);
+  auto [ptr, specifier] = getExprVar(op2.getExpr());
+  if (specifier != RISCV::S_LO) {
+    *out << "\nERROR: symbol operand without %lo is not supported\n\n";
+    exit(-1);
   }
+  return ptr;
 }
 
 Value *riscv2llvm::getPointerOperand() {

@@ -53,8 +53,8 @@ public:
   virtual std::string nextName() = 0;
 
   virtual bool isGOT(uint16_t spec) = 0;
-  virtual std::pair<std::string, uint16_t> MCExprToName(const llvm::MCExpr *expr) = 0;
-  virtual expr_t lookupExprVar(const llvm::MCExpr&) = 0;
+  // the address that a symbol operand refers to, and its specifier
+  virtual std::pair<expr_t, uint16_t> getExprVar(const llvm::MCExpr *expr) = 0;
   virtual void updateOutputReg(expr_t V, bool SExt = false) = 0;
 
   virtual expr_t getUnsignedIntConst(uint64_t val, u_int64_t bits) = 0;

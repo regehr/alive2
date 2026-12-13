@@ -158,10 +158,7 @@ std::variant<err_t, result_t> bridge::run_special(const llvm::MCInst& inst, cons
       iface.set_bb(bb);
 
 
-      auto expr = inst.getOperand(1).getExpr();
-      expr_t global = iface.lookupExprVar(*expr);
-
-      auto [_, specifier] = iface.MCExprToName(expr);
+      auto [global, specifier] = iface.getExprVar(inst.getOperand(1).getExpr());
       if (iface.isGOT(specifier)) {
         auto alloc = iface.createAlloca(global->getType(), nullptr, iface.nextName());
         iface.createStore(global, alloc);

@@ -57,13 +57,8 @@ public:
     return L.isGOT(spec);
   }
 
-  std::pair<std::string, uint16_t>
-  MCExprToName(const llvm::MCExpr *expr) override {
-    return L.MCExprToName(expr);
-  }
-
-  expr_t lookupExprVar(const llvm::MCExpr &a0) override {
-    return L.lookupExprVar(a0);
+  std::pair<expr_t, uint16_t> getExprVar(const llvm::MCExpr *expr) override {
+    return L.getExprVar(expr);
   }
 
   void updateOutputReg(expr_t V, bool SExt = false) override {
