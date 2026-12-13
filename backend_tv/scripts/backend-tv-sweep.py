@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """
-Run backend-tv in riscv64 mode on every function of every .ll file in the
-LLVM Transforms tests and in the RV64 CodeGen tests, one invocation per
-function, collecting the logs into a single directory.
+Run backend-tv on every function of every .ll file in the LLVM Transforms
+tests and in the CodeGen tests for the chosen architecture (--arch riscv64,
+the default, or aarch64), one invocation per function, collecting the logs
+into a single directory.
+
+The CodeGen suite is test/CodeGen/RISCV (files with a riscv64 RUN line) or
+test/CodeGen/AArch64 (files with an aarch64 or arm64 RUN line). backend-tv
+replaces each module's triple and data layout with its own, so the triple
+a test was written for doesn't matter beyond selecting it.
 
 Output layout (under --out):
 
@@ -15,6 +21,10 @@ Output layout (under --out):
       seconds, and the counts from backend-tv's summary.
   summary.txt
       Totals by status, written at the end of the run.
+  arch
+      The --arch the directory was created with. An output directory holds
+      one architecture's sweep, so reusing it with another --arch is an
+      error.
 
 Re-running with the same --out skips invocations whose log already exists,
 so an interrupted sweep can be resumed.
@@ -41,7 +51,17 @@ REPO = Path(__file__).resolve().parents[2]
 # function name is either a bare identifier or a quoted string.
 DEFINE_RE = re.compile(
     r'^\s*define\b[^@]*@("(?:[^"\\]|\\.)*"|[-a-zA-Z$._0-9]+)\s*\(', re.M)
-RV64_RUN_RE = re.compile(r'^\s*;.*RUN:.*riscv64', re.M)
+# Per-architecture settings: the backend-tv -backend value, the CodeGen
+# test directory and suite name, and a regex for the RUN-line text that
+# marks a test as targeting this architecture (used both to select CodeGen
+# tests and to prefer that RUN line's sed command).
+ARCHES = {
+    'riscv64': {'backend': 'riscv64', 'codegen_dir': 'RISCV',
+                'suite': 'CodeGen-RISCV', 'run_kw': r'riscv64'},
+    'aarch64': {'backend': 'aarch64', 'codegen_dir': 'AArch64',
+                'suite': 'CodeGen-AArch64', 'run_kw': r'aarch64|arm64'},
+}
+SUITES = ('transforms', 'codegen')
 SUMMARY_RE = {
     'correct': re.compile(r'^\s*(\d+) correct transformations', re.M),
     'incorrect': re.compile(r'^\s*(\d+) incorrect transformations', re.M),
@@ -103,21 +123,23 @@ def functions_in(path):
     return names
 
 
-def collect_inputs(llvm, suites):
+def collect_inputs(llvm, suites, arch):
     """Yield (suite, relpath, abspath) for each input file."""
     if 'transforms' in suites:
         root = llvm / 'test' / 'Transforms'
         for p in sorted(root.rglob('*.ll')):
             yield 'Transforms', p.relative_to(root), p
-    if 'riscv' in suites:
-        root = llvm / 'test' / 'CodeGen' / 'RISCV'
+    if 'codegen' in suites:
+        a = ARCHES[arch]
+        run_re = re.compile(rf'^\s*;.*RUN:.*(?:{a["run_kw"]})', re.M)
+        root = llvm / 'test' / 'CodeGen' / a['codegen_dir']
         for p in sorted(root.rglob('*.ll')):
             try:
-                if not RV64_RUN_RE.search(p.read_text(errors='replace')):
+                if not run_re.search(p.read_text(errors='replace')):
                     continue
             except OSError:
                 continue
-            yield 'CodeGen-RISCV', p.relative_to(root), p
+            yield a['suite'], p.relative_to(root), p
 
 
 def run_commands(text):
@@ -133,16 +155,17 @@ def run_commands(text):
     return cmds
 
 
-def sed_command(text):
+def sed_command(text, arch):
     """If the test pipes itself through sed before compiling (as many
     RISC-V tests do to fill in iXLen and the like), return that sed
-    command as an argv list, preferring a riscv64 RUN line. The '%s'
-    argument is left for the caller to substitute."""
+    command as an argv list, preferring a RUN line for this architecture.
+    The '%s' argument is left for the caller to substitute."""
     cands = [c for c in run_commands(text) if re.search(r'\bsed\b', c)]
     if not cands:
         return None
-    rv64 = [c for c in cands if 'riscv64' in c]
-    first = (rv64 or cands)[0].split('|')[0].strip()
+    kw = re.compile(ARCHES[arch]['run_kw'])
+    native = [c for c in cands if kw.search(c)]
+    first = (native or cands)[0].split('|')[0].strip()
     try:
         argv = shlex.split(first)
     except ValueError:
@@ -152,11 +175,11 @@ def sed_command(text):
     return argv
 
 
-def preprocess(suite, rel, path, workdir):
+def preprocess(suite, rel, path, workdir, arch):
     """Return the file backend-tv should read: the test itself, or a copy
     rewritten by the test's own sed command."""
     try:
-        argv = sed_command(path.read_text(errors='replace'))
+        argv = sed_command(path.read_text(errors='replace'), arch)
     except OSError:
         return path
     if not argv:
@@ -202,7 +225,8 @@ def classify(rc, output, timed_out):
 
 def run_one(job, args):
     suite, rel, path, inp, idx, fn, log = job
-    cmd = [str(args.backend_tv), '-backend=riscv64', '-always-verify', '--terse',
+    cmd = [str(args.backend_tv), f'-backend={ARCHES[args.arch]["backend"]}',
+           '-always-verify', '--terse',
            f'--fn={fn}', *args.extra, str(inp)]
 
     # Resource limits are applied by prlimit(1) rather than preexec_fn,
@@ -237,6 +261,7 @@ def run_one(job, args):
               f'# relpath: {rel}\n'
               f'{sed_note}'
               f'# function: {fn}\n'
+              f'# arch: {args.arch}\n'
               f'# cmd: {" ".join(cmd)}\n'
               f'# rc: {p.returncode}\n'
               f'# status: {status}\n'
@@ -249,7 +274,8 @@ def run_one(job, args):
     tmp.write_text(header + output, errors='backslashreplace')
     tmp.rename(log)  # atomic, so a present .log is always complete
 
-    return {'file': str(path), 'suite': suite, 'relpath': str(rel),
+    return {'arch': args.arch, 'file': str(path), 'suite': suite,
+            'relpath': str(rel),
             'function': fn, 'index': idx,
             'log': str(log.relative_to(args.out)), 'rc': p.returncode,
             'status': status, 'detail': detail, 'seconds': round(secs, 2), **counts}
@@ -282,8 +308,11 @@ def main():
                     default=REPO / 'build' / 'backend-tv')
     ap.add_argument('--out', type=Path, required=True,
                     help='output directory for logs and manifest')
-    ap.add_argument('--suites', default='transforms,riscv',
-                    help='comma-separated subset of: transforms,riscv')
+    ap.add_argument('--arch', choices=sorted(ARCHES), default='riscv64',
+                    help='architecture to validate (default: riscv64)')
+    ap.add_argument('--suites', default=','.join(SUITES),
+                    help='comma-separated subset of: ' + ','.join(SUITES) +
+                    ' (codegen is the CodeGen tests for --arch)')
     ap.add_argument('--filter', default=None,
                     help='only files whose relpath matches this regex')
     ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count())
@@ -304,11 +333,29 @@ def main():
     if not args.prlimit:
         sys.exit('prlimit (from util-linux) not found in PATH')
     args.out = args.out.resolve()
-    (args.out / 'logs').mkdir(parents=True, exist_ok=True)
+    args.out.mkdir(parents=True, exist_ok=True)
+    # Logs for the Transforms suite have the same paths whatever the
+    # architecture, so a directory must not mix two architectures' sweeps.
+    arch_file = args.out / 'arch'
+    if arch_file.exists():
+        prev = arch_file.read_text().strip()
+        if prev != args.arch:
+            sys.exit(f'{args.out} holds a --arch {prev} sweep; '
+                     f'use another --out for --arch {args.arch}')
+    elif (args.out / 'manifest.jsonl').exists() and args.arch != 'riscv64':
+        # a sweep from before --arch existed, which was always riscv64
+        sys.exit(f'{args.out} holds a riscv64 sweep; '
+                 f'use another --out for --arch {args.arch}')
+    else:
+        arch_file.write_text(args.arch + '\n')
+    (args.out / 'logs').mkdir(exist_ok=True)
     # backend-tv runs here, so any stray files it writes stay out of the way
     args.workdir = args.out / 'work'
     args.workdir.mkdir(exist_ok=True)
     suites = set(args.suites.split(','))
+    if bad := suites - set(SUITES):
+        sys.exit(f'unknown suite(s): {",".join(sorted(bad))}; '
+                 f'choose from {",".join(SUITES)}')
     filt = re.compile(args.filter) if args.filter else None
 
     # A log is only "done" if the manifest records it; a log without a
@@ -321,11 +368,11 @@ def main():
     jobs = []
     skipped = 0
     nfiles = 0
-    for suite, rel, path in collect_inputs(args.llvm, suites):
+    for suite, rel, path in collect_inputs(args.llvm, suites, args.arch):
         if filt and not filt.search(str(rel)):
             continue
         nfiles += 1
-        inp = preprocess(suite, rel, path, args.workdir)
+        inp = preprocess(suite, rel, path, args.workdir, args.arch)
         for idx, fn in enumerate(functions_in(inp)):
             log = (args.out / 'logs' / suite / rel /
                    f'{idx:04d}-{safe_name(fn)}.log')
