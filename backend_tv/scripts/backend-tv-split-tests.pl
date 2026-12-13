@@ -10,8 +10,6 @@ use File::Spec;
 use File::Temp;
 use Sys::CPU;
 
-## FIXME these tools crash sometimes, should reduce and report triggers
-
 my $ARCH = "riscv64";
 my $ALIVETV = "/home/regehr/alive2-regehr/build/alive-tv";
 my $LLVMROOT = "/home/regehr/llvm-project";

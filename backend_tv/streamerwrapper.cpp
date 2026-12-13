@@ -11,7 +11,7 @@ void MCFunction::checkEntryBlock(unsigned jumpOpcode, MCContext &Ctx) {
   // needed.
   assert(!BBs.empty() && "expected at least one block");
   auto *firstSym = Ctx.getOrCreateSymbol(BBs[0].getName());
-  BBs.emplace(BBs.begin(), "entry");
+  BBs.emplace(BBs.begin(), EntryName);
   MCInst jmp_instr;
   jmp_instr.setOpcode(jumpOpcode);
   jmp_instr.addOperand(
@@ -29,9 +29,16 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
     *out << "\nERROR: instruction appears before any label\n\n";
     exit(-1);
   }
+  checkCodePlacement();
 
-  if (prev_line == ASMLine::terminator)
-    curBB = MF.addBlock(MF.getLabel());
+  if (prev_line == ASMLine::terminator) {
+    // a quoted label could have taken the name already
+    std::string name;
+    do
+      name = MF.getLabel();
+    while (MF.findBlockByName(name));
+    curBB = MF.addBlock(name);
+  }
 
   // line 0, and any line not in the map, says nothing about where the
   // instruction came from
@@ -44,22 +51,8 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
 
   prev_line =
       IA.isTerminator(Inst) ? ASMLine::terminator : ASMLine::non_term_instr;
-  auto num_operands = i.getNumOperands();
-  for (unsigned idx = 0; idx < num_operands; ++idx) {
-    auto op = i.getOperand(idx);
-    if (op.isExpr()) {
-      auto expr = op.getExpr();
-      if (expr->getKind() == MCExpr::ExprKind::SymbolRef) {
-        const MCSymbolRefExpr &SRE = cast<MCSymbolRefExpr>(*expr);
-        const MCSymbol &Sym = SRE.getSymbol();
-      }
-    }
-  }
 
   debug() << cnt++ << "  : ";
-  std::string sss;
-  llvm::raw_string_ostream ss(sss);
-  debug() << sss;
   if (IA.isBranch(Inst))
     debug() << ": branch ";
   if (IA.isConditionalBranch(Inst))
@@ -169,20 +162,30 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   pendingAlign = Align(1);
   curSym = lab;
   curSec = secName;
+  curReadOnly = isReadOnly(sec);
 
   // only code labels start blocks; a data label, such as a constant
   // pool's, names a global
   if (!sec->isText())
     return;
 
-  if (lab == ".Lfunc_end0")
-    FunctionEnded = true;
-  if (!FunctionEnded) {
-    // the block may stay empty, e.g. when another label follows at once;
-    // an empty block just falls through to the next one
-    curBB = MF.addBlock(lab);
-    prev_line = ASMLine::label;
+  // a code label after the end starts nothing: any code that follows it
+  // is rejected
+  if (FunctionEnded)
+    return;
+  checkCodePlacement();
+  // a real label can't be defined twice, so a clash is with a block name
+  // the lifter made up
+  if (MF.findBlockByName(lab))
+    error("the label '" + lab + "' clashes with a name the lifter uses");
+  if (!codeSec.first) {
+    funcSym = lab;
+    codeSec = getCurrentSection();
   }
+  // the block may stay empty, e.g. when another label follows at once;
+  // an empty block just falls through to the next one
+  curBB = MF.addBlock(lab);
+  prev_line = ASMLine::label;
 }
 
 void MCStreamerWrapper::generateSuccessors() {
@@ -241,6 +244,7 @@ void MCStreamerWrapper::emitCommonSymbol(MCSymbol *Symbol, uint64_t Size,
       .name = name,
       .align = ByteAlignment,
       .section = "common",
+      .readOnly = false,
       .data = data,
   };
   MF.MCglobals.emplace_back(g);

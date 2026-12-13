@@ -145,8 +145,7 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
     }
     auto *ty = StructType::create(tys);
     auto initializer = ConstantStruct::get(ty, vals);
-    bool isConstant = g.section.starts_with(".rodata") || g.section == ".text";
-    auto *glob = new GlobalVariable(*LiftedModule, ty, isConstant,
+    auto *glob = new GlobalVariable(*LiftedModule, ty, g.readOnly,
                                     GlobalValue::LinkageTypes::ExternalLinkage,
                                     initializer, name);
     glob->setAlignment(g.align);
@@ -170,6 +169,19 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
                                     GlobalValue::LinkageTypes::ExternalLinkage,
                                     /*initializer=*/nullptr, name);
     glob->setAlignment(srcFnGlobal.getAlign());
+    return glob;
+  }
+
+  // the stack protector's canary. the value doesn't matter: the canary
+  // lives in the lifted frame, which src can't touch without UB, so the
+  // epilogue's check passes on every src-defined execution. this comes
+  // after the lookups above so that an asm or src definition wins
+  if (newGlobal == "__stack_chk_guard") {
+    auto *glob = new GlobalVariable(
+        *LiftedModule, ArrayType::get(getIntTy(8), 8), true,
+        GlobalValue::ExternalLinkage,
+        ConstantDataArray::getString(Ctx, "77777777", false), newGlobal);
+    glob->setAlignment(Align(8));
     return glob;
   }
 
@@ -935,8 +947,7 @@ void mc2llvm::parseAssembly() {
   auto *MCOFI = Targ->createMCObjectFileInfo(*MCCtx.get(), false);
   MCCtx->setObjectFileInfo(MCOFI);
 
-  Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), *InstPrinter,
-                                       *MRI, lineMap, out);
+  Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), lineMap, out);
   Str->setUseAssemblerInfoForParsing(true);
   Str->rejectDataInCode = inlineAsmMode;
 

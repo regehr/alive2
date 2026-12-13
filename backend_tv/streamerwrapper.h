@@ -77,41 +77,30 @@ struct MCGlobal {
   std::string name;
   llvm::Align align;
   std::string section;
+  // whether the program can't write it: a read-only section, or
+  // .data.rel.ro, which is only written while relocating
+  bool readOnly;
   std::vector<RODataItem> data;
 };
 
 class MCFunction {
-  std::string name;
   unsigned label_cnt{0};
 
 public:
+  // names of the blocks the lifter makes up start with '#', which an
+  // unquoted symbol can't contain
+  static constexpr const char *EntryName = "#entry";
+
   std::vector<MCBasicBlock> BBs;
   std::vector<MCGlobal> MCglobals;
-
-  MCFunction() {
-    MCGlobal g{
-        .name = "__stack_chk_guard",
-        .align = llvm::Align(8),
-        .section = ".rodata",
-        .data = {'7', '7', '7', '7', '7', '7', '7', '7'},
-    };
-    MCglobals.push_back(g);
-  }
-
-  void setName(const std::string &_name) {
-    name = _name;
-  }
 
   MCBasicBlock *addBlock(const std::string &b_name) {
     return &BBs.emplace_back(b_name);
   }
 
-  std::string getName() {
-    return name;
-  }
-
+  // a name for a block that starts without a label
   std::string getLabel() {
-    return name + std::to_string(++label_cnt);
+    return "#fallthrough" + std::to_string(++label_cnt);
   }
 
   MCBasicBlock *findBlockByName(const std::string &b_name) {
@@ -125,18 +114,18 @@ public:
 };
 
 /*
- * We're overriding MCStreamerWrapper to generate an MCFunction from
- * assembly. MCStreamerWrapper provides callbacks to handle different
- * parts of the assembly file. The callbacks that we're using right
- * now are all emit* functions.
+ * An MCStreamer that builds an MCFunction, and the globals defined
+ * alongside it, from the callbacks the asm parser makes as it reads
+ * assembly.
  */
 class MCStreamerWrapper final : public llvm::MCStreamer {
-  enum ASMLine { none = 0, label = 1, non_term_instr = 2, terminator = 3 };
+  // what the most recent line of code was
+  enum class ASMLine { none, label, non_term_instr, terminator };
 
 private:
   const llvm::MCInstrAnalysis &IA;
   MCBasicBlock *curBB{nullptr};
-  unsigned prev_line{0};
+  ASMLine prev_line{ASMLine::none};
   // the global being collected: the label that starts it, the section
   // it's in, its alignment, and its bytes so far. curSym is empty when
   // there's no label to attach data to, e.g. right after a section
@@ -144,9 +133,32 @@ private:
   // most recent .p2align, and belongs to the next label
   std::string curSym;
   std::string curSec;
+  bool curReadOnly{false};
   llvm::Align curAlign;
   llvm::Align pendingAlign;
+  // the function's code: its symbol (the first code label), and the
+  // section and subsection it's in. the function ends at its symbol's
+  // .size; code anywhere else isn't laid out after the code before it,
+  // so it can't be modeled as a continuation of it
+  std::string funcSym;
+  llvm::MCSectionSubPair codeSec{nullptr, 0};
   bool FunctionEnded = false;
+
+  void checkCodePlacement() {
+    if (FunctionEnded)
+      error("code after the end of the function is not supported");
+    auto cur = getCurrentSection();
+    if (!codeSec.first || cur == codeSec)
+      return;
+    auto describe = [](llvm::MCSectionSubPair p) {
+      std::string d = "'" + p.first->getName().str() + "'";
+      if (p.second)
+        d += " subsection " + std::to_string(p.second);
+      return d;
+    };
+    error("code outside the function's section is not supported (" +
+          describe(cur) + " rather than " + describe(codeSec) + ")");
+  }
   unsigned curDebugLine = 0;
   std::vector<RODataItem> curROData;
 
@@ -161,6 +173,16 @@ private:
     return !sec->getName().starts_with(".debug");
   }
 
+  bool isReadOnly(const llvm::MCSection *sec) {
+    auto name = sec->getName();
+    if (name.starts_with(".data.rel.ro"))
+      return true;
+    if (getContext().getObjectFileType() == llvm::MCContext::IsELF)
+      return !(static_cast<const llvm::MCSectionELF *>(sec)->getFlags() &
+               llvm::ELF::SHF_WRITE);
+    return sec->isText() || name.starts_with(".rodata");
+  }
+
   bool collectingData() {
     return isAllocated(getCurrentSectionOnly());
   }
@@ -173,9 +195,10 @@ private:
   std::unordered_map<unsigned, llvm::Instruction *> &lineMap;
   std::ostream *out;
 
+  unsigned cnt{0};
+
 public:
   MCFunction MF;
-  unsigned cnt{0};
 
   // set while parsing a source-side inline asm block. bytes emitted into
   // a code section there would be executed as instructions, which the
@@ -239,7 +262,6 @@ public:
   unsigned numCFIStartProcs{0};
 
   MCStreamerWrapper(llvm::MCContext &Context, const llvm::MCInstrAnalysis &IA,
-                    llvm::MCInstPrinter &InstPrinter, llvm::MCRegisterInfo &MRI,
                     std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
                     std::ostream *out)
       : MCStreamer{Context}, IA{IA}, lineMap{lineMap},
@@ -254,6 +276,7 @@ public:
           .name = curSym,
           .align = curAlign,
           .section = curSec,
+          .readOnly = curReadOnly,
           .data = curROData,
       };
       MF.MCglobals.emplace_back(g);
@@ -283,10 +306,6 @@ public:
   virtual bool emitSymbolAttribute(llvm::MCSymbol *Symbol,
                                    llvm::MCSymbolAttr Attribute) override {
     debug() << "[emitSymbolAttribute '" << Symbol->getName().str() << "']\n";
-    if (false) {
-      *out << "  Common? " << Symbol->isCommon() << "\n";
-      *out << "  Variable? " << Symbol->isVariable() << "\n";
-    }
     return true;
   }
 
@@ -314,6 +333,8 @@ public:
                            const llvm::MCExpr *Value) override {
     debug() << "[emitELFSize '" << Symbol->getName().str() << "']\n";
     addConstant();
+    if (!funcSym.empty() && Symbol->getName() == funcSym)
+      FunctionEnded = true;
   }
 
   // FIXME -- we probably need a proper recursive descent parser for
@@ -419,10 +440,13 @@ public:
     error("branch target is not a plain label");
   }
 
-  // Make sure that we have an entry label with no predecessors
+  // add an entry block, which nothing can branch to, ahead of the code
   void checkEntryBlock(unsigned jumpOpcode) {
     if (MF.BBs.empty())
       error("the assembly has no code");
+    if (MF.findBlockByName(MCFunction::EntryName))
+      error(std::string("the label '") + MCFunction::EntryName +
+            "' is reserved");
     MF.checkEntryBlock(jumpOpcode, getContext());
   }
 
