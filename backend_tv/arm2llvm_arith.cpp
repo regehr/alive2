@@ -161,7 +161,9 @@ void arm2llvm::lift_add(unsigned opcode) {
   case AArch64::ADDWrx:
   case AArch64::ADDSWrx:
   case AArch64::ADDXrx:
-  case AArch64::ADDSXrx: {
+  case AArch64::ADDXrx64:
+  case AArch64::ADDSXrx:
+  case AArch64::ADDSXrx64: {
     auto size = getOperandRegSize(0);
     auto ty = getIntTy(size);
     auto extendImm = getImm(3);
@@ -283,7 +285,8 @@ void arm2llvm::lift_sub(unsigned opcode) {
   case AArch64::SUBSWrx:
   case AArch64::SUBXrx:
   case AArch64::SUBXrx64:
-  case AArch64::SUBSXrx: {
+  case AArch64::SUBSXrx:
+  case AArch64::SUBSXrx64: {
     auto extendImm = getImm(3);
     auto extendType = (extendImm >> 3) & 0x7;
     auto isSigned = extendType / 4;

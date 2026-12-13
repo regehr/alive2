@@ -515,6 +515,26 @@ void arm2llvm::lift_frint(unsigned opcode) {
     converted = createConstrainedCeil(v, md);
     break;
   }
+  case AArch64::FRINTZSr:
+  case AArch64::FRINTZDr:
+  case AArch64::FRINTNSr:
+  case AArch64::FRINTNDr:
+  case AArch64::FRINTISr:
+  case AArch64::FRINTIDr: {
+    // FRINTI uses the FPCR rounding mode, which we assume is RNE (the
+    // default) and doesn't raise inexact, so it is nearbyint
+    Intrinsic::ID IID;
+    if (opcode == AArch64::FRINTZSr || opcode == AArch64::FRINTZDr)
+      IID = Intrinsic::trunc;
+    else if (opcode == AArch64::FRINTNSr || opcode == AArch64::FRINTNDr)
+      IID = Intrinsic::roundeven;
+    else
+      IID = Intrinsic::nearbyint;
+    auto *decl =
+        Intrinsic::getOrInsertDeclaration(LiftedModule, IID, v->getType());
+    converted = CallInst::Create(decl, {v}, nextName(), LLVMBB);
+    break;
+  }
   default:
     assert(false);
   }

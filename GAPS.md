@@ -230,19 +230,7 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 
 ## 2.A Bugs and soundness holes
 
-1. **`llvm.trap` can't be lifted.** llc emits `unimp`, and the lifter stops
-   with "UNIMP instruction cannot be lifted". The message has no `ERROR:`
-   prefix, so scripts don't classify it. `ebreak` isn't handled either. So
-   `__builtin_trap`, `-fsanitize-trap`, and bounds checks can't be verified.
-   ```llvm
-   declare void @llvm.trap()
-   define void @f() {
-     call void @llvm.trap()
-     unreachable
-   }
-   ```
-
-2. **A branch to an `unreachable` block at the end of the function is
+1. **A branch to an `unreachable` block at the end of the function is
    rejected** with "Assembly falls through past the end of the function". The
    RISC-V backend keeps `beqz a0, .LBB0_2` pointing at an empty label at the
    end of the function; AArch64's llc deletes the branch, so it isn't affected.
@@ -259,7 +247,7 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
    }
    ```
 
-3. **`vset{i}vli` picks `vl` independently each time.** With AVL between
+2. **`vset{i}vli` picks `vl` independently each time.** With AVL between
    VLMAX and 2×VLMAX, the spec lets the implementation choose `vl`, but the
    same AVL and VLMAX always give the same `vl`. The lifter lets each
    `vsetivli` choose on its own. In the target this is a false alarm
@@ -268,6 +256,11 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
    (`tests/riscv-tv/inline-asm/vsetvli-deterministic-wrong`). Both tests are
    XFAIL. The planned fix is a shared uninterpreted function for
    speculatable pure calls.
+
+Fixed (2026-12-13): `unimp` (what llc emits for `llvm.trap`), `c.unimp`,
+`ebreak` and `c.ebreak` are lifted as a trap followed by `unreachable`, and
+any code after them is unreachable (`tests/riscv-tv/misc/trap*`,
+`*-then-code`, `ebreak-wrong-branch`).
 
 Fixed (2026-12-13): **the base register of a `%lo(sym)` operand was
 ignored**, so `addi a0, zero, %lo(g)` validated as returning `@g`. Now
@@ -316,7 +309,8 @@ tag ignores the offset, so a carry mismatch between `%hi(sym)` and
 
 ## 2.D Missing instructions (RVA23U64)
 
-Base ISA and Zba/Zbb/Zbs/Zicond, M, F/D/Zfhmin/Zfa (plus Zfh and Q), and the
+Base ISA (including `UNIMP`/`EBREAK`), Zicbop prefetches (lifted as no-ops),
+Zba/Zbb/Zbs/Zicond, M, F/D/Zfhmin/Zfa (plus Zfh and Q), and the
 compressed forms (uncompressed before lifting) are complete. V is complete
 except for the items listed below.
 
@@ -327,8 +321,6 @@ except for the items listed below.
   - `frm`, `fflags`, and `fcsr`: vector rounding (2.C),
     `llvm.get.rounding`, `llvm.set.rounding`
   - `cycle`, `time`, and `instret`: `llvm.readcyclecounter`
-- `PREFETCH_R`/`PREFETCH_W` (Zicbop; `llvm.prefetch`)
-- `UNIMP`, `EBREAK` (2.A.1)
 
 ### Mostly reached via inline asm or target intrinsics
 
@@ -366,7 +358,7 @@ these fail later, at lifting, with "Unsupported instruction":
 
 ## 2.F Already working
 
-RV64I/M, Zba/Zbb/Zbs, Zicond, compressed instructions, F/D/Zfhmin/Zfa
+RV64I/M, `llvm.trap`, `llvm.prefetch`, Zba/Zbb/Zbs, Zicond, compressed instructions, F/D/Zfhmin/Zfa
 (including `fli`, `fround`, `fminm`, `fcvtmod`), and NaN-boxing checks on FP
 registers. FP arguments that spill to GPRs or the stack are handled. Most
 of V: integer, fixed-point (`vxrm`/`vxsat`), FP, masks, permutes,
@@ -434,7 +426,6 @@ stack probing, save-restore, CFI, kcfi) are rejected with clear errors.
 ### Hit by plain IR at `-mcpu=generic` (confirmed by probes)
 
 Scalar FP:
-- `FRINTZ`/`FRINTN`/`FRINTI` (`trunc`, `roundeven`, `nearbyint`)
 - `FCVTAS/AU`, `FCVTMS/MU`, `FCVTNS/NU`, `FCVTPS/PU` (`lround`, floor+fptosi)
 - fixed-point `FCVTZS`/`FCVTZU`/`SCVTF`/`UCVTF #fbits`
 - `UCVTFv1i32/v1i64`, all `FCVTZU` SIMD-scalar forms
@@ -462,8 +453,6 @@ Saturating and rounding integer SIMD:
 Scalar integer:
 - `CLS` (W/X and vector)
 - `ADR`
-- `ADDXrx64`, `ADDSXrx64`, `SUBSXrx64` (`SUBXrx64` is handled; stack probing
-  triggers this)
 
 Other:
 - `LDNP`/`STNP` (non-temporal accesses)
@@ -505,7 +494,8 @@ form), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
 
 Integer scalar ALU and flags, most of NEON integer arithmetic, permutes,
 reductions, interleaved `LD2-4/ST2-4` (whole register), calls with up to 8
-GPR/FPR arguments plus stack, i256 arguments, `fastcc`, `llvm.trap`, BTI,
+GPR/FPR arguments plus stack, i256 arguments, `fastcc`, `llvm.trap`,
+scalar `FRINTZ/N/I`, the `X`-register `rx64` add/sub forms, BTI,
 `PACIASP`, GOT, `PRFM`. Every return checks SP, FP, LR, x19–x28 and the low
 halves of v8–v15 against their entry values.
 

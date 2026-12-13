@@ -97,9 +97,11 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::ADDXrs:
   case AArch64::ADDXri:
   case AArch64::ADDXrx:
+  case AArch64::ADDXrx64:
   case AArch64::ADDSXrs:
   case AArch64::ADDSXri:
   case AArch64::ADDSXrx:
+  case AArch64::ADDSXrx64:
     lift_add(opcode);
     break;
 
@@ -132,6 +134,7 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::SUBSXrs:
   case AArch64::SUBSXri:
   case AArch64::SUBSXrx:
+  case AArch64::SUBSXrx64:
     lift_sub(opcode);
     break;
 
@@ -794,6 +797,12 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FRINTMDr:
   case AArch64::FRINTPSr:
   case AArch64::FRINTPDr:
+  case AArch64::FRINTZSr:
+  case AArch64::FRINTZDr:
+  case AArch64::FRINTNSr:
+  case AArch64::FRINTNDr:
+  case AArch64::FRINTISr:
+  case AArch64::FRINTIDr:
     lift_frint(opcode);
     break;
 

@@ -64,9 +64,23 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::C_NOP_HINT:
     break;
 
+  // Zicbop prefetches are hints: they never fault and have no
+  // architecturally visible effect
+  case RISCV::PREFETCH_I:
+  case RISCV::PREFETCH_R:
+  case RISCV::PREFETCH_W:
+    break;
+
+  // unimp is what llc emits for llvm.trap. ebreak (llvm.debugtrap, which is
+  // rejected in the source, so only reached from inline or hand-written asm)
+  // is treated the same way, like BRK on AArch64. Every instruction is
+  // lifted into its own block, so code after the trap is simply unreachable
   case RISCV::UNIMP:
-    *out << "UNIMP instruction cannot be lifted\n";
-    exit(-1);
+  case RISCV::C_UNIMP:
+  case RISCV::EBREAK:
+  case RISCV::C_EBREAK:
+    createTrap();
+    createUnreachable();
     break;
 
   case RISCV::JAL:
