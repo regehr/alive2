@@ -1370,15 +1370,21 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
 
   analysis.ranges_fn_calls.inc(trace, memaccess);
 
-  // A function that may access inaccessible memory may perform volatile
-  // accesses, so it is part of the volatile trace as well. This ensures
-  // volatile accesses aren't reordered with such calls.
+  // A function that may write to inaccessible memory may perform volatile
+  // accesses (LLVM gives volatile accesses inaccessiblemem read-write effects).
+  // Record the call as an event in the volatile trace, so that volatile
+  // accesses can't be reordered with it: the trace's state must match at
+  // every volatile access, on every path.
   if (has_volatile && trace != volatile_trace_name &&
-      (!memaccess.canRead(MemoryAccess::Inaccessible).isFalse() ||
-       !memaccess.canWrite(MemoryAccess::Inaccessible).isFalse())) {
-    MemoryAccess access;
-    access.setCanOnlyWrite(MemoryAccess::Inaccessible);
-    analysis.ranges_fn_calls.inc(volatile_trace_name, access);
+      !memaccess.canWrite(MemoryAccess::Inaccessible).isFalse()) {
+    FnAttrs ev_attrs;
+    ev_attrs.mem.setCanOnlyAccess(MemoryAccess::Inaccessible);
+    ev_attrs.set(FnAttrs::NoFree);
+    // whether the call itself returns is handled by the call
+    ev_attrs.set(FnAttrs::WillReturn);
+    addFnCall(volatile_trace_name + "#call#" + name, {}, {}, Type::voidTy, {},
+              nullptr, {}, ev_attrs, 0, &volatile_trace_name,
+              /*may_ub=*/false);
   }
 
   return retval;

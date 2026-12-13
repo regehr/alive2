@@ -4462,6 +4462,13 @@ static void add_volatile_input(const Type &ty, StateValue &&val,
   }
 }
 
+// An output of a volatile event that determines the target-specific bytes the
+// access reads or writes.
+static IntType& volatile_token_ty() {
+  static IntType ty("i64", 64);
+  return ty;
+}
+
 static string volatile_kind(const char *op,
                             initializer_list<reference_wrapper<const Type>> tys) {
   ostringstream os;
@@ -4483,12 +4490,24 @@ StateValue Load::toSMT(State &s) const {
     vector<PtrInput> ptr_inputs;
     ptr_inputs.emplace_back(volatile_addr(StateValue(expr(p), true)));
     add_volatile_input(getType(),
-		       StateValue::mkIf(deref, sv, getType().getDummyValue(false)),
-		       inputs, ptr_inputs);
-    return s.addVolatileEvent(volatile_kind("load",
-					    { ptr->getType(), getType() }),
-			      std::move(inputs), std::move(ptr_inputs),
-			      getType());
+                       StateValue::mkIf(deref, sv,
+                                        getType().getDummyValue(false)),
+                       inputs, ptr_inputs);
+    // The event returns the loaded value and a token that determines how the
+    // load modifies the accessed memory (LangRef: any volatile operation may
+    // modify memory where a non-volatile store would be legal).
+    StructType out_ty("{volatile_load}", { &getType(), &volatile_token_ty() },
+                      { false, false });
+    auto out = s.addVolatileEvent(volatile_kind("load",
+                                                { ptr->getType(), getType() }),
+                                  std::move(inputs), std::move(ptr_inputs),
+                                  out_ty);
+    if (!out.isValid())
+      return {};
+    s.getMemory().volatileClobber(
+      p, expr::mkUInt(Memory::getStoreByteSize(getType()), bits_size_t), align,
+      out_ty.extract(out, 1).value);
+    return out_ty.extract(out, 0);
   } else {
     auto [sv, ub] = s.getMemory().load(p, getType(), align);
     s.addUB(std::move(ub));
@@ -4558,10 +4577,10 @@ StateValue Store::toSMT(State &s) const {
     ptr_inputs.emplace_back(volatile_addr(StateValue(expr(p), true)));
     add_volatile_input(val->getType(), StateValue(v), inputs, ptr_inputs);
     s.addVolatileEvent(volatile_kind("store",
-				     { ptr->getType(), val->getType() }),
-		       std::move(inputs), std::move(ptr_inputs), Type::voidTy);
+                                     { ptr->getType(), val->getType() }),
+                       std::move(inputs), std::move(ptr_inputs), Type::voidTy);
     s.getMemory().volatileStore(p, v, val->getType(), align, s.getUndefVars());
-  return {};
+    return {};
   } else {
     s.getMemory().store(p, v, val->getType(), align, s.getUndefVars());
     return {};
@@ -4634,12 +4653,12 @@ StateValue Memset::toSMT(State &s) const {
 
   if (is_volatile) {
     s.addVolatileEvent(volatile_kind("memset",
-				     { ptr->getType(), bytes->getType() }),
-		       { sval, { expr(nbytes), true } },
-		       { volatile_addr(StateValue(expr(vptr), true)) },
-		       Type::voidTy);
+                                     { ptr->getType(), bytes->getType() }),
+                       { sval, { expr(nbytes), true } },
+                       { volatile_addr(StateValue(expr(vptr), true)) },
+                       Type::voidTy);
     s.getMemory().volatileMemset(vptr, sval, nbytes, align, s.getUndefVars());
-  return {};
+    return {};
   } else {
     s.getMemory().memset(vptr, sval, nbytes, align, s.getUndefVars());
     return {};
@@ -4794,7 +4813,6 @@ StateValue Memcpy::toSMT(State &s) const {
   tci.check(s, *this, { vsrc, vdst });
 
   if (is_volatile) {
-    static IntType token_ty("i64", 64);
     expr nbytes = vbytes; // copy: the volatile event may overwrite temporaries
     // The bytes read from regular memory are observable, e.g., when they are
     // copied to MMIO.
@@ -4812,9 +4830,13 @@ StateValue Memcpy::toSMT(State &s) const {
                                          { dst->getType(), src->getType(),
                                            bytes->getType() }),
                            { { expr(nbytes), true } }, std::move(ptr_inputs),
-                           token_ty);
+                           volatile_token_ty());
+    if (!token.isValid())
+      return {};
     s.getMemory().volatileMemcpy(vdst, vsrc, nbytes, align_dst, align_src, move,
-				 token.value);
+                                 token.value);
+    // Reading the source may modify it, like a volatile load.
+    s.getMemory().volatileClobber(vsrc, nbytes, align_src, token.value);
     return {};
   } else {
     s.getMemory().memcpy(vdst, vsrc, vbytes, align_dst, align_src, move);

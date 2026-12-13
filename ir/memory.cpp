@@ -2683,6 +2683,57 @@ void Memory::volatileMemcpy(const expr &d, const expr &s, const expr &bytesize,
          volatileReadable(s, bytesize, align_src), token);
 }
 
+void Memory::volatileClobber(const expr &p, const expr &bytesize,
+                             uint64_t align, const expr &token) {
+  assert(!memory_unused());
+  Pointer ptr(*this, p);
+  // ignore_accessability: this isn't a store for the 'initializes' attribute
+  auto [deref, aligned]
+    = ptr.isDereferenceable(bytesize, align, true, true, true);
+  expr guard = deref() && aligned;
+  if (guard.isFalse())
+    return;
+
+  unsigned bytesz = bits_byte / 8;
+
+  // The new bytes are non-poison integers: target-specific data has no
+  // provenance.
+  auto clobber = [&](const expr &idx, expr &&byte, unsigned &type) {
+    expr val = expr::mkUF("#volatile_clobber_byte", { token, idx },
+                          expr::mkUInt(0, bits_byte));
+    Byte int_byte(*this, { std::move(val), true }, 0, 0);
+    type |= DATA_INT;
+    expr keep = expr::mkUF("#volatile_clobber_keep", { token, idx },
+                           expr(false));
+    return expr::mkIf(keep, std::move(byte), std::move(int_byte)());
+  };
+
+  uint64_t n;
+  if (bytesize.isUInt(n) && (n / bytesz) <= 4) {
+    vector<pair<unsigned, expr>> to_store;
+    set<expr> undef;
+    unsigned i = 0;
+    unsigned type = DATA_NONE;
+    for (auto &byte : load(ptr, n, undef, align)) {
+      type |= byte.type;
+      expr idx = expr::mkUInt(i >> Pointer::zeroBitsShortOffset(),
+                              Pointer::bitsShortOffset());
+      to_store.emplace_back(i, clobber(idx, std::move(byte.byte)(), type));
+      i += bytesz;
+    }
+    store(ptr, to_store, undef, align, DataType(type), guard);
+  } else {
+    expr offset = expr::mkQVar(0, Pointer::bitsShortOffset());
+    expr idx = offset - ptr.getShortOffset();
+    set<expr> undef;
+    auto byte = raw_load(ptr + idx, undef);
+    unsigned type = byte.type;
+    expr val = clobber(idx, std::move(byte.byte)(), type);
+    storeLambda(ptr, offset, bytesize, {{0, std::move(val)}}, undef, align,
+                false, DataType(type), guard);
+  }
+}
+
 // Copies bytes from src to dst if guard holds. If src_ok doesn't hold, the
 // copied bytes are given by a function of token and the byte index instead.
 void Memory::memcpy(Pointer &dst, Pointer &src, const expr &bytesize,

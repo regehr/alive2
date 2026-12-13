@@ -411,6 +411,12 @@ public:
   void volatileMemcpy(const smt::expr &dst, const smt::expr &src,
                       const smt::expr &bytesize, uint64_t align_dst,
                       uint64_t align_src, bool move, const smt::expr &token);
+  // A volatile operation may modify the memory it accesses if a non-volatile
+  // store to it would be legal (LangRef). Each byte of [ptr, ptr + bytesize)
+  // is either kept or replaced by a target-specific value, as given by
+  // functions of token, an output of the volatile event.
+  void volatileClobber(const smt::expr &ptr, const smt::expr &bytesize,
+                       uint64_t align, const smt::expr &token);
 
   // full copy of memory blocks
   void copy(const Pointer &src, const Pointer &dst);
