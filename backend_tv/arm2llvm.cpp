@@ -1881,9 +1881,9 @@ bool arm2llvm::isGOT(uint16_t spec) {
   return spec == AArch64::S_GOT_LO12;
 }
 
-void arm2llvm::checkCallingConv(Function *fn) {
-  if (fn->getCallingConv() != CallingConv::C &&
-      fn->getCallingConv() != CallingConv::Fast) {
+void arm2llvm::checkCallingConv(CallingConv::ID cc) {
+  // without guaranteed tail calls, fastcc lowers exactly like C on AArch64
+  if (cc != CallingConv::C && cc != CallingConv::Fast) {
     *out
         << "\nERROR: Only the C and fast calling conventions are supported\n\n";
     exit(-1);

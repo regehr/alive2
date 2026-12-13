@@ -1297,9 +1297,10 @@ public:
    */
   virtual unsigned branchInst() = 0;
   /*
-   * exit unless this function's calling convention is supported
+   * exit unless this calling convention is supported: that of the
+   * function being lifted, of a direct callee, or of an indirect call site
    */
-  virtual void checkCallingConv(llvm::Function *fn) = 0;
+  virtual void checkCallingConv(llvm::CallingConv::ID cc) = 0;
   /*
    * exit if the function being lifted, or its module, asks for codegen
    * this lifter doesn't model: a non-standard prologue or epilogue, a

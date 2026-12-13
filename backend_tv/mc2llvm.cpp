@@ -1337,7 +1337,7 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
     ci->removeRetAttr(Attribute::NoAlias);
 
     if (auto callee = ci->getCalledFunction()) {
-      checkCallingConv(callee);
+      checkCallingConv(callee->getCallingConv());
 
       if (callee->isIntrinsic()) {
         const auto &name = callee->getName();
@@ -1428,7 +1428,16 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
           exit(-1);
         }
       } else {
-        // FIXME -- do we need to handle this case?
+        // a true indirect call, with no declaration to vet; the call
+        // site's signature and convention are what the assembly had to
+        // follow (LangRef makes a call whose convention differs from its
+        // callee's UB). the lifter marshals only a signature's fixed
+        // arguments, so a variadic call would be misread, not verified
+        if (ci->getFunctionType()->isVarArg()) {
+          *out << "\nERROR: varargs not supported\n\n";
+          exit(-1);
+        }
+        checkCallingConv(ci->getCallingConv());
       }
     }
   }
@@ -1475,7 +1484,7 @@ static string typeToString(Type *ty) {
 }
 
 void mc2llvm::checkSupport(Function *srcFn) {
-  checkCallingConv(srcFn);
+  checkCallingConv(srcFn->getCallingConv());
   checkCodegenSupport(srcFn);
   if (srcFn->getLinkage() ==
       GlobalValue::LinkageTypes::AvailableExternallyLinkage) {

@@ -753,16 +753,12 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   // tail call. Restoring SP later does not make a misaligned call valid.
   checkStackAlignment();
 
-  // checkCallingConv() vets a direct callee's declaration, but an indirect
-  // call has only its call site. LangRef makes a call whose convention
-  // differs from its callee's UB, so the call site's convention is the
-  // one the assembly had to follow
+  // LangRef makes a call whose convention differs from its callee's UB, so
+  // the call site's convention is the one the assembly had to follow.
+  // checkSupport() has already vetted it, for direct and indirect calls
+  // alike; this repeats that check where the convention is used
   auto siteCC = llvmCI->getCallingConv();
-  if (siteCC != CallingConv::C && siteCC != CallingConv::RISCV_VectorCall) {
-    *out << "\nERROR: Only the C and riscv_vector_cc calling conventions "
-            "are supported\n\n";
-    exit(-1);
-  }
+  checkCallingConv(siteCC);
   // the variant keeps v1-v7 and v24-v31 across the call. trust that only
   // when the callee the assembly names agrees, if it is a known function;
   // clobbering them is the conservative choice otherwise
@@ -1413,12 +1409,11 @@ void riscv2llvm::checkCodegenSupport(Function *fn) {
     reject("stack probing");
 }
 
-void riscv2llvm::checkCallingConv(Function *fn) {
+void riscv2llvm::checkCallingConv(CallingConv::ID cc) {
   // riscv_vector_cc differs from C only in making v1-v7 and v24-v31
   // callee-saved. For the lifted function, doReturn() checks that; for a
   // callee, doCall() keeps those registers across the call
-  if (fn->getCallingConv() != CallingConv::C &&
-      fn->getCallingConv() != CallingConv::RISCV_VectorCall) {
+  if (cc != CallingConv::C && cc != CallingConv::RISCV_VectorCall) {
     *out << "\nERROR: Only the C and riscv_vector_cc calling conventions "
             "are supported\n\n";
     exit(-1);

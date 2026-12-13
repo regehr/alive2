@@ -129,7 +129,7 @@ public:
   llvm::MCRegister stackPointerReg() override;
   llvm::MCRegister framePointerReg() override;
 
-  void checkCallingConv(llvm::Function *fn) override;
+  void checkCallingConv(llvm::CallingConv::ID cc) override;
 
   llvm::Value *conditionHolds(uint64_t cond);
 

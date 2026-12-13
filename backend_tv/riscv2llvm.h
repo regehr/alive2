@@ -154,7 +154,7 @@ class riscv2llvm final : public mc2llvm {
   void liftFLoad();
   void liftFStore();
 
-  void checkCallingConv(llvm::Function *fn) override;
+  void checkCallingConv(llvm::CallingConv::ID cc) override;
   void checkCodegenSupport(llvm::Function *fn) override;
 
   void platformInit() override;
