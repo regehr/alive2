@@ -258,11 +258,6 @@ void arm2llvm::lift_vec_fneg(unsigned opcode) {
     numElts = 2;
     break;
   }
-  case AArch64::FNEGv4f16: {
-    eltSize = 16;
-    numElts = 4;
-    break;
-  }
   case AArch64::FNEGv4f32: {
     eltSize = 32;
     numElts = 4;
@@ -271,11 +266,6 @@ void arm2llvm::lift_vec_fneg(unsigned opcode) {
   case AArch64::FNEGv2f64: {
     eltSize = 64;
     numElts = 2;
-    break;
-  }
-  case AArch64::FNEGv8f16: {
-    eltSize = 16;
-    numElts = 8;
     break;
   }
   default: {

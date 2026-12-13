@@ -13,6 +13,7 @@
 #include "llvm/MC/MCTargetOptionsCommandFlags.h"
 #include "llvm/Support/LibraryOptionsContext.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Target/TargetMachine.h"
 
@@ -105,8 +106,8 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
     lifter = make_unique<riscv2llvm>(srcFn, std::move(MB), lineMap, out, Targ,
                                      DefaultTT, DefaultCPU, DefaultFeatures);
   } else {
-    *out << "ERROR: Nonexistent backend\n";
-    exit(-1);
+    // backend-tv rejects any other backend before we get here
+    llvm_unreachable("nonexistent backend");
   }
 
   lifter->optimizeTgt = optimize_tgt;

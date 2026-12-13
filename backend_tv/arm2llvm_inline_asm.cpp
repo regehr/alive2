@@ -30,19 +30,15 @@ using namespace llvm;
 
 namespace {
 
+// operands are never sp or the zero register: vetAsmFixedReg() rejects
+// them, and the register pool doesn't hand them out
 string xName(unsigned idx) {
-  if (idx == arm2llvm::AsmSP)
-    return "sp";
-  if (idx == arm2llvm::AsmZR)
-    return "xzr";
+  assert(idx <= 30);
   return "x" + to_string(idx);
 }
 
 string wName(unsigned idx) {
-  if (idx == arm2llvm::AsmSP)
-    return "wsp";
-  if (idx == arm2llvm::AsmZR)
-    return "wzr";
+  assert(idx <= 30);
   return "w" + to_string(idx);
 }
 
@@ -55,10 +51,9 @@ unsigned arm2llvm::asmGPR(unsigned idx) {
     return AArch64::FP;
   if (idx == 30)
     return AArch64::LR;
-  if (idx == AsmSP)
-    return AArch64::SP;
-  assert(idx == AsmZR);
-  return AArch64::XZR;
+  // the zero register is never asked for: asmPreservedRegs() stops at sp
+  assert(idx == AsmSP);
+  return AArch64::SP;
 }
 
 unique_ptr<mc2llvm>

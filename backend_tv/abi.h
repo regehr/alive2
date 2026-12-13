@@ -104,11 +104,6 @@ public:
 
   ArgLoc assignArg(llvm::Type *ty);
 
-  // total size of the incoming argument area, in bytes
-  uint64_t stackSize() const {
-    return stackOff;
-  }
-
   // AArch64 returns a value too large for x0-x7 through a buffer whose
   // address the caller passes in x8. x8 is not an argument register, so
   // this number is deliberately outside the argument register range.

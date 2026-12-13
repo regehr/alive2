@@ -44,9 +44,9 @@ void arm2llvm::lift_branch() {
   auto *dst = getBB(CurInst->getOperand(0));
   if (dst) {
     createBranch(dst);
-  } else if (inlineAsmMode) {
-    asmError("a jump to a label outside the asm block is not supported");
   } else {
+    // liftInlineAsm() has already rejected branches that leave the block
+    assert(!inlineAsmMode && "inline asm branch to a label outside the block");
     // ok, if we don't have a destination block then we left this
     // dangling on purpose, with the assumption that it's a tail
     // call

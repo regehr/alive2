@@ -1,0 +1,3 @@
+; only v8-v23 hold vector arguments, so the 18th has nowhere to go
+; ERROR: Unsupported function argument: a <vscale x 1 x i64> would be passed at UNSUPPORTED
+define i32 @f(<vscale x 1 x i64> %v0, <vscale x 1 x i64> %v1, <vscale x 1 x i64> %v2, <vscale x 1 x i64> %v3, <vscale x 1 x i64> %v4, <vscale x 1 x i64> %v5, <vscale x 1 x i64> %v6, <vscale x 1 x i64> %v7, <vscale x 1 x i64> %v8, <vscale x 1 x i64> %v9, <vscale x 1 x i64> %v10, <vscale x 1 x i64> %v11, <vscale x 1 x i64> %v12, <vscale x 1 x i64> %v13, <vscale x 1 x i64> %v14, <vscale x 1 x i64> %v15, <vscale x 1 x i64> %v16, <vscale x 1 x i64> %v17, i32 %a) { ret i32 %a }

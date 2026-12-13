@@ -33,9 +33,6 @@ void arm2llvm::lift_csinv_csneg(unsigned opcode) {
 
   auto a = readFromOperand(1);
   auto b = readFromOperand(2);
-  if (!a || !b)
-    visitError();
-
   auto cond_val_imm = getImm(3);
   auto cond_val = conditionHolds(cond_val_imm);
 
@@ -76,9 +73,6 @@ void arm2llvm::lift_ccmp() {
   auto lhs = readFromOperand(0);
   auto imm_rhs = readFromOperand(1, getOperandRegSize(0));
 
-  if (!lhs || !imm_rhs)
-    visitError();
-
   auto [imm_n, imm_z, imm_c, imm_v] = splitImmNZCV(getImm(2));
 
   auto cond_val_imm = getImm(3);
@@ -112,9 +106,6 @@ void arm2llvm::lift_csel() {
 
   auto a = readFromOperand(1);
   auto b = readFromOperand(2);
-  if (!a || !b)
-    visitError();
-
   auto cond_val_imm = getImm(3);
   auto cond_val = conditionHolds(cond_val_imm);
 

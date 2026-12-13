@@ -287,8 +287,9 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
       if (!offset.isZero())
         return "symbol operand " + to_string(opNum) +
                " has an offset, which is not supported";
-      if (!gv->hasName())
-        return "symbol operand " + to_string(opNum) + " has no name";
+      // nameGlobals() names every global and function, and aliases are
+      // rejected before we get here
+      assert(gv->hasName());
       o.kind = AsmOperand::Sym;
       o.sym = gv->getName().str();
       return "";

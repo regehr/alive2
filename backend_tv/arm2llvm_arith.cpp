@@ -316,10 +316,6 @@ void arm2llvm::lift_sub(unsigned opcode) {
     b = regShift(b, getImm(3));
   }
 
-  // make sure that lhs and rhs conversion succeeded, type lookup succeeded
-  if (!ty || !a || !b)
-    visitError();
-
   if (has_s(opcode)) {
     auto ssub = createSSubOverflow(a, b);
     auto result = createExtractValue(ssub, {0});
