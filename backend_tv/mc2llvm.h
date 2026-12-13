@@ -1,5 +1,6 @@
 #pragma once
 
+#include "llvm/ADT/StringMap.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DebugInfo.h"
@@ -62,9 +63,12 @@ public:
   MCBasicBlock *MCBB{nullptr};
   llvm::BasicBlock *LLVMBB{nullptr};
   llvm::MCInstPrinter *InstPrinter{nullptr};
-  llvm::MCInst *CurInst{nullptr}, *PrevInst{nullptr};
+  llvm::MCInst *CurInst{nullptr};
   unsigned asmInstNum{0}, llvmInstNum{0};
   std::map<unsigned, llvm::Value *> RegFile;
+  // the lifted block for each MC basic block, by the MC block's name;
+  // filled in by createBlocks()
+  llvm::StringMap<llvm::BasicBlock *> BBsByName;
   llvm::Value *stackMem{nullptr};
   std::unordered_map<std::string, llvm::Constant *> LLVMglobals;
   // register values on function entry, kept so we can check that
@@ -202,6 +206,8 @@ public:
   // large modules
   llvm::Constant *lookupGlobal(const std::string &nm);
 
+  // the block a jump operand names, or null if it's not a label in this
+  // function
   llvm::BasicBlock *getBB(llvm::MCOperand &jmp_tgt) {
     assert(jmp_tgt.isExpr() && "[getBB] expected expression operand");
     assert(
@@ -209,22 +215,14 @@ public:
         "[getBB] expected symbol ref as jump operand");
     const llvm::MCSymbolRefExpr &SRE =
         cast<llvm::MCSymbolRefExpr>(*jmp_tgt.getExpr());
-    const llvm::MCSymbol &Sym = SRE.getSymbol();
-    llvm::StringRef name = Sym.getName();
-    for (auto &bb : *liftedFn) {
-      if (bb.getName() == name)
-        return &bb;
-    }
-    return nullptr;
+    return BBsByName.lookup(SRE.getSymbol().getName());
   }
 
-  // FIXME -- do this without the strings, just keep a map or something
   llvm::BasicBlock *getBBByName(llvm::StringRef name) {
-    for (auto &bb : *liftedFn) {
-      if (bb.getName() == name)
-        return &bb;
-    }
-    llvm_unreachable("basic block not found in getBBByName()");
+    auto *bb = BBsByName.lookup(name);
+    if (!bb)
+      llvm_unreachable("basic block not found in getBBByName()");
+    return bb;
   }
 
   // For a conditional branch whose target is operand op, returns the
@@ -324,11 +322,6 @@ public:
     // meant to reject anything else first
     llvm::report_fatal_error("getFPType(): no FP type is " +
                              llvm::Twine(bits) + " bits wide");
-  }
-
-  // Create and return a ConstantVector out of the vector of Constant vals
-  llvm::Value *getVectorConst(const std::vector<llvm::Constant *> &vals) {
-    return llvm::ConstantVector::get(vals);
   }
 
   // Takes an LLVM Type*, constructs a mask value of this type with
@@ -495,14 +488,6 @@ public:
     auto decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::ctpop, v->getType());
     return llvm::CallInst::Create(decl, {v}, nextName(), LLVMBB);
-  }
-
-  // first argument is an i16
-  llvm::Value *createConvertFromFP16(llvm::Value *v,
-                                     llvm::Type *ty) {
-    auto half_ty = llvm::Type::getHalfTy(LiftedModule->getContext());
-    auto bitcast = new llvm::BitCastInst(v, half_ty, nextName(), LLVMBB);
-    return new llvm::FPExtInst(bitcast, ty, nextName(), LLVMBB);
   }
 
   llvm::CastInst *createConvertFPToSI(llvm::Value *v, llvm::Type *ty) {
@@ -1082,8 +1067,7 @@ public:
   void createStackMem();
   std::pair<llvm::Function *, llvm::Function *> run();
   void avoidArgMD(llvm::CallInst *ci, const std::string &str);
-  void checkInstSupport(llvm::Instruction &i, const llvm::DataLayout &DL,
-                        std::set<llvm::Type *> &typeSet);
+  void checkInstSupport(llvm::Instruction &i, std::set<llvm::Type *> &typeSet);
   void checkSupport(llvm::Function *srcFn);
   void nameGlobals(llvm::Module *M);
   virtual void fixupOptimizedTgt(llvm::Function *tgt);

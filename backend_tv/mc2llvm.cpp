@@ -65,12 +65,9 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
     debug() << "  yay it's me!\n";
     return liftedFn;
   }
-  for (auto &f : *srcFn->getParent()) {
-    auto name = f.getName();
-    if (name != newGlobal)
-      continue;
+  if (auto *f = srcFn->getParent()->getFunction(newGlobal)) {
     debug() << "  creating function '" << newGlobal << "'\n";
-    return copyFunctionToTarget(&f, newGlobal);
+    return copyFunctionToTarget(f, newGlobal);
   }
 
   // the stack protector's failure handler. doDirectCall() lifts calls
@@ -109,28 +106,29 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
         vals.push_back(ConstantInt::get(getIntTy(8), (uint8_t)get<char>(data)));
       } else if (holds_alternative<OffsetSym>(data)) {
         auto s = get<OffsetSym>(data);
-        debug() << "  it's a symbol named " << s.sym << "\n";
-        auto res = LLVMglobals.find(s.sym);
-        Constant *con;
+        // LLVMglobals and deferredGlobs are keyed by demangled name; a
+        // reference spelled .L.str has to find the .str that code refers to
+        auto sym = demangle(s.sym);
+        debug() << "  it's a symbol named " << sym << "\n";
+        auto res = LLVMglobals.find(sym);
+        Constant *con{nullptr};
         if (res == LLVMglobals.end()) {
           // ok, this global hasn't been lifted yet. but it might
           // already be in the deferred queue, in which case we can
           // use its dummy version.
-          bool found = false;
-          for (auto [name, _con] : deferredGlobs) {
-            if (name == s.sym) {
-              found = true;
-              con = _con;
+          for (auto &def : deferredGlobs) {
+            if (def.name == sym) {
+              con = def.val;
               break;
             }
           }
-          if (!found) {
-            debug() << "  breaking recursive loop by deferring " << s.sym << "\n";
+          if (!con) {
+            debug() << "  breaking recursive loop by deferring " << sym << "\n";
             auto *dummy =
                 new GlobalVariable(*LiftedModule, getIntTy(8), false,
                                    GlobalValue::LinkageTypes::ExternalLinkage,
-                                   nullptr, s.sym + "_tmp");
-            deferredGlobs.push_back({.name = demangle(s.sym), .val = dummy});
+                                   nullptr, sym + "_tmp");
+            deferredGlobs.push_back({.name = sym, .val = dummy});
             con = dummy;
           }
         } else {
@@ -158,19 +156,16 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
   // LLVM IR, but they don't show up anywhere in the assembly -- the
   // declaration is implicit. so here we find those and create them
   // in the lifted module
-  for (auto &srcFnGlobal : srcFn->getParent()->globals()) {
-    if (!srcFnGlobal.isDeclaration())
-      continue;
-    string name{srcFnGlobal.getName()};
-    if (name != newGlobal)
-      continue;
-    debug() << "creating declaration for global variable " << name << "\n";
-    debug() << "  linkage = " << srcFnGlobal.getLinkage() << "\n";
-    auto *glob = new GlobalVariable(*LiftedModule, srcFnGlobal.getValueType(),
-                                    srcFnGlobal.isConstant(),
+  if (auto *srcGV = srcFn->getParent()->getNamedGlobal(newGlobal);
+      srcGV && srcGV->isDeclaration()) {
+    debug() << "creating declaration for global variable " << newGlobal
+            << "\n";
+    debug() << "  linkage = " << srcGV->getLinkage() << "\n";
+    auto *glob = new GlobalVariable(*LiftedModule, srcGV->getValueType(),
+                                    srcGV->isConstant(),
                                     GlobalValue::LinkageTypes::ExternalLinkage,
-                                    /*initializer=*/nullptr, name);
-    glob->setAlignment(srcFnGlobal.getAlign());
+                                    /*initializer=*/nullptr, newGlobal);
+    glob->setAlignment(srcGV->getAlign());
     return glob;
   }
 
@@ -250,10 +245,18 @@ Constant *mc2llvm::lookupGlobal(const string &nm) {
     debug() << "  processing a deferred global\n";
     auto def = deferredGlobs.at(0);
     deferredGlobs.erase(deferredGlobs.begin());
-    auto g2 = lazyAddGlobal(def.name);
+    // it may have been lifted since it was deferred -- a global that
+    // refers to itself is deferred while it is being lifted -- and then
+    // lifting it again would make a second, distinct copy
+    Constant *g2;
+    if (auto it = LLVMglobals.find(def.name); it != LLVMglobals.end()) {
+      g2 = it->second;
+    } else {
+      g2 = lazyAddGlobal(def.name);
+      LLVMglobals[def.name] = g2;
+    }
     def.val->replaceAllUsesWith(g2);
     def.val->eraseFromParent();
-    LLVMglobals[def.name] = g2;
   }
 
   return g;
@@ -262,31 +265,9 @@ Constant *mc2llvm::lookupGlobal(const string &nm) {
 Value *mc2llvm::getMaskByType(Type *llvm_ty) {
   assert((llvm_ty->isIntegerTy() || llvm_ty->isVectorTy()) &&
          "getMaskByType only handles integer or vector type right now\n");
-  Value *mask_value;
-
-  if (llvm_ty->isIntegerTy()) {
-    auto W = llvm_ty->getIntegerBitWidth();
-    mask_value = getUnsignedIntConst(W - 1, W);
-  } else if (llvm_ty->isVectorTy()) {
-    VectorType *shift_value_type = ((VectorType *)llvm_ty);
-    auto W_element = shift_value_type->getScalarSizeInBits();
-    auto numElements = shift_value_type->getElementCount().getFixedValue();
-    vector<Constant *> widths;
-
-    // Push numElements x (W_element-1)'s to the vector widths
-    for (unsigned i = 0; i < numElements; i++) {
-      widths.push_back(
-          ConstantInt::get(Ctx, llvm::APInt(W_element, W_element - 1)));
-    }
-
-    // Get a ConstantVector of the widths
-    mask_value = getVectorConst(widths);
-  } else {
-    *out << "ERROR: getMaskByType encountered unhandled/unknown type\n";
-    exit(-1);
-  }
-
-  return mask_value;
+  // W - 1 for an integer, or a splat of it for a vector, W being the
+  // (element) width
+  return ConstantInt::get(llvm_ty, llvm_ty->getScalarSizeInBits() - 1);
 }
 
 string mc2llvm::demangle(const string &name) {
@@ -399,13 +380,9 @@ Value *mc2llvm::rev(Value *in, unsigned eltSize, unsigned amt) {
 }
 
 Value *mc2llvm::dupElts(Value *v, unsigned numElts, unsigned eltSize) {
-  unsigned w = numElts * eltSize;
+  [[maybe_unused]] unsigned w = numElts * eltSize;
   assert(w == 64 || w == 128);
-  assert(getBitWidth(v) == eltSize);
-  Value *res = getUndefVec(numElts, eltSize);
-  for (unsigned i = 0; i < numElts; i++)
-    res = createInsertElement(res, v, i);
-  return res;
+  return splat(v, numElts, eltSize);
 }
 
 Value *mc2llvm::concat(Value *a, Value *b) {
@@ -619,16 +596,9 @@ void mc2llvm::doDirectCall() {
   }
 
   debug() << "lifting a direct call, callee is: '" << calleeName << "'\n";
-  // Not necessarily a function: src can do `call void @g0()' where @g0 is a
-  // global variable, which is a call through a constant pointer. Handled
-  // below, alongside the signature choice.
-  auto *callee = dyn_cast<Function>(expr);
-
-  if (false && callee == liftedFn) {
-    *out << "Recursion currently not supported\n\n";
-    exit(-1);
-  }
-
+  // expr is not necessarily a function: src can do `call void @g0()' where
+  // @g0 is a global variable, which is a call through a constant pointer.
+  // directCallType() handles that, alongside the signature choice.
   auto *llvmCI = findSourceCall(expr);
   auto *fnTy = directCallType(*llvmCI, expr);
   if (fnTy->isVarArg()) {
@@ -850,7 +820,6 @@ void mc2llvm::storeToMemoryValOffset(Value *base, Value *offset, uint64_t size,
 
 void mc2llvm::liftInst(MCInst &I) {
   debug() << "mcinst: " << I.getOpcode() << " = ";
-  PrevInst = CurInst;
   CurInst = &I;
 
   std::string sss;
@@ -988,6 +957,7 @@ vector<pair<BasicBlock *, MCBasicBlock *>> mc2llvm::createBlocks() {
     for (auto &inst [[maybe_unused]] : mbb.getInstrs())
       ++insts;
     auto bb = BasicBlock::Create(Ctx, mbb.getName(), liftedFn);
+    BBsByName[mbb.getName()] = bb;
     BBs.push_back(make_pair(bb, &mbb));
   }
   debug() << insts << " assembly instructions\n";
@@ -1252,8 +1222,7 @@ void mc2llvm::avoidArgMD(CallInst *ci, const string &str) {
   }
 }
 
-void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
-                               set<Type *> &typeSet) {
+void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
   // a type and everything nested in it: a value of a struct type can be
   // loaded and stored whole, so its element types might never show up on
   // their own, yet the backend must still be able to handle them
@@ -1369,7 +1338,7 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
       }
 
       if (name.find("llvm.memcpy.element.unordered.atomic") != string::npos) {
-        *out << "\nERROR: atomic instrinsics not supported\n\n";
+        *out << "\nERROR: atomic intrinsics not supported\n\n";
         exit(-1);
       }
 
@@ -1391,18 +1360,18 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
       }
 
       if (name.find("llvm.objc") != string::npos) {
-        *out << "\nERROR: llvm.objc instrinsics not supported\n\n";
+        *out << "\nERROR: llvm.objc intrinsics not supported\n\n";
         exit(-1);
       }
 
       if (name.find("llvm.thread") != string::npos) {
-        *out << "\nERROR: llvm.thread instrinsics not supported\n\n";
+        *out << "\nERROR: llvm.thread intrinsics not supported\n\n";
         exit(-1);
       }
 
       if ((name.find("llvm.experimental.gc") != string::npos) ||
           (name.find("llvm.experimental.stackmap") != string::npos)) {
-        *out << "\nERROR: llvm GC instrinsics not supported\n\n";
+        *out << "\nERROR: llvm GC intrinsics not supported\n\n";
         exit(-1);
       }
     } else {
@@ -1456,8 +1425,7 @@ void mc2llvm::checkSupport(Function *srcFn) {
   // walk the whole signature at once: where an argument lands depends on
   // what the arguments before it consumed, and on this target's return
   // convention. see backend_tv/abi.h
-  CCAssigner CC(ccTarget(), srcFn->getParent()->getDataLayout(),
-                srcFn->getReturnType());
+  CCAssigner CC(ccTarget(), DL, srcFn->getReturnType());
 
   for (auto &arg : srcFn->args()) {
     // backend-specific checks go here
@@ -1487,8 +1455,7 @@ void mc2llvm::checkSupport(Function *srcFn) {
       if (ty->isVectorTy())
         *out << typeToString(ty);
       else
-        *out << srcFn->getParent()->getDataLayout().getTypeSizeInBits(ty)
-             << "-bit value";
+        *out << DL.getTypeSizeInBits(ty) << "-bit value";
       *out << " would be passed at " << toString(loc)
            << ", which we don't support yet\n\n";
       exit(-1);
@@ -1501,27 +1468,32 @@ void mc2llvm::checkSupport(Function *srcFn) {
   checkRetSupport(retTy);
   if (retTy->isVectorTy() && !canPlace(CC.retLoc())) {
     *out << "\nERROR: Unsupported Function Return: a "
-         << typeToString(srcFn->getReturnType()) << " would be returned at "
+         << typeToString(retTy) << " would be returned at "
          << toString(CC.retLoc()) << ", which we don't support yet\n\n";
     exit(-1);
   }
 
-  if (srcFn->getReturnType()->isStructTy()) {
+  if (retTy->isStructTy()) {
     *out << "\nERROR: we don't support structures in return values yet\n\n";
     exit(-1);
   }
-  if (srcFn->getReturnType()->isArrayTy()) {
+  if (retTy->isArrayTy()) {
     *out << "\nERROR: we don't support arrays in return values yet\n\n";
     exit(-1);
   }
+  if (!(retTy->isIntegerTy() || retTy->isVectorTy() || retTy->isPointerTy() ||
+        retTy->isVoidTy() || retTy->isFloatingPointTy())) {
+    *out << "\nERROR: Unsupported Function Return Type: Only int, ptr, vec, "
+            "float, and void supported for now\n\n";
+    exit(-1);
+  }
   set<Type *> typeSet;
-  auto &DL = srcFn->getParent()->getDataLayout();
   unsigned llvmInstCount = 0;
 
   totalAllocas = 0;
   for (auto &bb : *srcFn) {
     for (auto &i : bb) {
-      checkInstSupport(i, DL, typeSet);
+      checkInstSupport(i, typeSet);
       ++llvmInstCount;
     }
   }
@@ -1533,12 +1505,6 @@ void mc2llvm::checkSupport(Function *srcFn) {
   for (auto ty : typeSet)
     checkTypeSupport(ty);
 
-  if (!(retTy->isIntegerTy() || retTy->isVectorTy() || retTy->isPointerTy() ||
-        retTy->isVoidTy() || retTy->isFloatingPointTy())) {
-    *out << "\nERROR: Unsupported Function Return Type: Only int, ptr, vec, "
-            "float, and void supported for now\n\n";
-    exit(-1);
-  }
   if (!retTy->isVectorTy() && !canPlace(CC.retLoc())) {
     *out << "\nERROR: Unsupported Function Return: a "
          << DL.getTypeSizeInBits(retTy) << "-bit value would be returned at "
