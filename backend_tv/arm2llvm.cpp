@@ -1135,12 +1135,9 @@ void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   assertSame(createAnd(sp, getUnsignedIntConst(15, 64)),
              getUnsignedIntConst(0, 64));
 
-  for (auto &arg : FC.getFunctionType()->params()) {
-    if (auto vTy = dyn_cast<VectorType>(arg))
-      checkVectorTy(vTy);
-  }
-  if (auto RT = dyn_cast<VectorType>(FC.getFunctionType()->getReturnType()))
-    checkVectorTy(RT);
+  for (auto *paramTy : FC.getFunctionType()->params())
+    checkCallVectorTy(paramTy);
+  checkCallVectorTy(FC.getFunctionType()->getReturnType());
 
   assert(llvmCI);
   auto args = marshallArgs(FC.getFunctionType(), *llvmCI);
@@ -1866,7 +1863,61 @@ void arm2llvm::createRegisterFile() {
   createRegStorage(AArch64::V, 1, "V");
 }
 
-void arm2llvm::checkArgSupport(Argument &arg) {}
+/*
+ * AAPCS64 passes and returns a short vector -- one 8 or 16 bytes long -- in
+ * a single SIMD register (section 5.4); anything else is a composite type
+ * we don't model yet. the element types are the ones this lifter supports
+ */
+void arm2llvm::checkShortVectorTy(FixedVectorType *Ty) {
+  auto *EltTy = Ty->getElementType();
+  unsigned Width = 0;
+  if (auto *IntTy = dyn_cast<IntegerType>(EltTy))
+    Width = IntTy->getBitWidth();
+  else if (EltTy->isFloatTy())
+    Width = 32;
+  else if (EltTy->isDoubleTy())
+    Width = 64;
+  if (Width != 8 && Width != 16 && Width != 32 && Width != 64) {
+    *out << "\nERROR: Only vectors of i8, i16, i32, i64, float, and double "
+            "are supported in parameters and return values for now\n\n";
+    exit(-1);
+  }
+  auto VecSize = (Ty->getNumElements() * Width) / 8;
+  if (VecSize != 8 && VecSize != 16) {
+    *out << "\nERROR: Only short vectors 8 and 16 bytes long are supported "
+            "in parameters and return values, including those of callees; "
+            "please see Section 5.4 of AAPCS64 for more details\n\n";
+    exit(-1);
+  }
+}
+
+// a vector crossing a call boundary: SVE is not modeled
+void arm2llvm::checkCallVectorTy(Type *ty) {
+  if (isa<ScalableVectorType>(ty)) {
+    *out << "\nERROR: calls that pass or return scalable vectors are not "
+            "supported yet\n\n";
+    exit(-1);
+  }
+  if (auto *vTy = dyn_cast<FixedVectorType>(ty))
+    checkShortVectorTy(vTy);
+}
+
+// scalable vectors are left to the calling convention model, which rejects
+// them with the location it would have needed
+void arm2llvm::checkArgSupport(Argument &arg) {
+  if (auto *vTy = dyn_cast<FixedVectorType>(arg.getType()))
+    checkShortVectorTy(vTy);
+}
+
+void arm2llvm::checkRetSupport(Type *ty) {
+  if (auto *vTy = dyn_cast<FixedVectorType>(ty))
+    checkShortVectorTy(vTy);
+}
+
+void arm2llvm::checkCalleeArgSupport(Type *ty) {
+  checkCallVectorTy(ty);
+}
+
 void arm2llvm::checkTypeSupport(Type *ty) {
   if (ty->isFloatingPointTy()) {
     if (!(ty->isFloatTy() || ty->isDoubleTy())) {

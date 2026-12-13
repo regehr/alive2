@@ -1352,19 +1352,7 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
         }
       } else {
         for (auto arg = callee->arg_begin(); arg != callee->arg_end(); ++arg) {
-
-          // RISC-V passes vectors in RVV register groups, and its lifter's
-          // doCall() asks the calling convention model whether it can
-          // place each one. nobody models SVE
-          if (ccTarget() == CCAssigner::Target::AArch64) {
-            if (isa<ScalableVectorType>(arg->getType())) {
-              *out << "\nERROR: calls that pass or return vectors are not "
-                      "supported yet\n\n";
-              exit(-1);
-            }
-            if (auto *vTy = dyn_cast<VectorType>(arg->getType()))
-              checkVectorTy(vTy);
-          }
+          checkCalleeArgSupport(arg->getType());
 
           if (arg->hasByValAttr()) {
             *out << "\nERROR: we don't support the byval parameter attribute "
@@ -1443,38 +1431,6 @@ void mc2llvm::checkInstSupport(Instruction &i, const DataLayout &DL,
   }
 }
 
-void mc2llvm::checkVectorTy(VectorType *Ty) {
-  auto *EltTy = Ty->getElementType();
-  int Width = -1;
-  if (auto *IntTy = dyn_cast<IntegerType>(EltTy)) {
-    Width = IntTy->getBitWidth();
-    if (Width != 8 && Width != 16 && Width != 32 && Width != 64)
-      goto vec_error;
-  } else if (EltTy->isFloatTy()) {
-    Width = 32;
-  } else if (EltTy->isDoubleTy()) {
-    Width = 64;
-  } else {
-    *out << "\nERROR: Only vectors of integer, f32, f64, supported for now\n\n";
-    exit(-1);
-  }
-  {
-    auto Count = Ty->getElementCount().getFixedValue();
-    auto VecSize = (Count * Width) / 8;
-    if (VecSize != 8 && VecSize != 16)
-      goto vec_error;
-    return;
-  }
-vec_error:
-  // FIXME -- this is an AAPCS64 rule that we currently apply to every
-  // backend. it should move behind checkTypeSupport so each backend can
-  // state its own vector ABI constraints
-  *out << "\nERROR: Only short vectors 8 and 16 bytes long are supported, "
-          "in parameters and return values; please see Section 5.4 of "
-          "AAPCS64 for more details\n\n";
-  exit(-1);
-}
-
 // an LLVM type as text, for error messages
 static string typeToString(Type *ty) {
   string str;
@@ -1522,49 +1478,29 @@ void mc2llvm::checkSupport(Function *srcFn) {
       *out << "\nERROR: we don't support arrays in arguments yet\n\n";
       exit(-1);
     }
-    // a scalable vector's size is not a plain number, and RISC-V passes
-    // fixed-length vectors in RVV register groups; either way, whether we
-    // can pass it is entirely up to the calling convention model
-    if (isa<ScalableVectorType>(ty) ||
-        (ty->isVectorTy() && ccTarget() == CCAssigner::Target::RISCV64)) {
-      auto loc = CC.assignArg(ty);
-      if (!canPlace(loc)) {
-        *out << "\nERROR: Unsupported function argument: a "
-             << typeToString(ty) << " would be passed at " << toString(loc)
-             << ", which we don't support yet\n\n";
-        exit(-1);
-      }
-      continue;
-    }
-
-    auto &DL = srcFn->getParent()->getDataLayout();
-    auto orig_width = DL.getTypeSizeInBits(ty);
-    if (auto vTy = dyn_cast<VectorType>(ty)) {
-      checkVectorTy(vTy);
-      if (orig_width > 128) {
-        *out << "\nERROR: Vector arguments >128 bits not supported\n\n";
-        exit(-1);
-      }
-    }
-
-    // an integer wider than one register travels in several, and we can
-    // place it as long as every limb lands in a register
+    // whether we can pass it is up to the calling convention model: an
+    // integer wider than one register travels in several, and we can place
+    // it as long as every limb lands in a register. a vector's size need
+    // not be a plain number, so name it by its type instead
     auto loc = CC.assignArg(ty);
     if (!canPlace(loc)) {
-      *out << "\nERROR: Unsupported function argument: a " << orig_width
-           << "-bit value would be passed at " << toString(loc)
+      *out << "\nERROR: Unsupported function argument: a ";
+      if (ty->isVectorTy())
+        *out << typeToString(ty);
+      else
+        *out << srcFn->getParent()->getDataLayout().getTypeSizeInBits(ty)
+             << "-bit value";
+      *out << " would be passed at " << toString(loc)
            << ", which we don't support yet\n\n";
       exit(-1);
     }
   }
 
+  // adjustSrc() checks a non-vector return against the calling convention
+  // model
   auto *retTy = srcFn->getReturnType();
-  bool retViaCC = isa<ScalableVectorType>(retTy) ||
-                  (retTy->isVectorTy() &&
-                   ccTarget() == CCAssigner::Target::RISCV64);
-  if (auto RT = dyn_cast<FixedVectorType>(retTy); RT && !retViaCC)
-    checkVectorTy(RT);
-  if (retViaCC && !canPlace(CC.retLoc())) {
+  checkRetSupport(retTy);
+  if (retTy->isVectorTy() && !canPlace(CC.retLoc())) {
     *out << "\nERROR: Unsupported Function Return: a "
          << typeToString(srcFn->getReturnType()) << " would be returned at "
          << toString(CC.retLoc()) << ", which we don't support yet\n\n";
@@ -1644,14 +1580,9 @@ Function *mc2llvm::adjustSrc(Function *srcFn) {
                      ? 0
                      : unsigned(DL.getTypeSizeInBits(origRetTy));
 
-  if (scalableRet || (origRetTy->isVectorTy() &&
-                      ccTarget() == CCAssigner::Target::RISCV64)) {
-    // checkSupport() already asked the calling convention model
-  } else if (origRetTy->isVectorTy()) {
-    if (origRetWidth > 128) {
-      *out << "\nERROR: Unsupported Function Return: vector > 128 bits\n\n";
-      exit(-1);
-    }
+  if (origRetTy->isVectorTy()) {
+    // checkSupport() already asked the backend and the calling convention
+    // model
   } else {
     auto retLoc = CCAssigner(ccTarget(), DL, origRetTy).retLoc();
     if (!canPlace(retLoc)) {

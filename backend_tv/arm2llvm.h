@@ -270,7 +270,11 @@ public:
   llvm::Value *readAsmOutput(const AsmOperand &op) override;
 
   void checkArgSupport(llvm::Argument &arg) override;
+  void checkRetSupport(llvm::Type *ty) override;
+  void checkCalleeArgSupport(llvm::Type *ty) override;
   void checkTypeSupport(llvm::Type *ty) override;
+  void checkShortVectorTy(llvm::FixedVectorType *Ty);
+  void checkCallVectorTy(llvm::Type *ty);
 
   void lift(llvm::MCInst &I) override;
   void lift_add(unsigned opcode);

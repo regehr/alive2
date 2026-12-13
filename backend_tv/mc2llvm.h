@@ -1086,7 +1086,6 @@ public:
   void avoidArgMD(llvm::CallInst *ci, const std::string &str);
   void checkInstSupport(llvm::Instruction &i, const llvm::DataLayout &DL,
                         std::set<llvm::Type *> &typeSet);
-  void checkVectorTy(llvm::VectorType *Ty);
   void checkSupport(llvm::Function *srcFn);
   void nameGlobals(llvm::Module *M);
   llvm::Function *adjustSrc(llvm::Function *srcFn);
@@ -1125,9 +1124,18 @@ public:
   virtual void platformInit() = 0;
   /*
    * called once per function argument; exit with an error message if
-   * this argument type is not supported by this lifter
+   * this argument type is not supported by this lifter. this is where a
+   * backend states ABI rules the calling convention model doesn't cover
    */
   virtual void checkArgSupport(llvm::Argument &arg) = 0;
+  /*
+   * the same, for the return type of the function being lifted
+   */
+  virtual void checkRetSupport(llvm::Type *ty) {}
+  /*
+   * the same, for the type of each parameter of a direct callee
+   */
+  virtual void checkCalleeArgSupport(llvm::Type *ty) {}
   /*
    * called once per Value type used in this function; exit with an
    * error message if we can't left operations on this type
