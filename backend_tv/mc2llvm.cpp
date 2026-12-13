@@ -1581,6 +1581,11 @@ void mc2llvm::checkSupport(Function *srcFn) {
       ++llvmInstCount;
     }
   }
+  // the signature's types too: an argument that no instruction uses still
+  // has to be read from where the calling convention put it
+  for (auto &arg : srcFn->args())
+    typeSet.insert(arg.getType());
+  typeSet.insert(srcFn->getReturnType());
   for (auto ty : typeSet)
     checkTypeSupport(ty);
 

@@ -322,8 +322,10 @@ public:
       return llvm::Type::getDoubleTy(Ctx);
     else if (bits == 128)
       return llvm::Type::getFP128Ty(Ctx);
-    else
-      assert(false && "unsupported floating point type");
+    // a lifter bug: checkTypeSupport() and the instruction lifters are
+    // meant to reject anything else first
+    llvm::report_fatal_error("getFPType(): no FP type is " +
+                             llvm::Twine(bits) + " bits wide");
   }
 
   // Create and return a ConstantVector out of the vector of Constant vals
@@ -1003,10 +1005,13 @@ public:
       return 128;
     } else if (ty->isPointerTy()) {
       return 64;
-    } else {
-      ty->dump();
-      assert(false && "Unhandled type");
     }
+    // a lifter bug: checkSupport() is meant to reject anything else first
+    std::string str;
+    llvm::raw_string_ostream os(str);
+    ty->print(os);
+    llvm::report_fatal_error("getBitWidth(): unsupported type " +
+                             llvm::Twine(str));
   }
 
   unsigned getBitWidth(llvm::Value *V) {
