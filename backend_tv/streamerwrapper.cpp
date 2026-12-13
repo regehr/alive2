@@ -74,8 +74,8 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
 void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
                                       SMLoc Loc) {
   checkDataInCode(".word, .dword, or similar");
-  if (curSec.starts_with(".debug")) {
-    debug() << "skipping emitValue in debug section\n";
+  if (!collectingData()) {
+    debug() << "skipping emitValue in a section that isn't loaded\n";
     return;
   }
   // a symbolic item becomes a full pointer field in the lifted global (see
@@ -90,14 +90,15 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
       return;
     Value->dump();
     error("unsupported " + std::to_string(Size) +
-          "-byte symbolic value emitted into section '" + curSec + "'");
+          "-byte symbolic value emitted into section '" + curSectionName() +
+          "'");
   };
   // anything we can't model has to stop us: leaving it out of the global
   // would move everything after it
   auto unsupported = [&](const char *what) {
     Value->dump();
     error(std::string("unsupported ") + what + " emitted into section '" +
-          curSec + "'");
+          curSectionName() + "'");
   };
   if (auto SR = dyn_cast<MCSymbolRefExpr>(Value)) {
     requirePointerWidth();
@@ -144,8 +145,8 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
 }
 
 void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
-  auto sp = getCurrentSection();
-  std::string secName = sp.first->getName().str();
+  auto *sec = getCurrentSectionOnly();
+  std::string secName = sec->getName().str();
   std::string lab = Symbol->getName().str();
   debug() << "[emitLabel '" << lab << "' in section '" << secName << "']\n";
 
@@ -153,11 +154,10 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   // insists that directional labels -- 1: referenced as 1b or 1f, common
   // in inline asm -- end up defined
   if (Symbol->isUndefined() && !Symbol->isVariable())
-    Symbol->setFragment(&sp.first->getDummyFragment());
+    Symbol->setFragment(&sec->getDummyFragment());
 
-  if (secName.starts_with(".debug")) {
-    debug() << "  skipping debug stuff\n";
-    curSec = (std::string)sp.first->getName();
+  if (!isAllocated(sec)) {
+    debug() << "  skipping label in a section that isn't loaded\n";
     return;
   }
 
@@ -167,8 +167,13 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   // one, nothing is known beyond byte alignment
   curAlign = pendingAlign;
   pendingAlign = Align(1);
-  curSym = Symbol->getName().str();
-  curSec = (std::string)sp.first->getName();
+  curSym = lab;
+  curSec = secName;
+
+  // only code labels start blocks; a data label, such as a constant
+  // pool's, names a global
+  if (!sec->isText())
+    return;
 
   if (lab == ".Lfunc_end0")
     FunctionEnded = true;
@@ -244,6 +249,8 @@ void MCStreamerWrapper::emitCommonSymbol(MCSymbol *Symbol, uint64_t Size,
 
 void MCStreamerWrapper::emitBytes(StringRef Data) {
   checkDataInCode(".byte, .word, .ascii, or similar");
+  if (!collectingData())
+    return;
   auto len = Data.size();
   debug() << "[emitBytes " << len << " bytes]\n";
   for (unsigned i = 0; i < len; ++i) {
@@ -255,6 +262,8 @@ void MCStreamerWrapper::emitBytes(StringRef Data) {
 void MCStreamerWrapper::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
                                  SMLoc Loc) {
   checkDataInCode(".space, .zero, or .fill");
+  if (!collectingData())
+    return;
   auto ce = dyn_cast<MCConstantExpr>(&NumBytes);
   if (!ce)
     error(".space, .zero, or .fill whose size is not a constant is not "

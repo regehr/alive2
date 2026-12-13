@@ -1,5 +1,6 @@
 #pragma once
 
+#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Module.h"
@@ -8,6 +9,7 @@
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCInstPrinter.h"
 #include "llvm/MC/MCParser/MCTargetAsmParser.h"
+#include "llvm/MC/MCSectionELF.h"
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/MC/MCTargetOptions.h"
@@ -135,15 +137,39 @@ private:
   const llvm::MCInstrAnalysis &IA;
   MCBasicBlock *curBB{nullptr};
   unsigned prev_line{0};
-  // the alignment of the global being collected, and the alignment set
-  // by the most recent .p2align, which belongs to the next label
-  llvm::Align curAlign;
-  llvm::Align pendingAlign;
+  // the global being collected: the label that starts it, the section
+  // it's in, its alignment, and its bytes so far. curSym is empty when
+  // there's no label to attach data to, e.g. right after a section
+  // switch; data emitted then is dropped. pendingAlign is set by the
+  // most recent .p2align, and belongs to the next label
   std::string curSym;
   std::string curSec;
+  llvm::Align curAlign;
+  llvm::Align pendingAlign;
   bool FunctionEnded = false;
   unsigned curDebugLine = 0;
   std::vector<RODataItem> curROData;
+
+  // does data in this section end up in memory? debug info, .comment,
+  // and the like don't, so their bytes and labels are skipped
+  bool isAllocated(const llvm::MCSection *sec) {
+    if (!sec)
+      return false;
+    if (getContext().getObjectFileType() == llvm::MCContext::IsELF)
+      return static_cast<const llvm::MCSectionELF *>(sec)->getFlags() &
+             llvm::ELF::SHF_ALLOC;
+    return !sec->getName().starts_with(".debug");
+  }
+
+  bool collectingData() {
+    return isAllocated(getCurrentSectionOnly());
+  }
+
+  std::string curSectionName() {
+    auto *sec = getCurrentSectionOnly();
+    return sec ? sec->getName().str() : "";
+  }
+
   std::unordered_map<unsigned, llvm::Instruction *> &lineMap;
   std::ostream *out;
 
@@ -185,10 +211,8 @@ public:
   virtual void emitFill(const llvm::MCExpr &NumValues, int64_t Size,
                         int64_t Expr, llvm::SMLoc Loc) override {
     checkDataInCode(".fill");
-    auto *sec = getCurrentSectionOnly();
-    if (sec && sec->getName().starts_with(".debug"))
-      return;
-    error(".fill with a size is not supported");
+    if (collectingData())
+      error(".fill with a size is not supported");
   }
   using llvm::MCStreamer::emitFill;
 
@@ -221,18 +245,34 @@ public:
       : MCStreamer{Context}, IA{IA}, lineMap{lineMap},
         out{out} {}
 
+  // finish the global being collected, if there is one. this happens at
+  // its .size, at the next label, at a section switch, and at the end of
+  // the input, whichever comes first
   void addConstant() {
-    if (curROData.empty())
-      return;
-
-    MCGlobal g{
-        .name = curSym,
-        .align = curAlign,
-        .section = curSec,
-        .data = curROData,
-    };
-    MF.MCglobals.emplace_back(g);
+    if (!curSym.empty() && !curROData.empty()) {
+      MCGlobal g{
+          .name = curSym,
+          .align = curAlign,
+          .section = curSec,
+          .data = curROData,
+      };
+      MF.MCglobals.emplace_back(g);
+    }
     curROData.clear();
+    curSym.clear();
+  }
+
+  virtual void changeSection(llvm::MCSection *Section,
+                             uint32_t Subsection) override {
+    addConstant();
+    // a .p2align applies to the section it appears in
+    pendingAlign = llvm::Align(1);
+    MCStreamer::changeSection(Section, Subsection);
+  }
+
+  virtual void finishImpl() override {
+    addConstant();
+    MCStreamer::finishImpl();
   }
 
   // We only want to intercept the emission of new instructions.
