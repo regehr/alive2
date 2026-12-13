@@ -17,7 +17,7 @@ for steps 1 and 2 of the [plan](PLAN.md).
 
 1. **[P1, partly fixed] Symbolic LUI writes and the base register of `%lo`
    operations are ignored.**
-   [The LUI handler](../../../backend_tv/riscv2llvm_insns.cpp#L389) treats
+   [The LUI handler](../../../backend_tv/riscv2llvm_int.cpp#L132) treats
    `lui a0, %hi(g)` as a no-op. Consequently,
    `li a0, 42; lui a0, %hi(g); ret` validates against `ret i64 42`, although
    LUI always clears the low 12 bits and cannot return 42.

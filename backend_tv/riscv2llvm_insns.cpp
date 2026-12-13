@@ -1,18 +1,19 @@
+/*
+ * the RISC-V instruction dispatcher. lift() maps each opcode to a lifting
+ * helper; the helpers live in topic files:
+ *
+ * - riscv2llvm_int.cpp: base ISA, Zicond, M, and B
+ * - riscv2llvm_float.cpp: F, D, Q, Zfh, and Zfa
+ * - riscv2llvm_vector.cpp: V, plus the vector and fixed-point CSRs
+ * - riscv2llvm_vector_fp.cpp: V floating point
+ */
+
 #include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
 
-#include "Target/RISCV/MCTargetDesc/RISCVMCAsmInfo.h"
-#include "llvm/ADT/APFloat.h"
-#include "llvm/ADT/APInt.h"
-#include "llvm/ADT/FloatingPointMode.h"
-#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/IR/Value.h"
-#include "llvm/MC/MCAsmInfo.h"
 
 #include <cassert>
-#include <cmath>
-#include <cstdint>
-#include <vector>
 
 #define GET_INSTRINFO_ENUM
 #define GET_INSTRINFO_MC_HELPER_DECLS
@@ -37,147 +38,6 @@ bool isBareSymbolPlusConstant(const MCOperand &MO);
 #define GEN_UNCOMPRESS_INSTR
 #include "Target/RISCV/RISCVGenCompressInstEmitter.inc"
 
-// Copied from MCTargetDesc/RISCVBaseInfo.h
-enum RISCVFPRndMode {
-  RNE = 0,
-  RTZ = 1,
-  RDN = 2,
-  RUP = 3,
-  RMM = 4,
-  DYN = 7,
-  Invalid
-};
-
-static bool isDefaultRoundingMode(int64_t mode) {
-  // We assume that the dynamic rounding mode is RNE.
-  return mode == RISCVFPRndMode::RNE || mode == RISCVFPRndMode::DYN;
-}
-
-Value *riscv2llvm::liftRoundedFP(Intrinsic::ID id, Type *ty,
-                                 ArrayRef<Value *> operands, int64_t mode) {
-  // Keep ordinary LLVM operations for the default environment, so existing
-  // optimizations still apply. Explicit non-default modes need constrained FP.
-  if (isDefaultRoundingMode(mode)) {
-    switch (id) {
-    case Intrinsic::experimental_constrained_sitofp:
-      return createSIToFP(operands[0], ty);
-    case Intrinsic::experimental_constrained_uitofp:
-      return createUIToFP(operands[0], ty);
-    case Intrinsic::experimental_constrained_fptrunc:
-      return createFPTrunc(operands[0], ty);
-    case Intrinsic::experimental_constrained_sqrt:
-      return createSQRT(operands[0]);
-    case Intrinsic::experimental_constrained_fadd:
-      return createFAdd(operands[0], operands[1]);
-    case Intrinsic::experimental_constrained_fsub:
-      return createFSub(operands[0], operands[1]);
-    case Intrinsic::experimental_constrained_fmul:
-      return createFMul(operands[0], operands[1]);
-    case Intrinsic::experimental_constrained_fdiv:
-      return createFDiv(operands[0], operands[1]);
-    case Intrinsic::experimental_constrained_fma:
-      return createFusedMultiplyAdd(operands[0], operands[1], operands[2]);
-    default:
-      llvm_unreachable("Unhandled rounded FP operation");
-    }
-  }
-
-  StringRef rounding;
-  switch (mode) {
-  case RISCVFPRndMode::RTZ:
-    rounding = "round.towardzero";
-    break;
-  case RISCVFPRndMode::RDN:
-    rounding = "round.downward";
-    break;
-  case RISCVFPRndMode::RUP:
-    rounding = "round.upward";
-    break;
-  case RISCVFPRndMode::RMM:
-    rounding = "round.tonearestaway";
-    break;
-  default:
-    llvm_unreachable("Invalid RISC-V rounding mode");
-  }
-
-  SmallVector<Type *, 2> types{ty};
-  if (id == Intrinsic::experimental_constrained_sitofp ||
-      id == Intrinsic::experimental_constrained_uitofp ||
-      id == Intrinsic::experimental_constrained_fptrunc)
-    types.push_back(operands[0]->getType());
-  auto decl = Intrinsic::getOrInsertDeclaration(LiftedModule, id, types);
-  SmallVector<Value *, 5> args(operands.begin(), operands.end());
-  args.push_back(MetadataAsValue::get(Ctx, MDString::get(Ctx, rounding)));
-  // Floating-point exception flags are not modeled.
-  args.push_back(
-      MetadataAsValue::get(Ctx, MDString::get(Ctx, "fpexcept.ignore")));
-  return CallInst::Create(decl, args, nextName(), LLVMBB);
-}
-
-static APFloat getFLIValue(unsigned imm, const fltSemantics &semantics) {
-  assert(imm < 32 && "FLI immediate must be five bits");
-
-  // RISC-V Unprivileged ISA, Zfa "Load-Immediate Instructions":
-  // https://docs.riscv.org/reference/isa/unpriv/zfa.html#_load_immediate_instructions
-  // These are the binary32 encodings from the FLI table. Entries 1, 30, and
-  // 31 depend on the destination format and are handled separately.
-  static constexpr uint32_t encodings[] = {
-      0xbf800000, 0,          0x37800000, 0x38000000, 0x3b800000, 0x3c000000,
-      0x3d800000, 0x3e000000, 0x3e800000, 0x3ea00000, 0x3ec00000, 0x3ee00000,
-      0x3f000000, 0x3f200000, 0x3f400000, 0x3f600000, 0x3f800000, 0x3fa00000,
-      0x3fc00000, 0x3fe00000, 0x40000000, 0x40200000, 0x40400000, 0x40800000,
-      0x41000000, 0x41800000, 0x43000000, 0x43800000, 0x47000000, 0x47800000,
-      0,          0,
-  };
-
-  if (imm == 1)
-    return APFloat::getSmallestNormalized(semantics);
-  if (imm == 30)
-    return APFloat::getInf(semantics);
-  if (imm == 31)
-    return APFloat::getQNaN(semantics);
-
-  APFloat value(APFloat::IEEEsingle(), APInt(32, encodings[imm]));
-  if (&semantics != &APFloat::IEEEsingle()) {
-    bool losesInfo;
-    value.convert(semantics, APFloat::rmNearestTiesToEven, &losesInfo);
-  }
-  return value;
-}
-
-/// See also the helper function matchRoundingOp in
-/// llvm/lib/Target/RISCV/RISCVISelLowering.cpp.
-llvm::Value *riscv2llvm::liftRoundingToInt(llvm::Value *src, int64_t mode) {
-  Intrinsic::ID IID;
-  switch (mode) {
-  case RISCVFPRndMode::DYN:
-    IID = Intrinsic::rint;
-    break;
-  case RISCVFPRndMode::RMM:
-    IID = Intrinsic::round;
-    break;
-  case RISCVFPRndMode::RNE:
-    IID = Intrinsic::roundeven;
-    break;
-  case RISCVFPRndMode::RDN:
-    IID = Intrinsic::floor;
-    break;
-  case RISCVFPRndMode::RUP:
-    IID = Intrinsic::ceil;
-    break;
-  case RISCVFPRndMode::RTZ:
-    IID = Intrinsic::trunc;
-    break;
-  default:
-    llvm_unreachable("todo");
-    break;
-  }
-
-  Function *decl =
-      Intrinsic::getOrInsertDeclaration(LiftedModule, IID, src->getType());
-  return CallInst::Create(decl, src, nextName(), LLVMBB);
-}
-
 void riscv2llvm::lift(MCInst &I) {
   MCInst uncompressedInst;
   if (uncompressInst(uncompressedInst, I, *STI)) {
@@ -190,18 +50,10 @@ void riscv2llvm::lift(MCInst &I) {
 
   auto opcode = I.getOpcode();
 
-  // StringRef instStr = InstPrinter->getOpcodeName(opcode);
   auto newbb = BasicBlock::Create(Ctx, "lifter_" + nextName(), liftedFn);
   if (!LLVMBB->hasTerminator())
     createBranch(newbb);
   LLVMBB = newbb;
-
-  auto i1ty = getIntTy(1);
-  auto i8ty = getIntTy(8);
-  auto i16ty = getIntTy(16);
-  auto i32ty = getIntTy(32);
-  auto i64ty = getIntTy(64);
-  auto i128ty = getIntTy(128);
 
   switch (opcode) {
 
@@ -217,92 +69,42 @@ void riscv2llvm::lift(MCInst &I) {
     exit(-1);
     break;
 
-  // JAL is a direct jump when its link address is discarded. C_J is also
-  // what checkEntryBlock uses for the branch out of the synthetic entry
-  // block.
   case RISCV::JAL:
-  case RISCV::C_J: {
-    /*
-     * copied from ARM -- maybe move to portable code
-     */
-    int operand = 0;
-    if (opcode == RISCV::JAL) {
-      if (CurInst->getOperand(0).getReg() != RISCV::X0) {
-        *out << "\nERROR: JAL with a nonzero destination register is not "
-                "supported\n";
-        exit(-1);
-      }
-      operand = 1;
-    }
-    auto *dst = getBB(CurInst->getOperand(operand));
-    if (dst) {
-      createBranch(dst);
-    } else if (inlineAsmMode) {
-      asmError("a jump to a label outside the asm block is not supported");
-    } else {
-      // ok, if we don't have a destination block then we left this
-      // dangling on purpose, with the assumption that it's a tail
-      // call
-      auto returnAddress = readFromReg(RISCV::X1, i64ty);
-      doDirectCall();
-      doReturn(returnAddress);
-    }
+  case RISCV::C_J:
+    liftJump(opcode);
     break;
-  }
 
-  case RISCV::PseudoCALL: {
+  case RISCV::PseudoCALL:
     doDirectCall();
     break;
-  }
 
-  case RISCV::PseudoTAIL: {
-    // A tail jump passes the current ra to the callee. Capture it before the
-    // abstract call invalidates caller-saved registers, including ra.
-    auto returnAddress = readFromReg(RISCV::X1, i64ty);
-    doDirectCall();
-    doReturn(returnAddress);
+  case RISCV::PseudoTAIL:
+    liftTail();
     break;
-  }
 
-  case RISCV::BLT:
-  case RISCV::BLTU:
-  case RISCV::BNE:
+  case RISCV::JALR:
+    liftJALR();
+    break;
+
   case RISCV::BEQ:
-  case RISCV::BGE:
-  case RISCV::BGEU: {
-    auto a = readFromRegOperand(0);
-    auto b = readFromRegOperand(1);
-    auto [dst_true, dst_false] = getBranchTargetsOperand(2);
-    ICmpInst::Predicate pred = ICmpInst::Predicate::BAD_ICMP_PREDICATE;
-    switch (opcode) {
-    case RISCV::BLT:
-      pred = ICmpInst::Predicate::ICMP_SLT;
-      break;
-    case RISCV::BLTU:
-      pred = ICmpInst::Predicate::ICMP_ULT;
-      break;
-    case RISCV::BNE:
-      pred = ICmpInst::Predicate::ICMP_NE;
-      break;
-    case RISCV::BEQ:
-      pred = ICmpInst::Predicate::ICMP_EQ;
-      break;
-    case RISCV::BGE:
-      pred = ICmpInst::Predicate::ICMP_SGE;
-      break;
-    case RISCV::BGEU:
-      pred = ICmpInst::Predicate::ICMP_UGE;
-      break;
-    default:
-      assert(false);
-    }
-    auto cond = createICmp(pred, a, b);
-    createBranch(cond, dst_true, dst_false);
+    liftBranch(ICmpInst::ICMP_EQ);
     break;
-  }
+  case RISCV::BNE:
+    liftBranch(ICmpInst::ICMP_NE);
+    break;
+  case RISCV::BLT:
+    liftBranch(ICmpInst::ICMP_SLT);
+    break;
+  case RISCV::BLTU:
+    liftBranch(ICmpInst::ICMP_ULT);
+    break;
+  case RISCV::BGE:
+    liftBranch(ICmpInst::ICMP_SGE);
+    break;
+  case RISCV::BGEU:
+    liftBranch(ICmpInst::ICMP_UGE);
+    break;
 
-  // c.add rd, rs2 is (rd, rd, rs2), the same layout as add. with rd = x0
-  // it is a HINT (e.g. c.ntl.all), and updateReg() drops the write
   case RISCV::C_ADD:
   case RISCV::ADD:
   case RISCV::SUB:
@@ -311,352 +113,103 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::XOR:
   case RISCV::SRL:
   case RISCV::SRA:
-  case RISCV::SLL: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::C_ADD:
-    case RISCV::ADD:
-      res = createAdd(a, b);
-      break;
-    case RISCV::SUB:
-      res = createSub(a, b);
-      break;
-    case RISCV::OR:
-      res = createOr(a, b);
-      break;
-    case RISCV::AND:
-      res = createAnd(a, b);
-      break;
-    case RISCV::XOR:
-      res = createXor(a, b);
-      break;
-    case RISCV::SRL:
-      res = createMaskedLShr(a, b);
-      break;
-    case RISCV::SRA:
-      res = createMaskedAShr(a, b);
-      break;
-    case RISCV::SLL:
-      res = createMaskedShl(a, b);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res);
+  case RISCV::SLL:
+    liftIntBinary(opcode);
     break;
-  }
 
   case RISCV::ADDW:
   case RISCV::SUBW:
   case RISCV::SRLW:
   case RISCV::SLLW:
-  case RISCV::SRAW: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    auto a32 = createTrunc(a, i32ty);
-    auto b32 = createTrunc(b, i32ty);
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::ADDW:
-      res = createAdd(a32, b32);
-      break;
-    case RISCV::SUBW:
-      res = createSub(a32, b32);
-      break;
-    case RISCV::SRLW:
-      res = createMaskedLShr(a32, b32);
-      break;
-    case RISCV::SLLW:
-      res = createMaskedShl(a32, b32);
-      break;
-    case RISCV::SRAW:
-      res = createMaskedAShr(a32, b32);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::SRAW:
+    liftIntBinaryW(opcode);
     break;
-  }
 
-  case RISCV::LUI: {
-    auto op1 = CurInst->getOperand(1);
-    if (op1.isImm()) {
-      auto imm = readFromImmOperand(1, 20, 64);
-      auto amt = getUnsignedIntConst(12, 64);
-      auto immShifted = createRawShl(imm, amt);
-      updateOutputReg(immShifted);
-    } else if (op1.isExpr()) {
-      auto expr = op1.getExpr();
-      auto rvExpr = dyn_cast<MCSpecifierExpr>(expr);
-      assert(rvExpr);
-      auto specifier = rvExpr->getSpecifier();
-      switch (specifier) {
-      case ELF::R_RISCV_HI20:
-        // %lo consumers (ADDI, loads, stores) take their address from the
-        // symbol, not from the base register, so the value written here
-        // matters only if rd is used some other way. Write an arbitrary
-        // value so that any such use makes verification fail instead of
-        // silently reading a stale register.
-        // FIXME: model the high bits exactly and have %lo consumers check
-        // that their base register holds the matching %hi.
-        updateOutputReg(
-            new FreezeInst(PoisonValue::get(i64ty), nextName(), LLVMBB));
-        break;
-      default:
-        *out << "unknown specifier: "
-             << (string)MAI->getSpecifierName(specifier) << "\n";
-        exit(-1);
-      }
-    } else {
-      *out << "unhandled lui case\n";
-      exit(-1);
-    }
+  case RISCV::LUI:
+    liftLUI();
     break;
-  }
 
   case RISCV::LB:
-  case RISCV::LBU:
-  case RISCV::LH:
-  case RISCV::LHU:
-  case RISCV::LW:
-  case RISCV::LWU:
-  case RISCV::LD: {
-    Type *ty{nullptr};
-    bool sExt{true};
-    switch (opcode) {
-    case RISCV::LBU:
-      sExt = false;
-      [[fallthrough]];
-    case RISCV::LB:
-      ty = i8ty;
-      break;
-    case RISCV::LHU:
-      sExt = false;
-      [[fallthrough]];
-    case RISCV::LH:
-      ty = i16ty;
-      break;
-    case RISCV::LWU:
-      sExt = false;
-      [[fallthrough]];
-    case RISCV::LW:
-      ty = i32ty;
-      break;
-    case RISCV::LD:
-      ty = i64ty;
-      break;
-    default:
-      assert(false);
-    }
-    Value *loaded = createLoad(ty, getPointerOperand());
-    if (ty != i64ty)
-      loaded = sExt ? createSExt(loaded, i64ty) : createZExt(loaded, i64ty);
-    updateOutputReg(loaded);
+    liftLoad(8, /*sExt=*/true);
     break;
-  }
+  case RISCV::LBU:
+    liftLoad(8, /*sExt=*/false);
+    break;
+  case RISCV::LH:
+    liftLoad(16, /*sExt=*/true);
+    break;
+  case RISCV::LHU:
+    liftLoad(16, /*sExt=*/false);
+    break;
+  case RISCV::LW:
+    liftLoad(32, /*sExt=*/true);
+    break;
+  case RISCV::LWU:
+    liftLoad(32, /*sExt=*/false);
+    break;
+  case RISCV::LD:
+    liftLoad(64, /*sExt=*/true);
+    break;
 
   case RISCV::SB:
+    liftStore(8);
+    break;
   case RISCV::SH:
+    liftStore(16);
+    break;
   case RISCV::SW:
-  case RISCV::SD: {
-    Type *ty{nullptr};
-    switch (opcode) {
-    case RISCV::SB:
-      ty = i8ty;
-      break;
-    case RISCV::SH:
-      ty = i16ty;
-      break;
-    case RISCV::SW:
-      ty = i32ty;
-      break;
-    case RISCV::SD:
-      ty = i64ty;
-      break;
-    default:
-      assert(false);
-    }
-    // the low bits of the source register
-    auto value = readFromRegOperand(0, ty);
-    createStore(value, getPointerOperand());
+    liftStore(32);
     break;
-  }
+  case RISCV::SD:
+    liftStore(64);
+    break;
 
-  case RISCV::ADDI: {
-    if (CurInst->getOperand(2).isImm()) {
-      auto a = readFromRegOperand(1);
-      auto imm = readFromImmOperand(2, 12, 64);
-      updateOutputReg(createAdd(a, imm));
-    } else {
-      Value *ptr = getPointerFromMCExpr();
-      updateOutputReg(ptr);
-    }
+  case RISCV::ADDI:
+    liftADDI();
     break;
-  }
 
   case RISCV::SRAI:
   case RISCV::SRLI:
   case RISCV::SLLI:
   case RISCV::ANDI:
   case RISCV::XORI:
-  case RISCV::ORI: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromImmOperand(2, 12, 64);
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::ANDI:
-      res = createAnd(a, b);
-      break;
-    case RISCV::XORI:
-      res = createXor(a, b);
-      break;
-    case RISCV::ORI:
-      res = createOr(a, b);
-      break;
-    case RISCV::SLLI:
-      res = createMaskedShl(a, b);
-      break;
-    case RISCV::SRAI:
-      res = createMaskedAShr(a, b);
-      break;
-    case RISCV::SRLI:
-      res = createMaskedLShr(a, b);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res);
+  case RISCV::ORI:
+    liftIntBinaryImm(opcode);
     break;
-  }
 
-  case RISCV::ADDIW: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromImmOperand(2, 12, 32);
-    auto a32 = createTrunc(a, i32ty);
-    auto res = createAdd(a32, b);
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::ADDIW:
+    liftADDIW();
     break;
-  }
 
   case RISCV::SLLIW:
   case RISCV::SRAIW:
-  case RISCV::SRLIW: {
-    auto a = readFromRegOperand(1);
-    auto a32 = createTrunc(a, i32ty);
-    auto imm_op = CurInst->getOperand(2);
-    auto imm_int = imm_op.getImm() & ((1U << 5) - 1);
-    auto imm = getUnsignedIntConst(imm_int, 32);
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::SLLIW:
-      res = createMaskedShl(a32, imm);
-      break;
-    case RISCV::SRAIW:
-      res = createMaskedAShr(a32, imm);
-      break;
-    case RISCV::SRLIW:
-      res = createMaskedLShr(a32, imm);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::SRLIW:
+    liftShiftImmW(opcode);
     break;
-  }
 
+  case RISCV::SLT:
+    liftSetLessThan(ICmpInst::ICMP_SLT, /*isImm=*/false);
+    break;
   case RISCV::SLTU:
-  case RISCV::SLT: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    ICmpInst::Predicate pred = ICmpInst::Predicate::BAD_ICMP_PREDICATE;
-    switch (opcode) {
-    case RISCV::SLT:
-      pred = ICmpInst::Predicate::ICMP_SLT;
-      break;
-    case RISCV::SLTU:
-      pred = ICmpInst::Predicate::ICMP_ULT;
-      break;
-    default:
-      assert(false);
-    }
-    auto res = createICmp(pred, a, b);
-    auto resExt = createZExt(res, i64ty);
-    updateOutputReg(resExt);
+    liftSetLessThan(ICmpInst::ICMP_ULT, /*isImm=*/false);
     break;
-  }
-
   case RISCV::SLTI:
-  case RISCV::SLTIU: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromImmOperand(2, 12, 64);
-    ICmpInst::Predicate pred = ICmpInst::Predicate::BAD_ICMP_PREDICATE;
-    switch (opcode) {
-    case RISCV::SLTI:
-      pred = ICmpInst::Predicate::ICMP_SLT;
-      break;
-    case RISCV::SLTIU:
-      pred = ICmpInst::Predicate::ICMP_ULT;
-      break;
-    default:
-      assert(false);
-    }
-    auto res = createICmp(pred, a, b);
-    auto resExt = createZExt(res, i64ty);
-    updateOutputReg(resExt);
+    liftSetLessThan(ICmpInst::ICMP_SLT, /*isImm=*/true);
     break;
-  }
-
-  case RISCV::JALR: {
-    // JALR is a return, an indirect call, or an indirect tail call, told
-    // apart by which register receives the link address and which one holds
-    // the target.
-    auto linkReg = CurInst->getOperand(0).getReg();
-    auto targetReg = CurInst->getOperand(1).getReg();
-
-    if (linkReg == RISCV::X0 && targetReg == RISCV::X1) {
-      // jalr zero, ra, 0 -- the canonical return
-      if (CurInst->getOperand(2).getImm() != 0) {
-        *out << "\nERROR: return through JALR with a nonzero offset is not "
-                "supported\n";
-        exit(-1);
-      }
-      doReturn();
-    } else if (linkReg == RISCV::X1) {
-      // jalr ra, rs, 0 -- an indirect call
-      doIndirectCall();
-    } else if (linkReg == RISCV::X0) {
-      // jr rs -- an indirect tail call. The callee inherits our return
-      // address, so read ra before the abstract call invalidates it.
-      auto returnAddress = readFromReg(RISCV::X1, i64ty);
-      doIndirectCall();
-      doReturn(returnAddress);
-    } else {
-      *out << "\nERROR: JALR with an unsupported link register is not "
-              "supported\n";
-      exit(-1);
-    }
+  case RISCV::SLTIU:
+    liftSetLessThan(ICmpInst::ICMP_ULT, /*isImm=*/true);
     break;
-  }
 
     /*
      * Zicond extension instructions
      */
 
   case RISCV::CZERO_EQZ:
-  case RISCV::CZERO_NEZ: {
-    auto value = readFromRegOperand(1);
-    auto condition = readFromRegOperand(2);
-    auto zero = getUnsignedIntConst(0, 64);
-    auto isZero = createICmp(ICmpInst::Predicate::ICMP_EQ, condition, zero);
-    if (opcode == RISCV::CZERO_EQZ)
-      updateOutputReg(createSelect(isZero, zero, value));
-    else
-      updateOutputReg(createSelect(isZero, value, zero));
+    liftCZero(/*ifZero=*/true);
     break;
-  }
+  case RISCV::CZERO_NEZ:
+    liftCZero(/*ifZero=*/false);
+    break;
 
     /*
      * M extension instructions
@@ -664,49 +217,14 @@ void riscv2llvm::lift(MCInst &I) {
 
   case RISCV::MULH:
   case RISCV::MULHSU:
-  case RISCV::MULHU: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    Value *ax{nullptr}, *bx{nullptr};
-    if (opcode == RISCV::MULHU)
-      ax = createZExt(a, i128ty);
-    else
-      ax = createSExt(a, i128ty);
-    if (opcode == RISCV::MULH)
-      bx = createSExt(b, i128ty);
-    else
-      bx = createZExt(b, i128ty);
-    auto res = createMul(ax, bx);
-    Value *resShift{nullptr};
-    if (opcode == RISCV::MULHU)
-      resShift = createRawLShr(res, getUnsignedIntConst(64, 128));
-    else
-      resShift = createRawAShr(res, getUnsignedIntConst(64, 128));
-    updateOutputReg(createTrunc(resShift, i64ty));
+  case RISCV::MULHU:
+    liftMulH(opcode);
     break;
-  }
 
   case RISCV::MUL:
-  case RISCV::MULW: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::MUL:
-      res = createMul(a, b);
-      break;
-    case RISCV::MULW: {
-      auto a32 = createTrunc(a, i32ty);
-      auto b32 = createTrunc(b, i32ty);
-      res = createMul(a32, b32);
-      break;
-    }
-    default:
-      assert(false);
-    }
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::MULW:
+    liftMul(opcode);
     break;
-  }
 
   case RISCV::DIV:
   case RISCV::DIVU:
@@ -715,97 +233,26 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::REM:
   case RISCV::REMU:
   case RISCV::REMW:
-  case RISCV::REMUW: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    Value *lhs{nullptr}, *rhs{nullptr};
-    uint64_t size{-1UL};
-    switch (opcode) {
-    case RISCV::DIV:
-    case RISCV::DIVU:
-    case RISCV::REM:
-    case RISCV::REMU:
-      size = 64;
-      lhs = a;
-      rhs = b;
-      break;
-    case RISCV::DIVW:
-    case RISCV::DIVUW:
-    case RISCV::REMW:
-    case RISCV::REMUW:
-      size = 32;
-      lhs = createTrunc(a, i32ty);
-      rhs = createTrunc(b, i32ty);
-      break;
-    default:
-      assert(false);
-    }
-
-    auto allOnes = getAllOnesConst(size);
-    auto intMin = getSignedMinConst(size);
-
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::DIV:
-    case RISCV::DIVW:
-      res = createCheckedSDiv(lhs, rhs, allOnes, intMin);
-      break;
-    case RISCV::DIVU:
-    case RISCV::DIVUW:
-      res = createCheckedUDiv(lhs, rhs, allOnes);
-      break;
-    case RISCV::REM:
-    case RISCV::REMW:
-      res = createCheckedSRem(lhs, rhs, lhs, getUnsignedIntConst(0, size));
-      break;
-    case RISCV::REMU:
-    case RISCV::REMUW:
-      res = createCheckedURem(lhs, rhs, lhs);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::REMUW:
+    liftDivRem(opcode);
     break;
-  }
 
     /*
      * B extension instructions
      */
 
-  case RISCV::ADD_UW: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    auto a32 = createTrunc(a, i32ty);
-    auto ax = createZExt(a32, i64ty);
-    auto res = createAdd(b, ax);
-    updateOutputReg(res);
+  case RISCV::ADD_UW:
+    liftAddUW();
     break;
-  }
 
   case RISCV::CLZ:
-  case RISCV::CLZW: {
-    auto a = readFromRegOperand(1);
-    auto res = createCtlz(opcode == RISCV::CLZ ? a : createTrunc(a, i32ty));
-    updateOutputReg(res, /*SExt=*/true);
-    break;
-  }
-
+  case RISCV::CLZW:
   case RISCV::CPOP:
-  case RISCV::CPOPW: {
-    auto a = readFromRegOperand(1);
-    auto res = createCtPop(opcode == RISCV::CPOP ? a : createTrunc(a, i32ty));
-    updateOutputReg(res, /*SExt=*/true);
-    break;
-  }
-
+  case RISCV::CPOPW:
   case RISCV::CTZ:
-  case RISCV::CTZW: {
-    auto a = readFromRegOperand(1);
-    auto res = createCttz(opcode == RISCV::CTZ ? a : createTrunc(a, i32ty));
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::CTZW:
+    liftBitCount(opcode);
     break;
-  }
 
   case RISCV::BSET:
   case RISCV::ROL:
@@ -814,50 +261,9 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::RORW:
   case RISCV::BCLR:
   case RISCV::BEXT:
-  case RISCV::BINV: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    auto mask = getUnsignedIntConst(0b111111, 64);
-    auto shamt = createAnd(b, mask);
-    auto bit = createRawShl(getUnsignedIntConst(1, 64), shamt);
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::BSET:
-      res = createOr(a, bit);
-      break;
-    case RISCV::ROL:
-      res = createFShl(a, a, shamt);
-      break;
-    case RISCV::ROLW: {
-      auto a32 = createTrunc(a, i32ty);
-      res = createFShl(a32, a32, createTrunc(shamt, i32ty));
-      break;
-    }
-    case RISCV::ROR:
-      res = createFShr(a, a, shamt);
-      break;
-    case RISCV::RORW: {
-      auto a32 = createTrunc(a, i32ty);
-      res = createFShr(a32, a32, createTrunc(shamt, i32ty));
-      break;
-    }
-    case RISCV::BCLR:
-      res = createAnd(a, createNot(bit));
-      break;
-    case RISCV::BEXT: {
-      auto shifted = createMaskedLShr(a, shamt);
-      res = createAnd(shifted, getUnsignedIntConst(1, 64));
-      break;
-    }
-    case RISCV::BINV:
-      res = createXor(a, bit);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::BINV:
+    liftBitManip(opcode);
     break;
-  }
 
   case RISCV::BSETI:
   case RISCV::RORI:
@@ -865,211 +271,56 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::BCLRI:
   case RISCV::BEXTI:
   case RISCV::BINVI:
-  case RISCV::SLLI_UW: {
-    // instructions with a 6-bit, unsigned immediate
-    auto a = readFromRegOperand(1);
-    auto op = CurInst->getOperand(2);
-    assert(op.isImm());
-    auto shamt = op.getImm() & 0b111111;
-
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::BSETI:
-      res = createOr(a, getUnsignedIntConst(1UL << shamt, 64));
-      break;
-    case RISCV::RORI:
-      res = createFShr(a, a, getUnsignedIntConst(shamt, 64));
-      break;
-    case RISCV::RORIW: {
-      auto a32 = createTrunc(a, i32ty);
-      res = createFShr(a32, a32, getUnsignedIntConst(shamt, 32));
-      break;
-    }
-    case RISCV::BCLRI:
-      res = createAnd(a, getUnsignedIntConst(~(1UL << shamt), 64));
-      break;
-    case RISCV::BEXTI: {
-      auto shifted = createMaskedLShr(a, getUnsignedIntConst(shamt, 64));
-      res = createAnd(shifted, getUnsignedIntConst(1, 64));
-      break;
-    }
-    case RISCV::BINVI:
-      res = createXor(a, getUnsignedIntConst(1UL << shamt, 64));
-      break;
-    case RISCV::SLLI_UW: {
-      auto a32 = createTrunc(a, i32ty);
-      auto ax = createZExt(a32, i64ty);
-      res = createMaskedShl(ax, getUnsignedIntConst(shamt, 64));
-      break;
-    }
-    default:
-      assert(false);
-    }
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::SLLI_UW:
+    liftBitManipImm(opcode);
     break;
-  }
 
-  case RISCV::ORC_B: {
-    auto a = readFromRegOperand(1);
-
-    // smear byte to LSB
-    auto t1 = createRawLShr(a, getUnsignedIntConst(1, 64));
-    auto t1m = createAnd(t1, getUnsignedIntConst(0x7F7F7F7F7F7F7F7F, 64));
-    auto s1 = createOr(a, t1m);
-    auto t2 = createRawLShr(s1, getUnsignedIntConst(2, 64));
-    auto t2m = createAnd(t2, getUnsignedIntConst(0x3F3F3F3F3F3F3F3F, 64));
-    auto s2 = createOr(s1, t2m);
-    auto t3 = createRawLShr(s2, getUnsignedIntConst(4, 64));
-    auto t3m = createAnd(t3, getUnsignedIntConst(0x0F0F0F0F0F0F0F0F, 64));
-    auto s3 = createOr(s2, t3m);
-
-    // extract LSB
-    auto bits = createAnd(s3, getUnsignedIntConst(0x0101010101010101, 64));
-
-    // scale any 0x01 to 0xFF
-    auto res = createMul(bits, getUnsignedIntConst(0xFF, 64));
-    updateOutputReg(res);
+  case RISCV::ORC_B:
+    liftOrcB();
     break;
-  }
 
   case RISCV::REV8_RV64:
   case RISCV::SEXT_B:
   case RISCV::SEXT_H:
-  case RISCV::ZEXT_H_RV64: {
-    auto a = readFromRegOperand(1);
-
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::REV8_RV64:
-      res = createBSwap(a);
-      break;
-    case RISCV::SEXT_B:
-      res = createTrunc(a, i8ty);
-      break;
-    case RISCV::SEXT_H:
-      res = createTrunc(a, i16ty);
-      break;
-    case RISCV::ZEXT_H_RV64:
-      res = createZExt(createTrunc(a, i16ty), i64ty);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res, /*SExt=*/true);
+  case RISCV::ZEXT_H_RV64:
+    liftIntUnary(opcode);
     break;
-  }
 
   case RISCV::MIN:
   case RISCV::MINU:
   case RISCV::MAX:
-  case RISCV::MAXU: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::MIN:
-      res = createSMin(a, b);
-      break;
-    case RISCV::MINU:
-      res = createUMin(a, b);
-      break;
-    case RISCV::MAX:
-      res = createSMax(a, b);
-      break;
-    case RISCV::MAXU:
-      res = createUMax(a, b);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res);
+  case RISCV::MAXU:
+    liftMinMax(opcode);
     break;
-  }
 
   case RISCV::ANDN:
-  case RISCV::ORN: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    auto notb = createNot(b);
-
-    Value *res{nullptr};
-    switch (opcode) {
-    case RISCV::ANDN:
-      res = createAnd(a, notb);
-      break;
-    case RISCV::ORN:
-      res = createOr(a, notb);
-      break;
-    default:
-      assert(false);
-    }
-    updateOutputReg(res);
+  case RISCV::ORN:
+  case RISCV::XNOR:
+    liftLogicNot(opcode);
     break;
-  }
-
-  case RISCV::XNOR: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-    auto res = createNot(createXor(a, b));
-    updateOutputReg(res);
-    break;
-  }
 
   case RISCV::SH1ADD:
-  case RISCV::SH1ADD_UW:
-  case RISCV::SH2ADD:
-  case RISCV::SH2ADD_UW:
-  case RISCV::SH3ADD:
-  case RISCV::SH3ADD_UW: {
-    auto a = readFromRegOperand(1);
-    auto b = readFromRegOperand(2);
-
-    uint64_t shamt = 0;
-    switch (opcode) {
-    case RISCV::SH1ADD:
-    case RISCV::SH1ADD_UW:
-      shamt = 1;
-      break;
-    case RISCV::SH2ADD:
-    case RISCV::SH2ADD_UW:
-      shamt = 2;
-      break;
-    case RISCV::SH3ADD:
-    case RISCV::SH3ADD_UW:
-      shamt = 3;
-      break;
-    default:
-      assert(false);
-    }
-    assert(shamt != 0);
-    auto shamt_val = getUnsignedIntConst(shamt, 64);
-
-    Value *index{nullptr};
-    switch (opcode) {
-    case RISCV::SH1ADD:
-    case RISCV::SH2ADD:
-    case RISCV::SH3ADD:
-      index = a;
-      break;
-    case RISCV::SH1ADD_UW:
-    case RISCV::SH2ADD_UW:
-    case RISCV::SH3ADD_UW:
-      index = createZExt(createTrunc(a, i32ty), i64ty);
-      break;
-    default:
-      assert(false);
-    }
-    assert(index);
-
-    auto a_sh1 = createMaskedShl(index, shamt_val);
-    auto res = createAdd(a_sh1, b);
-    updateOutputReg(res);
+    liftShAdd(1, /*isUW=*/false);
     break;
-  }
+  case RISCV::SH2ADD:
+    liftShAdd(2, /*isUW=*/false);
+    break;
+  case RISCV::SH3ADD:
+    liftShAdd(3, /*isUW=*/false);
+    break;
+  case RISCV::SH1ADD_UW:
+    liftShAdd(1, /*isUW=*/true);
+    break;
+  case RISCV::SH2ADD_UW:
+    liftShAdd(2, /*isUW=*/true);
+    break;
+  case RISCV::SH3ADD_UW:
+    liftShAdd(3, /*isUW=*/true);
+    break;
 
-  /*
-   * Floating point instructions (F, D, Q, and Zfh extensions)
-   */
+    /*
+     * Floating point instructions (F, D, Q, and Zfh extensions)
+     */
 
 #define CASE_FP_OPCODES(OPCODE)                                                \
   case RISCV::OPCODE##_H:                                                      \
@@ -1077,140 +328,46 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::OPCODE##_D:                                                      \
   case RISCV::OPCODE##_Q
 
-    CASE_FP_OPCODES(FLI) : {
-      auto operandTy = getFPType(getRegSize(CurInst->getOperand(0).getReg()));
-      auto imm = CurInst->getOperand(1).getImm();
-      updateOutputReg(
-          ConstantFP::get(Ctx, getFLIValue(imm, operandTy->getFltSemantics())));
-      break;
-    }
+    CASE_FP_OPCODES(FLI) : liftFLI();
+    break;
 
   case RISCV::FCVT_H_W:
   case RISCV::FCVT_S_W:
   case RISCV::FCVT_D_W:
-  case RISCV::FCVT_Q_W: {
-    auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-    auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1);
-    auto a32 = createTrunc(a, i32ty);
-    auto f = liftRoundedFP(Intrinsic::experimental_constrained_sitofp,
-                           operandTy, {a32}, CurInst->getOperand(2).getImm());
-    updateOutputReg(f);
+  case RISCV::FCVT_Q_W:
+    liftFCvtFromInt(32, /*isSigned=*/true);
     break;
-  }
-
-  case RISCV::FCVT_H_L:
-  case RISCV::FCVT_S_L:
-  case RISCV::FCVT_D_L:
-  case RISCV::FCVT_Q_L: {
-    auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-    auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1);
-    auto f = liftRoundedFP(Intrinsic::experimental_constrained_sitofp,
-                           operandTy, {a}, CurInst->getOperand(2).getImm());
-    updateOutputReg(f);
-    break;
-  }
-
   case RISCV::FCVT_H_WU:
   case RISCV::FCVT_S_WU:
   case RISCV::FCVT_D_WU:
-  case RISCV::FCVT_Q_WU: {
-    auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-    auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1);
-    auto a32 = createTrunc(a, i32ty);
-    auto f = liftRoundedFP(Intrinsic::experimental_constrained_uitofp,
-                           operandTy, {a32}, CurInst->getOperand(2).getImm());
-    updateOutputReg(f);
+  case RISCV::FCVT_Q_WU:
+    liftFCvtFromInt(32, /*isSigned=*/false);
     break;
-  }
-
+  case RISCV::FCVT_H_L:
+  case RISCV::FCVT_S_L:
+  case RISCV::FCVT_D_L:
+  case RISCV::FCVT_Q_L:
+    liftFCvtFromInt(64, /*isSigned=*/true);
+    break;
   case RISCV::FCVT_H_LU:
   case RISCV::FCVT_S_LU:
   case RISCV::FCVT_D_LU:
-  case RISCV::FCVT_Q_LU: {
-    auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-    auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1);
-    auto f = liftRoundedFP(Intrinsic::experimental_constrained_uitofp,
-                           operandTy, {a}, CurInst->getOperand(2).getImm());
-    updateOutputReg(f);
+  case RISCV::FCVT_Q_LU:
+    liftFCvtFromInt(64, /*isSigned=*/false);
     break;
-  }
 
-    CASE_FP_OPCODES(FCVT_W) : {
-      auto f = readFromFPRegOperand(1);
-      auto f_round = liftRoundingToInt(f, CurInst->getOperand(2).getImm());
-      Value *a = createFPToSI_sat(f_round, i32ty);
-      // RISC-V maps NaNs to the maximum integer, whereas LLVM maps them to 0.
-      a = createSelect(createIsFPClass(f, fcNan), getSignedMaxConst(32), a);
-      updateOutputReg(a, true);
-      break;
-    }
-
-    CASE_FP_OPCODES(FCVT_WU) : {
-      auto f = readFromFPRegOperand(1);
-      auto f_round = liftRoundingToInt(f, CurInst->getOperand(2).getImm());
-      Value *a = createFPToUI_sat(f_round, i32ty);
-      a = createSelect(createIsFPClass(f, fcNan), getAllOnesConst(32), a);
-      updateOutputReg(a, true);
-      break;
-    }
-
-    CASE_FP_OPCODES(FCVT_L) : {
-      auto f = readFromFPRegOperand(1);
-      auto f_round = liftRoundingToInt(f, CurInst->getOperand(2).getImm());
-      Value *a = createFPToSI_sat(f_round, i64ty);
-      a = createSelect(createIsFPClass(f, fcNan), getSignedMaxConst(64), a);
-      updateOutputReg(a);
-      break;
-    }
-
-    CASE_FP_OPCODES(FCVT_LU) : {
-      auto f = readFromFPRegOperand(1);
-      auto f_round = liftRoundingToInt(f, CurInst->getOperand(2).getImm());
-      Value *a = createFPToUI_sat(f_round, i64ty);
-      a = createSelect(createIsFPClass(f, fcNan), getAllOnesConst(64), a);
-      updateOutputReg(a);
-      break;
-    }
-
-  case RISCV::FCVTMOD_W_D: {
-    assert(CurInst->getOperand(2).getImm() == RISCVFPRndMode::RTZ);
-    auto src = readFromFPRegOperand(1);
-    auto bits = createBitCast(src, i64ty);
-    auto exponent = createAnd(createRawLShr(bits, getUnsignedIntConst(52, 64)),
-                              getUnsignedIntConst(0x7ff, 64));
-    auto significand =
-        createOr(createAnd(bits, getUnsignedIntConst((1ULL << 52) - 1, 64)),
-                 getUnsignedIntConst(1ULL << 52, 64));
-
-    // A normal double has magnitude significand * 2^(exponent - 1023 - 52).
-    // Extract the low integer word directly; a saturating FP conversion would
-    // lose these bits for large finite inputs. Mask the shifts so both arms of
-    // the select are defined even for exponents outside the useful range.
-    auto shiftBias = getUnsignedIntConst(1023 + 52, 64);
-    auto right = createMaskedLShr(significand, createSub(shiftBias, exponent));
-    auto left = createMaskedShl(significand, createSub(exponent, shiftBias));
-    auto shiftRight = createICmp(ICmpInst::ICMP_ULT, exponent, shiftBias);
-    auto magnitude = createTrunc(createSelect(shiftRight, right, left), i32ty);
-    auto negative =
-        createICmp(ICmpInst::ICMP_SLT, bits, getUnsignedIntConst(0, 64));
-    auto zero = getUnsignedIntConst(0, 32);
-    auto result = createSelect(negative, createSub(zero, magnitude), magnitude);
-
-    // Values below 1 truncate to zero. At unbiased exponents >= 52+32, every
-    // finite value is a multiple of 2^32. The upper range also includes
-    // infinities and NaNs, for which FCVTMOD explicitly returns zero.
-    auto atLeastOne =
-        createICmp(ICmpInst::ICMP_UGE, exponent, getUnsignedIntConst(1023, 64));
-    auto hasLowBits = createICmp(ICmpInst::ICMP_ULT, exponent,
-                                 getUnsignedIntConst(1023 + 52 + 32, 64));
-    result = createSelect(createAnd(atLeastOne, hasLowBits), result, zero);
-    updateOutputReg(result, /*SExt=*/true);
+    CASE_FP_OPCODES(FCVT_W) : liftFCvtToInt(32, /*isSigned=*/true);
     break;
-  }
+    CASE_FP_OPCODES(FCVT_WU) : liftFCvtToInt(32, /*isSigned=*/false);
+    break;
+    CASE_FP_OPCODES(FCVT_L) : liftFCvtToInt(64, /*isSigned=*/true);
+    break;
+    CASE_FP_OPCODES(FCVT_LU) : liftFCvtToInt(64, /*isSigned=*/false);
+    break;
+
+  case RISCV::FCVTMOD_W_D:
+    liftFCvtModWD();
+    break;
 
   case RISCV::FCVT_H_S:
   case RISCV::FCVT_H_D:
@@ -1221,266 +378,769 @@ void riscv2llvm::lift(MCInst &I) {
   case RISCV::FCVT_D_S:
   case RISCV::FCVT_D_Q:
   case RISCV::FCVT_Q_S:
-  case RISCV::FCVT_Q_D: {
-    auto srcSize = getRegSize(CurInst->getOperand(1).getReg());
-    auto tgtSize = getRegSize(CurInst->getOperand(0).getReg());
-    auto tgtTy = getFPType(tgtSize);
-    auto src = readFromFPRegOperand(1);
-    auto tgt = srcSize > tgtSize
-                   ? liftRoundedFP(Intrinsic::experimental_constrained_fptrunc,
-                                    tgtTy, {src}, CurInst->getOperand(2).getImm())
-                   : createFPExt(src, tgtTy);
-    updateOutputReg(canonicalizeNaN(tgt));
+  case RISCV::FCVT_Q_D:
+    liftFCvtFP();
     break;
-  }
 
   case RISCV::FMV_H_X:
   case RISCV::FMV_W_X:
-  case RISCV::FMV_D_X: {
-    auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-    auto operandTy = getFPType(operandSize);
-    auto a = readFromRegOperand(1);
-    if (operandSize != 64)
-      a = createTrunc(a, i64ty->getWithNewBitWidth(operandSize));
-    auto f = createBitCast(a, operandTy);
-    updateOutputReg(f);
+  case RISCV::FMV_D_X:
+    liftFMvToFP();
     break;
-  }
 
   case RISCV::FMV_X_H:
   case RISCV::FMV_X_W:
-  case RISCV::FMV_X_D: {
-    auto a = readFromFPRegOperand(1, /*checkNaNBox=*/false);
-    auto f = createBitCast(
-        a, IntegerType::getIntNTy(a->getContext(),
-                                  a->getType()->getScalarSizeInBits()));
-    // Upper bits are filled with the fp number's sign bit.
-    updateOutputReg(f, true);
+  case RISCV::FMV_X_D:
+    liftFMvFromFP();
     break;
-  }
 
-    // Zfa round-to-integer. Rounds rs1 to an integral value using the
-    // rounding mode in the rm field, returning the result in the same FP
-    // format. Zeroes and infinities are returned unmodified, which is also
-    // what the LLVM rounding intrinsics do. FROUNDNX additionally raises the
-    // inexact flag; since we don't model fflags, it lifts identically.
-    CASE_FP_OPCODES(FROUND) :
-    CASE_FP_OPCODES(FROUNDNX) : {
-      auto a = readFromFPRegOperand(1);
-      auto res = liftRoundingToInt(a, CurInst->getOperand(2).getImm());
-      updateOutputReg(canonicalizeNaN(res));
-      break;
-    }
+    CASE_FP_OPCODES(FROUND) : CASE_FP_OPCODES(FROUNDNX) : liftFRound();
+    break;
 
-    CASE_FP_OPCODES(FSQRT) : {
-      auto a = readFromFPRegOperand(1);
-      auto res = liftRoundedFP(Intrinsic::experimental_constrained_sqrt,
-                               a->getType(), {a},
-                               CurInst->getOperand(2).getImm());
-      updateOutputReg(canonicalizeNaN(res));
-      break;
-    }
+    CASE_FP_OPCODES(FSQRT) : liftFSqrt();
+    break;
 
-#define HANDLE_FP_BINARY_OP(OPCODE, INST, ROUNDING_ID)                         \
-  CASE_FP_OPCODES(OPCODE) : {                                                  \
-    auto operandSize = getRegSize(CurInst->getOperand(0).getReg());            \
-    auto operandTy = getFPType(operandSize);                                   \
-    auto a = readFromFPRegOperand(1);                                          \
-    auto b = readFromFPRegOperand(2);                                          \
-    Value *res;                                                               \
-    if (Intrinsic::ROUNDING_ID != Intrinsic::not_intrinsic)                    \
-      res = liftRoundedFP(Intrinsic::ROUNDING_ID, operandTy, {a, b},           \
-                           CurInst->getOperand(3).getImm());                   \
-    else                                                                      \
-      res = create##INST(a, b);                                                \
-    updateOutputReg(canonicalizeNaN(res));                                     \
-    break;                                                                     \
-  }
+    CASE_FP_OPCODES(FADD)
+        : liftFPBinary(Intrinsic::experimental_constrained_fadd);
+    break;
+    CASE_FP_OPCODES(FSUB)
+        : liftFPBinary(Intrinsic::experimental_constrained_fsub);
+    break;
+    CASE_FP_OPCODES(FMUL)
+        : liftFPBinary(Intrinsic::experimental_constrained_fmul);
+    break;
+    CASE_FP_OPCODES(FDIV)
+        : liftFPBinary(Intrinsic::experimental_constrained_fdiv);
+    break;
 
-    HANDLE_FP_BINARY_OP(FADD, FAdd, experimental_constrained_fadd);
-    HANDLE_FP_BINARY_OP(FSUB, FSub, experimental_constrained_fsub);
-    HANDLE_FP_BINARY_OP(FMUL, FMul, experimental_constrained_fmul);
-    HANDLE_FP_BINARY_OP(FDIV, FDiv, experimental_constrained_fdiv);
-    HANDLE_FP_BINARY_OP(FMIN, MinimumNum, not_intrinsic);
-    HANDLE_FP_BINARY_OP(FMAX, MaximumNum, not_intrinsic);
-
-#undef HANDLE_FP_BINARY_OP
-
+    CASE_FP_OPCODES(FMIN) : liftFMinMax(Intrinsic::minimumnum);
+    break;
+    CASE_FP_OPCODES(FMAX) : liftFMinMax(Intrinsic::maximumnum);
+    break;
   case RISCV::FMINM_S:
   case RISCV::FMINM_D:
-  case RISCV::FMAXM_S:
-  case RISCV::FMAXM_D: {
-    auto operandTy = getFPType(getRegSize(CurInst->getOperand(0).getReg()));
-    auto a = readFromFPRegOperand(1);
-    auto b = readFromFPRegOperand(2);
-    // Zfa uses IEEE minimum/maximum: either NaN input produces a canonical NaN.
-    auto id = opcode == RISCV::FMINM_S || opcode == RISCV::FMINM_D
-                  ? Intrinsic::minimum
-                  : Intrinsic::maximum;
-    auto decl = Intrinsic::getOrInsertDeclaration(LiftedModule, id, operandTy);
-    auto res = CallInst::Create(decl, {a, b}, nextName(), LLVMBB);
-    updateOutputReg(canonicalizeNaN(res));
+    liftFMinMax(Intrinsic::minimum);
     break;
-  }
+  case RISCV::FMAXM_S:
+  case RISCV::FMAXM_D:
+    liftFMinMax(Intrinsic::maximum);
+    break;
 
-    CASE_FP_OPCODES(FSGNJN) : {
-      auto a = readFromFPRegOperand(1);
-      auto b = readFromFPRegOperand(2);
-      auto res = createCopySign(a, createFNeg(b));
-      updateOutputReg(res);
-      break;
-    }
-
-    CASE_FP_OPCODES(FSGNJX) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1);
-      auto b = readFromFPRegOperand(2);
-      auto bitsTy = getIntTy(operandSize);
-      auto abits = createBitCast(a, bitsTy);
-      auto bbits = createBitCast(b, bitsTy);
-      auto amt = getUnsignedIntConst(operandSize - 1, operandSize);
-      auto asign = createTrunc(createRawLShr(abits, amt), i1ty);
-      auto bsign = createTrunc(createRawLShr(bbits, amt), i1ty);
-      auto ressign = createXor(asign, bsign);
-      auto resbit = createRawShl(createZExt(ressign, bitsTy), amt);
-      auto one = getUnsignedIntConst(1, operandSize);
-      auto nosign = createRawLShr(createRawShl(abits, one), one);
-      auto res = createOr(nosign, resbit);
-      updateOutputReg(createBitCast(res, operandTy));
-      break;
-    }
-
-    CASE_FP_OPCODES(FSGNJ) : {
-      auto a = readFromFPRegOperand(1);
-      auto b = readFromFPRegOperand(2);
-      auto res = createCopySign(a, b);
-      updateOutputReg(res);
-      break;
-    }
-
-#define HANDLE_FP_CMP_OP(OPCODE, INST)                                         \
-  CASE_FP_OPCODES(OPCODE) : {                                                  \
-    auto a = readFromFPRegOperand(1);                                          \
-    auto b = readFromFPRegOperand(2);                                          \
-    auto res = createFCmp(FCmpInst::FCMP_##INST, a, b);                        \
-    updateOutputReg(createZExt(res, i64ty));                                   \
-    break;                                                                     \
-  }
+    CASE_FP_OPCODES(FSGNJ) : liftFSgnj(/*negate=*/false);
+    break;
+    CASE_FP_OPCODES(FSGNJN) : liftFSgnj(/*negate=*/true);
+    break;
+    CASE_FP_OPCODES(FSGNJX) : liftFSgnjx();
+    break;
 
     // Quiet comparisons differ only in exception flags, which we do not model.
   case RISCV::FLTQ_S:
   case RISCV::FLTQ_D:
-    HANDLE_FP_CMP_OP(FLT, OLT);
+    CASE_FP_OPCODES(FLT) : liftFCompare(FCmpInst::FCMP_OLT);
+    break;
   case RISCV::FLEQ_S:
   case RISCV::FLEQ_D:
-    HANDLE_FP_CMP_OP(FLE, OLE);
-    HANDLE_FP_CMP_OP(FEQ, OEQ);
+    CASE_FP_OPCODES(FLE) : liftFCompare(FCmpInst::FCMP_OLE);
+    break;
+    CASE_FP_OPCODES(FEQ) : liftFCompare(FCmpInst::FCMP_OEQ);
+    break;
 
-#undef HANDLE_FP_CMP_OP
+    CASE_FP_OPCODES(FMADD)
+        : liftFMulAdd(/*negProduct=*/false,
+                      /*negAddend=*/false);
+    break;
+    CASE_FP_OPCODES(FMSUB)
+        : liftFMulAdd(/*negProduct=*/false,
+                      /*negAddend=*/true);
+    break;
+    CASE_FP_OPCODES(FNMADD)
+        : liftFMulAdd(/*negProduct=*/true,
+                      /*negAddend=*/true);
+    break;
+    CASE_FP_OPCODES(FNMSUB)
+        : liftFMulAdd(/*negProduct=*/true,
+                      /*negAddend=*/false);
+    break;
 
-    CASE_FP_OPCODES(FMADD) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1);
-      auto b = readFromFPRegOperand(2);
-      auto c = readFromFPRegOperand(3);
-      auto res = liftRoundedFP(Intrinsic::experimental_constrained_fma,
-                               operandTy, {a, b, c},
-                               CurInst->getOperand(4).getImm());
-      updateOutputReg(canonicalizeNaN(res));
-      break;
-    }
-
-    CASE_FP_OPCODES(FMSUB) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1);
-      auto b = readFromFPRegOperand(2);
-      auto c = readFromFPRegOperand(3);
-      auto res = liftRoundedFP(Intrinsic::experimental_constrained_fma,
-                               operandTy, {a, b, createFNeg(c)},
-                               CurInst->getOperand(4).getImm());
-      updateOutputReg(canonicalizeNaN(res));
-      break;
-    }
-
-    CASE_FP_OPCODES(FNMADD) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1);
-      auto b = readFromFPRegOperand(2);
-      auto c = readFromFPRegOperand(3);
-      // Negate operands before the fused operation: negating the rounded sum
-      // gives the wrong sign for exact zero and reverses directed rounding.
-      auto res = liftRoundedFP(Intrinsic::experimental_constrained_fma,
-                               operandTy, {createFNeg(a), b, createFNeg(c)},
-                               CurInst->getOperand(4).getImm());
-      updateOutputReg(canonicalizeNaN(res));
-      break;
-    }
-
-    CASE_FP_OPCODES(FNMSUB) : {
-      auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-      auto operandTy = getFPType(operandSize);
-      auto a = readFromFPRegOperand(1);
-      auto b = readFromFPRegOperand(2);
-      auto c = readFromFPRegOperand(3);
-      auto res = liftRoundedFP(Intrinsic::experimental_constrained_fma,
-                               operandTy, {createFNeg(a), b, c},
-                               CurInst->getOperand(4).getImm());
-      updateOutputReg(canonicalizeNaN(res));
-      break;
-    }
-
-    CASE_FP_OPCODES(FCLASS) : {
-      auto a = readFromFPRegOperand(1);
-      Value *res = ConstantInt::get(i64ty, 1); // fcNegInf -> 1 << 0
-      auto createIte = [&](FPClassTest test, uint32_t Bit) {
-        res = createSelect(createIsFPClass(a, test),
-                           ConstantInt::get(i64ty, 1ULL << Bit), res);
-      };
-      createIte(fcNegNormal, 1);
-      createIte(fcNegSubnormal, 2);
-      createIte(fcNegZero, 3);
-      createIte(fcPosZero, 4);
-      createIte(fcPosSubnormal, 5);
-      createIte(fcPosNormal, 6);
-      createIte(fcPosInf, 7);
-      createIte(fcSNan, 8);
-      createIte(fcQNan, 9);
-      updateOutputReg(res);
-      break;
-    }
+    CASE_FP_OPCODES(FCLASS) : liftFClass();
+    break;
 
 #undef CASE_FP_OPCODES
 
   case RISCV::FLH:
   case RISCV::FLW:
   case RISCV::FLD:
-  case RISCV::FLQ: {
-    auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
-    auto operandTy = getFPType(operandSize);
-    Value *ptr = getPointerOperand();
-    Value *loaded = createLoad(operandTy, ptr);
-    updateOutputReg(loaded);
+  case RISCV::FLQ:
+    liftFLoad();
     break;
-  }
 
   case RISCV::FSH:
   case RISCV::FSW:
   case RISCV::FSD:
-  case RISCV::FSQ: {
-    auto value = readFromFPRegOperand(0, /*checkNaNBox=*/false);
-    auto ptr = getPointerOperand();
-    createStore(value, ptr);
+  case RISCV::FSQ:
+    liftFStore();
     break;
-  }
+
+    /*
+     * Vector configuration and CSRs
+     */
+
+  case RISCV::VSETVLI:
+  case RISCV::VSETIVLI:
+  case RISCV::VSETVL:
+    liftVSet(opcode);
+    break;
+
+  // any access to the fixed-point CSRs
+  case RISCV::CSRRW:
+  case RISCV::CSRRC:
+  case RISCV::CSRRWI:
+  case RISCV::CSRRSI:
+  case RISCV::CSRRCI:
+    if (!liftVFixedPointCSR(opcode))
+      visitError();
+    break;
+
+  // csrr rd, csr on the read-only vector CSRs, or any csrrs on the
+  // fixed-point ones
+  case RISCV::CSRRS:
+    if (!liftVCSRRS())
+      visitError();
+    break;
+
+    /*
+     * Vector integer instructions
+     */
+
+  case RISCV::VMV_V_I:
+  case RISCV::VMV_V_X:
+  case RISCV::VMV_V_V:
+    liftVMvV(opcode);
+    break;
+
+#define VINT_VV(NAME, OP)                                                      \
+  case RISCV::NAME##_VV:                                                       \
+    liftVIntBinary(VIntOp::OP);                                                \
+    break;
+#define VINT_VX(NAME, OP)                                                      \
+  case RISCV::NAME##_VX:                                                       \
+    liftVIntBinary(VIntOp::OP);                                                \
+    break;
+#define VINT_VI(NAME, OP)                                                      \
+  case RISCV::NAME##_VI:                                                       \
+    liftVIntBinary(VIntOp::OP);                                                \
+    break;
+#define VINT_VV_VX(NAME, OP) VINT_VV(NAME, OP) VINT_VX(NAME, OP)
+#define VINT_VV_VX_VI(NAME, OP) VINT_VV_VX(NAME, OP) VINT_VI(NAME, OP)
+    VINT_VV_VX_VI(VADD, Add)
+    VINT_VV_VX(VSUB, Sub)
+    VINT_VX(VRSUB, RSub)
+    VINT_VI(VRSUB, RSub)
+    VINT_VV_VX_VI(VAND, And)
+    VINT_VV_VX_VI(VOR, Or)
+    VINT_VV_VX_VI(VXOR, Xor)
+    VINT_VV_VX_VI(VSLL, Sll)
+    VINT_VV_VX_VI(VSRL, Srl)
+    VINT_VV_VX_VI(VSRA, Sra)
+    VINT_VV_VX(VMINU, MinU)
+    VINT_VV_VX(VMIN, Min)
+    VINT_VV_VX(VMAXU, MaxU)
+    VINT_VV_VX(VMAX, Max)
+    VINT_VV_VX(VMUL, Mul)
+    VINT_VV_VX(VMULH, MulH)
+    VINT_VV_VX(VMULHU, MulHU)
+    VINT_VV_VX(VMULHSU, MulHSU)
+    VINT_VV_VX(VDIVU, DivU)
+    VINT_VV_VX(VDIV, Div)
+    VINT_VV_VX(VREMU, RemU)
+    VINT_VV_VX(VREM, Rem)
+    VINT_VV_VX(VANDN, AndN)
+    VINT_VV_VX(VROL, Rol)
+    VINT_VV_VX_VI(VROR, Ror)
+    VINT_VV_VX_VI(VSADDU, SAddU)
+    VINT_VV_VX_VI(VSADD, SAdd)
+    VINT_VV_VX(VSSUBU, SSubU)
+    VINT_VV_VX(VSSUB, SSub)
+#undef VINT_VV_VX_VI
+#undef VINT_VV_VX
+#undef VINT_VI
+#undef VINT_VX
+#undef VINT_VV
+
+#define VCMP(NAME, PRED)                                                       \
+  case RISCV::NAME:                                                            \
+    liftVIntCompare(ICmpInst::PRED);                                           \
+    break;
+    VCMP(VMSEQ_VV, ICMP_EQ)
+    VCMP(VMSEQ_VX, ICMP_EQ)
+    VCMP(VMSEQ_VI, ICMP_EQ)
+    VCMP(VMSNE_VV, ICMP_NE)
+    VCMP(VMSNE_VX, ICMP_NE)
+    VCMP(VMSNE_VI, ICMP_NE)
+    VCMP(VMSLTU_VV, ICMP_ULT)
+    VCMP(VMSLTU_VX, ICMP_ULT)
+    VCMP(VMSLT_VV, ICMP_SLT)
+    VCMP(VMSLT_VX, ICMP_SLT)
+    VCMP(VMSLEU_VV, ICMP_ULE)
+    VCMP(VMSLEU_VX, ICMP_ULE)
+    VCMP(VMSLEU_VI, ICMP_ULE)
+    VCMP(VMSLE_VV, ICMP_SLE)
+    VCMP(VMSLE_VX, ICMP_SLE)
+    VCMP(VMSLE_VI, ICMP_SLE)
+    VCMP(VMSGTU_VX, ICMP_UGT)
+    VCMP(VMSGTU_VI, ICMP_UGT)
+    VCMP(VMSGT_VX, ICMP_SGT)
+    VCMP(VMSGT_VI, ICMP_SGT)
+#undef VCMP
+
+  case RISCV::VMERGE_VVM:
+  case RISCV::VMERGE_VXM:
+  case RISCV::VMERGE_VIM:
+    liftVMerge();
+    break;
+
+  // averaging add and subtract
+  case RISCV::VAADDU_VV:
+  case RISCV::VAADDU_VX:
+    liftVAveraging(/*isSub=*/false, /*isSigned=*/false);
+    break;
+  case RISCV::VAADD_VV:
+  case RISCV::VAADD_VX:
+    liftVAveraging(/*isSub=*/false, /*isSigned=*/true);
+    break;
+  case RISCV::VASUBU_VV:
+  case RISCV::VASUBU_VX:
+    liftVAveraging(/*isSub=*/true, /*isSigned=*/false);
+    break;
+  case RISCV::VASUB_VV:
+  case RISCV::VASUB_VX:
+    liftVAveraging(/*isSub=*/true, /*isSigned=*/true);
+    break;
+
+  // fractional multiply and scaling shifts
+  case RISCV::VSMUL_VV:
+  case RISCV::VSMUL_VX:
+    liftVFracMul();
+    break;
+  case RISCV::VSSRL_VV:
+  case RISCV::VSSRL_VX:
+  case RISCV::VSSRL_VI:
+    liftVScalingShift(/*isArith=*/false);
+    break;
+  case RISCV::VSSRA_VV:
+  case RISCV::VSSRA_VX:
+  case RISCV::VSSRA_VI:
+    liftVScalingShift(/*isArith=*/true);
+    break;
+
+  // narrowing fixed-point clip
+  case RISCV::VNCLIPU_WV:
+  case RISCV::VNCLIPU_WX:
+  case RISCV::VNCLIPU_WI:
+    liftVNarrowClip(/*isSigned=*/false);
+    break;
+  case RISCV::VNCLIP_WV:
+  case RISCV::VNCLIP_WX:
+  case RISCV::VNCLIP_WI:
+    liftVNarrowClip(/*isSigned=*/true);
+    break;
+
+#define VWIDE(NAME, OP, WIDEVS2)                                               \
+  case RISCV::NAME:                                                            \
+    liftVWidenBinary(VWideOp::OP, WIDEVS2);                                    \
+    break;
+    VWIDE(VWADDU_VV, AddU, false)
+    VWIDE(VWADDU_VX, AddU, false)
+    VWIDE(VWADD_VV, Add, false)
+    VWIDE(VWADD_VX, Add, false)
+    VWIDE(VWSUBU_VV, SubU, false)
+    VWIDE(VWSUBU_VX, SubU, false)
+    VWIDE(VWSUB_VV, Sub, false)
+    VWIDE(VWSUB_VX, Sub, false)
+    VWIDE(VWADDU_WV, AddU, true)
+    VWIDE(VWADDU_WX, AddU, true)
+    VWIDE(VWADD_WV, Add, true)
+    VWIDE(VWADD_WX, Add, true)
+    VWIDE(VWSUBU_WV, SubU, true)
+    VWIDE(VWSUBU_WX, SubU, true)
+    VWIDE(VWSUB_WV, Sub, true)
+    VWIDE(VWSUB_WX, Sub, true)
+    VWIDE(VWMULU_VV, MulU, false)
+    VWIDE(VWMULU_VX, MulU, false)
+    VWIDE(VWMUL_VV, Mul, false)
+    VWIDE(VWMUL_VX, Mul, false)
+    VWIDE(VWMULSU_VV, MulSU, false)
+    VWIDE(VWMULSU_VX, MulSU, false)
+    VWIDE(VWSLL_VV, Sll, false)
+    VWIDE(VWSLL_VX, Sll, false)
+    VWIDE(VWSLL_VI, Sll, false)
+#undef VWIDE
+
+#define VUNARY(NAME, OP)                                                       \
+  case RISCV::NAME:                                                            \
+    liftVIntUnary(VUnaryOp::OP);                                               \
+    break;
+    VUNARY(VBREV_V, Brev)
+    VUNARY(VBREV8_V, Brev8)
+    VUNARY(VREV8_V, Rev8)
+    VUNARY(VCLZ_V, Clz)
+    VUNARY(VCTZ_V, Ctz)
+    VUNARY(VCPOP_V, Cpop)
+#undef VUNARY
+
+  case RISCV::VZEXT_VF2:
+    liftVExtend(2, false);
+    break;
+  case RISCV::VZEXT_VF4:
+    liftVExtend(4, false);
+    break;
+  case RISCV::VZEXT_VF8:
+    liftVExtend(8, false);
+    break;
+  case RISCV::VSEXT_VF2:
+    liftVExtend(2, true);
+    break;
+  case RISCV::VSEXT_VF4:
+    liftVExtend(4, true);
+    break;
+  case RISCV::VSEXT_VF8:
+    liftVExtend(8, true);
+    break;
+
+  case RISCV::VNSRL_WV:
+  case RISCV::VNSRL_WX:
+  case RISCV::VNSRL_WI:
+    liftVNarrowShift(false);
+    break;
+  case RISCV::VNSRA_WV:
+  case RISCV::VNSRA_WX:
+  case RISCV::VNSRA_WI:
+    liftVNarrowShift(true);
+    break;
+
+#define VMAC(NAME, OP)                                                         \
+  case RISCV::NAME##_VV:                                                       \
+  case RISCV::NAME##_VX:                                                       \
+    liftVMulAdd(VMacOp::OP);                                                   \
+    break;
+    VMAC(VMACC, Macc)
+    VMAC(VNMSAC, Nmsac)
+    VMAC(VMADD, Madd)
+    VMAC(VNMSUB, Nmsub)
+#undef VMAC
+
+  case RISCV::VWMACCU_VV:
+  case RISCV::VWMACCU_VX:
+    liftVWidenMulAdd(false, false);
+    break;
+  case RISCV::VWMACC_VV:
+  case RISCV::VWMACC_VX:
+    liftVWidenMulAdd(true, true);
+    break;
+  case RISCV::VWMACCSU_VV:
+  case RISCV::VWMACCSU_VX:
+    liftVWidenMulAdd(true, false);
+    break;
+  case RISCV::VWMACCUS_VX:
+    liftVWidenMulAdd(false, true);
+    break;
+
+  case RISCV::VADC_VVM:
+  case RISCV::VADC_VXM:
+  case RISCV::VADC_VIM:
+    liftVAdcSbc(false);
+    break;
+  case RISCV::VSBC_VVM:
+  case RISCV::VSBC_VXM:
+    liftVAdcSbc(true);
+    break;
+  case RISCV::VMADC_VVM:
+  case RISCV::VMADC_VXM:
+  case RISCV::VMADC_VIM:
+    liftVMadcMsbc(false, true);
+    break;
+  case RISCV::VMADC_VV:
+  case RISCV::VMADC_VX:
+  case RISCV::VMADC_VI:
+    liftVMadcMsbc(false, false);
+    break;
+  case RISCV::VMSBC_VVM:
+  case RISCV::VMSBC_VXM:
+    liftVMadcMsbc(true, true);
+    break;
+  case RISCV::VMSBC_VV:
+  case RISCV::VMSBC_VX:
+    liftVMadcMsbc(true, false);
+    break;
+
+    /*
+     * Vector mask, permutation, and reduction instructions
+     */
+
+#define VMASKLOGIC(NAME, OP)                                                   \
+  case RISCV::NAME##_MM:                                                       \
+    liftVMaskLogical(VMaskLogicOp::OP);                                        \
+    break;
+    VMASKLOGIC(VMAND, And)
+    VMASKLOGIC(VMNAND, Nand)
+    VMASKLOGIC(VMANDN, AndN)
+    VMASKLOGIC(VMXOR, Xor)
+    VMASKLOGIC(VMOR, Or)
+    VMASKLOGIC(VMNOR, Nor)
+    VMASKLOGIC(VMORN, OrN)
+    VMASKLOGIC(VMXNOR, Xnor)
+#undef VMASKLOGIC
+
+  case RISCV::VCPOP_M:
+    liftVMaskScalar(false);
+    break;
+  case RISCV::VFIRST_M:
+    liftVMaskScalar(true);
+    break;
+  case RISCV::VID_V:
+    liftVId();
+    break;
+  case RISCV::VMSBF_M:
+    liftVMaskSetFirst(VSetFirstOp::Before);
+    break;
+  case RISCV::VMSIF_M:
+    liftVMaskSetFirst(VSetFirstOp::Including);
+    break;
+  case RISCV::VMSOF_M:
+    liftVMaskSetFirst(VSetFirstOp::Only);
+    break;
+  case RISCV::VIOTA_M:
+    liftVIota();
+    break;
+  case RISCV::VCOMPRESS_VM:
+    liftVCompress();
+    break;
+
+  case RISCV::VMV_X_S:
+    liftVMvXS();
+    break;
+  case RISCV::VMV_S_X:
+    liftVMvSX();
+    break;
+
+  case RISCV::VSLIDEUP_VX:
+  case RISCV::VSLIDEUP_VI:
+    liftVSlide(true);
+    break;
+  case RISCV::VSLIDEDOWN_VX:
+  case RISCV::VSLIDEDOWN_VI:
+    liftVSlide(false);
+    break;
+  case RISCV::VSLIDE1UP_VX:
+    liftVSlide1(true);
+    break;
+  case RISCV::VSLIDE1DOWN_VX:
+    liftVSlide1(false);
+    break;
+
+  case RISCV::VRGATHER_VV:
+  case RISCV::VRGATHER_VX:
+  case RISCV::VRGATHER_VI:
+    liftVRGather(false);
+    break;
+  case RISCV::VRGATHEREI16_VV:
+    liftVRGather(true);
+    break;
+
+#define VRED(NAME, OP)                                                         \
+  case RISCV::NAME##_VS:                                                       \
+    liftVReduce(VRedOp::OP);                                                   \
+    break;
+    VRED(VREDSUM, Sum)
+    VRED(VREDMAXU, MaxU)
+    VRED(VREDMAX, Max)
+    VRED(VREDMINU, MinU)
+    VRED(VREDMIN, Min)
+    VRED(VREDAND, And)
+    VRED(VREDOR, Or)
+    VRED(VREDXOR, Xor)
+#undef VRED
+  case RISCV::VWREDSUMU_VS:
+    liftVWidenReduce(false);
+    break;
+  case RISCV::VWREDSUM_VS:
+    liftVWidenReduce(true);
+    break;
+
+    /*
+     * Vector loads, stores, and whole-register moves
+     */
+
+#define VMEM_EEW(E)                                                            \
+  case RISCV::VLE##E##_V:                                                      \
+    liftVMemAccess(VAddrMode::Unit, E, 1, false, false);                       \
+    break;                                                                     \
+  case RISCV::VSE##E##_V:                                                      \
+    liftVMemAccess(VAddrMode::Unit, E, 1, true, false);                        \
+    break;                                                                     \
+  case RISCV::VLSE##E##_V:                                                     \
+    liftVMemAccess(VAddrMode::Strided, E, 1, false, false);                    \
+    break;                                                                     \
+  case RISCV::VSSE##E##_V:                                                     \
+    liftVMemAccess(VAddrMode::Strided, E, 1, true, false);                     \
+    break;                                                                     \
+  case RISCV::VLUXEI##E##_V:                                                   \
+    liftVMemAccess(VAddrMode::Indexed, E, 1, false, false);                    \
+    break;                                                                     \
+  case RISCV::VLOXEI##E##_V:                                                   \
+    liftVMemAccess(VAddrMode::Indexed, E, 1, false, true);                     \
+    break;                                                                     \
+  case RISCV::VSUXEI##E##_V:                                                   \
+    liftVMemAccess(VAddrMode::Indexed, E, 1, true, false);                     \
+    break;                                                                     \
+  case RISCV::VSOXEI##E##_V:                                                   \
+    liftVMemAccess(VAddrMode::Indexed, E, 1, true, true);                      \
+    break;
+#define VSEG(NF, W)                                                            \
+  case RISCV::VLSEG##NF##E##W##_V:                                             \
+    liftVMemAccess(VAddrMode::Unit, W, NF, false, false);                      \
+    break;                                                                     \
+  case RISCV::VSSEG##NF##E##W##_V:                                             \
+    liftVMemAccess(VAddrMode::Unit, W, NF, true, false);                       \
+    break;                                                                     \
+  case RISCV::VLSSEG##NF##E##W##_V:                                            \
+    liftVMemAccess(VAddrMode::Strided, W, NF, false, false);                   \
+    break;                                                                     \
+  case RISCV::VSSSEG##NF##E##W##_V:                                            \
+    liftVMemAccess(VAddrMode::Strided, W, NF, true, false);                    \
+    break;                                                                     \
+  case RISCV::VLUXSEG##NF##EI##W##_V:                                          \
+    liftVMemAccess(VAddrMode::Indexed, W, NF, false, false);                   \
+    break;                                                                     \
+  case RISCV::VLOXSEG##NF##EI##W##_V:                                          \
+    liftVMemAccess(VAddrMode::Indexed, W, NF, false, true);                    \
+    break;                                                                     \
+  case RISCV::VSUXSEG##NF##EI##W##_V:                                          \
+    liftVMemAccess(VAddrMode::Indexed, W, NF, true, false);                    \
+    break;                                                                     \
+  case RISCV::VSOXSEG##NF##EI##W##_V:                                          \
+    liftVMemAccess(VAddrMode::Indexed, W, NF, true, true);                     \
+    break;
+#define VSEG_NF(W)                                                             \
+  VSEG(2, W) VSEG(3, W) VSEG(4, W) VSEG(5, W) VSEG(6, W) VSEG(7, W) VSEG(8, W)
+    VMEM_EEW(8)
+    VMEM_EEW(16)
+    VMEM_EEW(32)
+    VMEM_EEW(64)
+    VSEG_NF(8)
+    VSEG_NF(16)
+    VSEG_NF(32)
+    VSEG_NF(64)
+#undef VSEG_NF
+#undef VSEG
+#undef VMEM_EEW
+
+#define WHOLE_REG_LOAD(N, E)                                                   \
+  case RISCV::VL##N##RE##E##_V:                                                \
+    liftVWholeRegLoadStore(N, E, false);                                       \
+    break;
+#define WHOLE_REG_LOADS(N)                                                     \
+  WHOLE_REG_LOAD(N, 8)                                                         \
+  WHOLE_REG_LOAD(N, 16)                                                        \
+  WHOLE_REG_LOAD(N, 32)                                                        \
+  WHOLE_REG_LOAD(N, 64)
+    WHOLE_REG_LOADS(1)
+    WHOLE_REG_LOADS(2)
+    WHOLE_REG_LOADS(4)
+    WHOLE_REG_LOADS(8)
+#undef WHOLE_REG_LOADS
+#undef WHOLE_REG_LOAD
+
+  case RISCV::VLM_V:
+    liftVMaskLoadStore(false);
+    break;
+  case RISCV::VSM_V:
+    liftVMaskLoadStore(true);
+    break;
+
+  case RISCV::VS1R_V:
+    liftVWholeRegLoadStore(1, 8, true);
+    break;
+  case RISCV::VS2R_V:
+    liftVWholeRegLoadStore(2, 8, true);
+    break;
+  case RISCV::VS4R_V:
+    liftVWholeRegLoadStore(4, 8, true);
+    break;
+  case RISCV::VS8R_V:
+    liftVWholeRegLoadStore(8, 8, true);
+    break;
+
+  case RISCV::VMV1R_V:
+    liftVMvWholeReg(1);
+    break;
+  case RISCV::VMV2R_V:
+    liftVMvWholeReg(2);
+    break;
+  case RISCV::VMV4R_V:
+    liftVMvWholeReg(4);
+    break;
+  case RISCV::VMV8R_V:
+    liftVMvWholeReg(8);
+    break;
+
+    /*
+     * Vector floating-point instructions
+     */
+
+#define VF_VV_VF(NAME, OP)                                                     \
+  case RISCV::NAME##_VV:                                                       \
+  case RISCV::NAME##_VF:                                                       \
+    liftVFBinary(VFOp::OP);                                                    \
+    break;
+    VF_VV_VF(VFADD, Add)
+    VF_VV_VF(VFSUB, Sub)
+    VF_VV_VF(VFMUL, Mul)
+    VF_VV_VF(VFDIV, Div)
+    VF_VV_VF(VFMIN, Min)
+    VF_VV_VF(VFMAX, Max)
+    VF_VV_VF(VFSGNJ, SgnJ)
+    VF_VV_VF(VFSGNJN, SgnJN)
+    VF_VV_VF(VFSGNJX, SgnJX)
+#undef VF_VV_VF
+  case RISCV::VFRSUB_VF:
+    liftVFBinary(VFOp::RSub);
+    break;
+  case RISCV::VFRDIV_VF:
+    liftVFBinary(VFOp::RDiv);
+    break;
+
+  case RISCV::VFSQRT_V:
+    liftVFUnary(/*isClass=*/false);
+    break;
+  case RISCV::VFCLASS_V:
+    liftVFUnary(/*isClass=*/true);
+    break;
+
+#define VFMAC(NAME, OP)                                                        \
+  case RISCV::NAME##_VV:                                                       \
+  case RISCV::NAME##_VF:                                                       \
+    liftVFMulAdd(VFMacOp::OP);                                                 \
+    break;
+    VFMAC(VFMACC, Macc)
+    VFMAC(VFNMACC, NMacc)
+    VFMAC(VFMSAC, Msac)
+    VFMAC(VFNMSAC, NMsac)
+    VFMAC(VFMADD, Madd)
+    VFMAC(VFNMADD, NMadd)
+    VFMAC(VFMSUB, Msub)
+    VFMAC(VFNMSUB, NMsub)
+#undef VFMAC
+
+#define VFCMP(NAME, PRED)                                                      \
+  case RISCV::NAME:                                                            \
+    liftVFCompare(FCmpInst::PRED);                                             \
+    break;
+    VFCMP(VMFEQ_VV, FCMP_OEQ)
+    VFCMP(VMFEQ_VF, FCMP_OEQ)
+    VFCMP(VMFNE_VV, FCMP_UNE)
+    VFCMP(VMFNE_VF, FCMP_UNE)
+    VFCMP(VMFLT_VV, FCMP_OLT)
+    VFCMP(VMFLT_VF, FCMP_OLT)
+    VFCMP(VMFLE_VV, FCMP_OLE)
+    VFCMP(VMFLE_VF, FCMP_OLE)
+    VFCMP(VMFGT_VF, FCMP_OGT)
+    VFCMP(VMFGE_VF, FCMP_OGE)
+#undef VFCMP
+
+  case RISCV::VFMV_V_F:
+    liftVFMvVF();
+    break;
+  case RISCV::VFMV_S_F:
+    liftVFMvSF();
+    break;
+  case RISCV::VFMV_F_S:
+    liftVFMvFS();
+    break;
+  case RISCV::VFMERGE_VFM:
+    liftVFMerge();
+    break;
+  // these are the integer instructions with an f register operand, which
+  // readVOperand() and liftVSlide1() read
+  case RISCV::VFSLIDE1UP_VF:
+    liftVSlide1(true);
+    break;
+  case RISCV::VFSLIDE1DOWN_VF:
+    liftVSlide1(false);
+    break;
+
+#define VFCVT(NAME, KIND, SIGNED, WIDTH)                                       \
+  case RISCV::NAME:                                                            \
+    liftVFCvt(VFCvtKind::KIND, SIGNED, WIDTH);                                 \
+    break;
+    VFCVT(VFCVT_XU_F_V, FToI, false, 0)
+    VFCVT(VFCVT_X_F_V, FToI, true, 0)
+    VFCVT(VFCVT_RTZ_XU_F_V, FToIRtz, false, 0)
+    VFCVT(VFCVT_RTZ_X_F_V, FToIRtz, true, 0)
+    VFCVT(VFCVT_F_XU_V, IToF, false, 0)
+    VFCVT(VFCVT_F_X_V, IToF, true, 0)
+    VFCVT(VFWCVT_XU_F_V, FToI, false, 1)
+    VFCVT(VFWCVT_X_F_V, FToI, true, 1)
+    VFCVT(VFWCVT_RTZ_XU_F_V, FToIRtz, false, 1)
+    VFCVT(VFWCVT_RTZ_X_F_V, FToIRtz, true, 1)
+    VFCVT(VFWCVT_F_XU_V, IToF, false, 1)
+    VFCVT(VFWCVT_F_X_V, IToF, true, 1)
+    VFCVT(VFWCVT_F_F_V, FToF, false, 1)
+    VFCVT(VFNCVT_XU_F_W, FToI, false, -1)
+    VFCVT(VFNCVT_X_F_W, FToI, true, -1)
+    VFCVT(VFNCVT_RTZ_XU_F_W, FToIRtz, false, -1)
+    VFCVT(VFNCVT_RTZ_X_F_W, FToIRtz, true, -1)
+    VFCVT(VFNCVT_F_XU_W, IToF, false, -1)
+    VFCVT(VFNCVT_F_X_W, IToF, true, -1)
+    VFCVT(VFNCVT_F_F_W, FToF, false, -1)
+#undef VFCVT
+
+#define VFWIDE(NAME, OP, WIDEVS2)                                              \
+  case RISCV::NAME:                                                            \
+    liftVFWidenBinary(VFOp::OP, WIDEVS2);                                      \
+    break;
+    VFWIDE(VFWADD_VV, Add, false)
+    VFWIDE(VFWADD_VF, Add, false)
+    VFWIDE(VFWSUB_VV, Sub, false)
+    VFWIDE(VFWSUB_VF, Sub, false)
+    VFWIDE(VFWADD_WV, Add, true)
+    VFWIDE(VFWADD_WF, Add, true)
+    VFWIDE(VFWSUB_WV, Sub, true)
+    VFWIDE(VFWSUB_WF, Sub, true)
+    VFWIDE(VFWMUL_VV, Mul, false)
+    VFWIDE(VFWMUL_VF, Mul, false)
+#undef VFWIDE
+
+#define VFWMAC(NAME, OP)                                                       \
+  case RISCV::NAME##_VV:                                                       \
+  case RISCV::NAME##_VF:                                                       \
+    liftVFWidenMulAdd(VFMacOp::OP);                                            \
+    break;
+    VFWMAC(VFWMACC, Macc)
+    VFWMAC(VFWNMACC, NMacc)
+    VFWMAC(VFWMSAC, Msac)
+    VFWMAC(VFWNMSAC, NMsac)
+#undef VFWMAC
+
+  case RISCV::VFREDOSUM_VS:
+    liftVFReduce(VFRedOp::OSum, /*widen=*/false);
+    break;
+  case RISCV::VFREDMIN_VS:
+    liftVFReduce(VFRedOp::Min, /*widen=*/false);
+    break;
+  case RISCV::VFREDMAX_VS:
+    liftVFReduce(VFRedOp::Max, /*widen=*/false);
+    break;
+  case RISCV::VFWREDOSUM_VS:
+    liftVFReduce(VFRedOp::OSum, /*widen=*/true);
+    break;
+  case RISCV::VFREDUSUM_VS:
+  case RISCV::VFWREDUSUM_VS:
+    vectorError("unordered floating-point reductions are not supported: "
+                "their rounded result depends on an unspecified order of "
+                "evaluation");
 
   default:
-    // vector instructions, and the vector CSR reads, are in
-    // riscv2llvm_vector.cpp
-    if (!liftVector(opcode))
-      visitError();
+    visitError();
   }
 }

@@ -1954,538 +1954,61 @@ void riscv2llvm::liftVCompress() {
 }
 
 // returns false if the opcode is not one of ours
-bool riscv2llvm::liftVector(unsigned opcode) {
-  switch (opcode) {
-  case RISCV::VSETVLI:
-  case RISCV::VSETIVLI:
-  case RISCV::VSETVL:
-    liftVSet(opcode);
+// csrr rd, csr on the read-only vector CSRs, or any csrrs on the
+// fixed-point ones. returns false for any other CSR access
+bool riscv2llvm::liftVCSRRS() {
+  if (liftVFixedPointCSR(RISCV::CSRRS))
     return true;
+  if (CurInst->getOperand(2).getReg() != RISCV::X0)
+    return false;
+  auto csr = CurInst->getOperand(1).getImm();
+  Value *val;
+  if (csr == CSR_VL)
+    val = readVL();
+  else if (csr == CSR_VTYPE)
+    val = createLoad(getIntTy(64), lookupVCSR(RISCV::VTYPE));
+  else if (csr == CSR_VLENB)
+    val = getVLENB();
+  else
+    return false;
+  updateReg(val, CurInst->getOperand(0).getReg());
+  return true;
+}
 
-  // any access to the fixed-point CSRs
-  case RISCV::CSRRW:
-  case RISCV::CSRRC:
-  case RISCV::CSRRWI:
-  case RISCV::CSRRSI:
-  case RISCV::CSRRCI:
-    return liftVFixedPointCSR(opcode);
-
-  // csrr rd, csr on the read-only vector CSRs, or any csrrs on the
-  // fixed-point ones
-  case RISCV::CSRRS: {
-    if (liftVFixedPointCSR(opcode))
-      return true;
-    if (CurInst->getOperand(2).getReg() != RISCV::X0)
-      return false;
-    auto csr = CurInst->getOperand(1).getImm();
-    Value *val;
-    if (csr == CSR_VL)
-      val = readVL();
-    else if (csr == CSR_VTYPE)
-      val = createLoad(getIntTy(64), lookupVCSR(RISCV::VTYPE));
-    else if (csr == CSR_VLENB)
-      val = getVLENB();
-    else
-      return false;
-    updateReg(val, CurInst->getOperand(0).getReg());
-    return true;
+// vmv.v.i vd, simm5 / vmv.v.x vd, rs1 / vmv.v.v vd, vs1: unmasked
+void riscv2llvm::liftVMvV(unsigned opcode) {
+  auto cfg = getVConfig();
+  auto n = numVElts(cfg.SEW, cfg.LMULLog2);
+  auto vd = vregRange(CurInst->getOperand(0).getReg()).first;
+  Value *res;
+  if (opcode == RISCV::VMV_V_I) {
+    // the immediate is already sign-extended
+    res = getElemSplat(n, cfg.SEW, CurInst->getOperand(1).getImm(),
+                       /*isSigned=*/true);
+  } else if (opcode == RISCV::VMV_V_X) {
+    // SEW <= XLEN, so the low SEW bits of the register are used
+    auto x = readFromRegOperand(1);
+    res = createVSplat(createTrunc(x, getIntTy(cfg.SEW)), n);
+  } else {
+    auto vs1 = vregRange(CurInst->getOperand(1).getReg()).first;
+    res = readVGroup(vs1, cfg.SEW, cfg.LMULLog2);
   }
+  writeVGroup(vd, cfg.SEW, cfg.LMULLog2, res, readVL(), nullptr,
+              cfg.tailAgnostic, cfg.maskAgnostic);
+}
 
-  // vmv.v.i vd, simm5 / vmv.v.x vd, rs1 / vmv.v.v vd, vs1: unmasked
-  case RISCV::VMV_V_I:
-  case RISCV::VMV_V_X:
-  case RISCV::VMV_V_V: {
-    auto cfg = getVConfig();
-    auto n = numVElts(cfg.SEW, cfg.LMULLog2);
-    auto vd = vregRange(CurInst->getOperand(0).getReg()).first;
-    Value *res;
-    if (opcode == RISCV::VMV_V_I) {
-      // the immediate is already sign-extended
-      res = getElemSplat(n, cfg.SEW, CurInst->getOperand(1).getImm(),
-                         /*isSigned=*/true);
-    } else if (opcode == RISCV::VMV_V_X) {
-      // SEW <= XLEN, so the low SEW bits of the register are used
-      auto x = readFromRegOperand(1);
-      res = createVSplat(createTrunc(x, getIntTy(cfg.SEW)), n);
-    } else {
-      auto vs1 = vregRange(CurInst->getOperand(1).getReg()).first;
-      res = readVGroup(vs1, cfg.SEW, cfg.LMULLog2);
-    }
-    writeVGroup(vd, cfg.SEW, cfg.LMULLog2, res, readVL(), nullptr,
-                cfg.tailAgnostic, cfg.maskAgnostic);
-    return true;
-  }
-
-#define VINT_VV(NAME, OP)                                                      \
-  case RISCV::NAME##_VV:                                                       \
-    liftVIntBinary(VIntOp::OP);                                                \
-    return true;
-#define VINT_VX(NAME, OP)                                                      \
-  case RISCV::NAME##_VX:                                                       \
-    liftVIntBinary(VIntOp::OP);                                                \
-    return true;
-#define VINT_VI(NAME, OP)                                                      \
-  case RISCV::NAME##_VI:                                                       \
-    liftVIntBinary(VIntOp::OP);                                                \
-    return true;
-#define VINT_VV_VX(NAME, OP) VINT_VV(NAME, OP) VINT_VX(NAME, OP)
-#define VINT_VV_VX_VI(NAME, OP) VINT_VV_VX(NAME, OP) VINT_VI(NAME, OP)
-    VINT_VV_VX_VI(VADD, Add)
-    VINT_VV_VX(VSUB, Sub)
-    VINT_VX(VRSUB, RSub)
-    VINT_VI(VRSUB, RSub)
-    VINT_VV_VX_VI(VAND, And)
-    VINT_VV_VX_VI(VOR, Or)
-    VINT_VV_VX_VI(VXOR, Xor)
-    VINT_VV_VX_VI(VSLL, Sll)
-    VINT_VV_VX_VI(VSRL, Srl)
-    VINT_VV_VX_VI(VSRA, Sra)
-    VINT_VV_VX(VMINU, MinU)
-    VINT_VV_VX(VMIN, Min)
-    VINT_VV_VX(VMAXU, MaxU)
-    VINT_VV_VX(VMAX, Max)
-    VINT_VV_VX(VMUL, Mul)
-    VINT_VV_VX(VMULH, MulH)
-    VINT_VV_VX(VMULHU, MulHU)
-    VINT_VV_VX(VMULHSU, MulHSU)
-    VINT_VV_VX(VDIVU, DivU)
-    VINT_VV_VX(VDIV, Div)
-    VINT_VV_VX(VREMU, RemU)
-    VINT_VV_VX(VREM, Rem)
-    VINT_VV_VX(VANDN, AndN)
-    VINT_VV_VX(VROL, Rol)
-    VINT_VV_VX_VI(VROR, Ror)
-    VINT_VV_VX_VI(VSADDU, SAddU)
-    VINT_VV_VX_VI(VSADD, SAdd)
-    VINT_VV_VX(VSSUBU, SSubU)
-    VINT_VV_VX(VSSUB, SSub)
-#undef VINT_VV_VX_VI
-#undef VINT_VV_VX
-#undef VINT_VI
-#undef VINT_VX
-#undef VINT_VV
-
-#define VCMP(NAME, PRED)                                                       \
-  case RISCV::NAME:                                                            \
-    liftVIntCompare(ICmpInst::PRED);                                           \
-    return true;
-    VCMP(VMSEQ_VV, ICMP_EQ)
-    VCMP(VMSEQ_VX, ICMP_EQ)
-    VCMP(VMSEQ_VI, ICMP_EQ)
-    VCMP(VMSNE_VV, ICMP_NE)
-    VCMP(VMSNE_VX, ICMP_NE)
-    VCMP(VMSNE_VI, ICMP_NE)
-    VCMP(VMSLTU_VV, ICMP_ULT)
-    VCMP(VMSLTU_VX, ICMP_ULT)
-    VCMP(VMSLT_VV, ICMP_SLT)
-    VCMP(VMSLT_VX, ICMP_SLT)
-    VCMP(VMSLEU_VV, ICMP_ULE)
-    VCMP(VMSLEU_VX, ICMP_ULE)
-    VCMP(VMSLEU_VI, ICMP_ULE)
-    VCMP(VMSLE_VV, ICMP_SLE)
-    VCMP(VMSLE_VX, ICMP_SLE)
-    VCMP(VMSLE_VI, ICMP_SLE)
-    VCMP(VMSGTU_VX, ICMP_UGT)
-    VCMP(VMSGTU_VI, ICMP_UGT)
-    VCMP(VMSGT_VX, ICMP_SGT)
-    VCMP(VMSGT_VI, ICMP_SGT)
-#undef VCMP
-
-  case RISCV::VMERGE_VVM:
-  case RISCV::VMERGE_VXM:
-  case RISCV::VMERGE_VIM:
-    liftVMerge();
-    return true;
-
-  // averaging add and subtract
-  case RISCV::VAADDU_VV:
-  case RISCV::VAADDU_VX:
-    liftVAveraging(/*isSub=*/false, /*isSigned=*/false);
-    return true;
-  case RISCV::VAADD_VV:
-  case RISCV::VAADD_VX:
-    liftVAveraging(/*isSub=*/false, /*isSigned=*/true);
-    return true;
-  case RISCV::VASUBU_VV:
-  case RISCV::VASUBU_VX:
-    liftVAveraging(/*isSub=*/true, /*isSigned=*/false);
-    return true;
-  case RISCV::VASUB_VV:
-  case RISCV::VASUB_VX:
-    liftVAveraging(/*isSub=*/true, /*isSigned=*/true);
-    return true;
-
-  // fractional multiply and scaling shifts
-  case RISCV::VSMUL_VV:
-  case RISCV::VSMUL_VX:
-    liftVFracMul();
-    return true;
-  case RISCV::VSSRL_VV:
-  case RISCV::VSSRL_VX:
-  case RISCV::VSSRL_VI:
-    liftVScalingShift(/*isArith=*/false);
-    return true;
-  case RISCV::VSSRA_VV:
-  case RISCV::VSSRA_VX:
-  case RISCV::VSSRA_VI:
-    liftVScalingShift(/*isArith=*/true);
-    return true;
-
-  // narrowing fixed-point clip
-  case RISCV::VNCLIPU_WV:
-  case RISCV::VNCLIPU_WX:
-  case RISCV::VNCLIPU_WI:
-    liftVNarrowClip(/*isSigned=*/false);
-    return true;
-  case RISCV::VNCLIP_WV:
-  case RISCV::VNCLIP_WX:
-  case RISCV::VNCLIP_WI:
-    liftVNarrowClip(/*isSigned=*/true);
-    return true;
-
-#define VWIDE(NAME, OP, WIDEVS2)                                               \
-  case RISCV::NAME:                                                            \
-    liftVWidenBinary(VWideOp::OP, WIDEVS2);                                    \
-    return true;
-    VWIDE(VWADDU_VV, AddU, false)
-    VWIDE(VWADDU_VX, AddU, false)
-    VWIDE(VWADD_VV, Add, false)
-    VWIDE(VWADD_VX, Add, false)
-    VWIDE(VWSUBU_VV, SubU, false)
-    VWIDE(VWSUBU_VX, SubU, false)
-    VWIDE(VWSUB_VV, Sub, false)
-    VWIDE(VWSUB_VX, Sub, false)
-    VWIDE(VWADDU_WV, AddU, true)
-    VWIDE(VWADDU_WX, AddU, true)
-    VWIDE(VWADD_WV, Add, true)
-    VWIDE(VWADD_WX, Add, true)
-    VWIDE(VWSUBU_WV, SubU, true)
-    VWIDE(VWSUBU_WX, SubU, true)
-    VWIDE(VWSUB_WV, Sub, true)
-    VWIDE(VWSUB_WX, Sub, true)
-    VWIDE(VWMULU_VV, MulU, false)
-    VWIDE(VWMULU_VX, MulU, false)
-    VWIDE(VWMUL_VV, Mul, false)
-    VWIDE(VWMUL_VX, Mul, false)
-    VWIDE(VWMULSU_VV, MulSU, false)
-    VWIDE(VWMULSU_VX, MulSU, false)
-    VWIDE(VWSLL_VV, Sll, false)
-    VWIDE(VWSLL_VX, Sll, false)
-    VWIDE(VWSLL_VI, Sll, false)
-#undef VWIDE
-
-#define VUNARY(NAME, OP)                                                       \
-  case RISCV::NAME:                                                            \
-    liftVIntUnary(VUnaryOp::OP);                                               \
-    return true;
-    VUNARY(VBREV_V, Brev)
-    VUNARY(VBREV8_V, Brev8)
-    VUNARY(VREV8_V, Rev8)
-    VUNARY(VCLZ_V, Clz)
-    VUNARY(VCTZ_V, Ctz)
-    VUNARY(VCPOP_V, Cpop)
-#undef VUNARY
-
-  case RISCV::VZEXT_VF2:
-    liftVExtend(2, false);
-    return true;
-  case RISCV::VZEXT_VF4:
-    liftVExtend(4, false);
-    return true;
-  case RISCV::VZEXT_VF8:
-    liftVExtend(8, false);
-    return true;
-  case RISCV::VSEXT_VF2:
-    liftVExtend(2, true);
-    return true;
-  case RISCV::VSEXT_VF4:
-    liftVExtend(4, true);
-    return true;
-  case RISCV::VSEXT_VF8:
-    liftVExtend(8, true);
-    return true;
-
-  case RISCV::VNSRL_WV:
-  case RISCV::VNSRL_WX:
-  case RISCV::VNSRL_WI:
-    liftVNarrowShift(false);
-    return true;
-  case RISCV::VNSRA_WV:
-  case RISCV::VNSRA_WX:
-  case RISCV::VNSRA_WI:
-    liftVNarrowShift(true);
-    return true;
-
-#define VMAC(NAME, OP)                                                         \
-  case RISCV::NAME##_VV:                                                       \
-  case RISCV::NAME##_VX:                                                       \
-    liftVMulAdd(VMacOp::OP);                                                   \
-    return true;
-    VMAC(VMACC, Macc)
-    VMAC(VNMSAC, Nmsac)
-    VMAC(VMADD, Madd)
-    VMAC(VNMSUB, Nmsub)
-#undef VMAC
-
-  case RISCV::VWMACCU_VV:
-  case RISCV::VWMACCU_VX:
-    liftVWidenMulAdd(false, false);
-    return true;
-  case RISCV::VWMACC_VV:
-  case RISCV::VWMACC_VX:
-    liftVWidenMulAdd(true, true);
-    return true;
-  case RISCV::VWMACCSU_VV:
-  case RISCV::VWMACCSU_VX:
-    liftVWidenMulAdd(true, false);
-    return true;
-  case RISCV::VWMACCUS_VX:
-    liftVWidenMulAdd(false, true);
-    return true;
-
-  case RISCV::VADC_VVM:
-  case RISCV::VADC_VXM:
-  case RISCV::VADC_VIM:
-    liftVAdcSbc(false);
-    return true;
-  case RISCV::VSBC_VVM:
-  case RISCV::VSBC_VXM:
-    liftVAdcSbc(true);
-    return true;
-  case RISCV::VMADC_VVM:
-  case RISCV::VMADC_VXM:
-  case RISCV::VMADC_VIM:
-    liftVMadcMsbc(false, true);
-    return true;
-  case RISCV::VMADC_VV:
-  case RISCV::VMADC_VX:
-  case RISCV::VMADC_VI:
-    liftVMadcMsbc(false, false);
-    return true;
-  case RISCV::VMSBC_VVM:
-  case RISCV::VMSBC_VXM:
-    liftVMadcMsbc(true, true);
-    return true;
-  case RISCV::VMSBC_VV:
-  case RISCV::VMSBC_VX:
-    liftVMadcMsbc(true, false);
-    return true;
-
-#define VMASKLOGIC(NAME, OP)                                                   \
-  case RISCV::NAME##_MM:                                                       \
-    liftVMaskLogical(VMaskLogicOp::OP);                                        \
-    return true;
-    VMASKLOGIC(VMAND, And)
-    VMASKLOGIC(VMNAND, Nand)
-    VMASKLOGIC(VMANDN, AndN)
-    VMASKLOGIC(VMXOR, Xor)
-    VMASKLOGIC(VMOR, Or)
-    VMASKLOGIC(VMNOR, Nor)
-    VMASKLOGIC(VMORN, OrN)
-    VMASKLOGIC(VMXNOR, Xnor)
-#undef VMASKLOGIC
-
-  case RISCV::VCPOP_M:
-    liftVMaskScalar(false);
-    return true;
-  case RISCV::VFIRST_M:
-    liftVMaskScalar(true);
-    return true;
-  case RISCV::VID_V:
-    liftVId();
-    return true;
-  case RISCV::VMSBF_M:
-    liftVMaskSetFirst(VSetFirstOp::Before);
-    return true;
-  case RISCV::VMSIF_M:
-    liftVMaskSetFirst(VSetFirstOp::Including);
-    return true;
-  case RISCV::VMSOF_M:
-    liftVMaskSetFirst(VSetFirstOp::Only);
-    return true;
-  case RISCV::VIOTA_M:
-    liftVIota();
-    return true;
-  case RISCV::VCOMPRESS_VM:
-    liftVCompress();
-    return true;
-
-  case RISCV::VMV_X_S:
-    liftVMvXS();
-    return true;
-  case RISCV::VMV_S_X:
-    liftVMvSX();
-    return true;
-
-  case RISCV::VSLIDEUP_VX:
-  case RISCV::VSLIDEUP_VI:
-    liftVSlide(true);
-    return true;
-  case RISCV::VSLIDEDOWN_VX:
-  case RISCV::VSLIDEDOWN_VI:
-    liftVSlide(false);
-    return true;
-  case RISCV::VSLIDE1UP_VX:
-    liftVSlide1(true);
-    return true;
-  case RISCV::VSLIDE1DOWN_VX:
-    liftVSlide1(false);
-    return true;
-
-  case RISCV::VRGATHER_VV:
-  case RISCV::VRGATHER_VX:
-  case RISCV::VRGATHER_VI:
-    liftVRGather(false);
-    return true;
-  case RISCV::VRGATHEREI16_VV:
-    liftVRGather(true);
-    return true;
-
-#define VRED(NAME, OP)                                                         \
-  case RISCV::NAME##_VS:                                                       \
-    liftVReduce(VRedOp::OP);                                                   \
-    return true;
-    VRED(VREDSUM, Sum)
-    VRED(VREDMAXU, MaxU)
-    VRED(VREDMAX, Max)
-    VRED(VREDMINU, MinU)
-    VRED(VREDMIN, Min)
-    VRED(VREDAND, And)
-    VRED(VREDOR, Or)
-    VRED(VREDXOR, Xor)
-#undef VRED
-  case RISCV::VWREDSUMU_VS:
-    liftVWidenReduce(false);
-    return true;
-  case RISCV::VWREDSUM_VS:
-    liftVWidenReduce(true);
-    return true;
-
-#define VMEM_EEW(E)                                                            \
-  case RISCV::VLE##E##_V:                                                      \
-    liftVMemAccess(VAddrMode::Unit, E, 1, false, false);                       \
-    return true;                                                               \
-  case RISCV::VSE##E##_V:                                                      \
-    liftVMemAccess(VAddrMode::Unit, E, 1, true, false);                        \
-    return true;                                                               \
-  case RISCV::VLSE##E##_V:                                                     \
-    liftVMemAccess(VAddrMode::Strided, E, 1, false, false);                    \
-    return true;                                                               \
-  case RISCV::VSSE##E##_V:                                                     \
-    liftVMemAccess(VAddrMode::Strided, E, 1, true, false);                     \
-    return true;                                                               \
-  case RISCV::VLUXEI##E##_V:                                                   \
-    liftVMemAccess(VAddrMode::Indexed, E, 1, false, false);                    \
-    return true;                                                               \
-  case RISCV::VLOXEI##E##_V:                                                   \
-    liftVMemAccess(VAddrMode::Indexed, E, 1, false, true);                     \
-    return true;                                                               \
-  case RISCV::VSUXEI##E##_V:                                                   \
-    liftVMemAccess(VAddrMode::Indexed, E, 1, true, false);                     \
-    return true;                                                               \
-  case RISCV::VSOXEI##E##_V:                                                   \
-    liftVMemAccess(VAddrMode::Indexed, E, 1, true, true);                      \
-    return true;
-#define VSEG(NF, W)                                                            \
-  case RISCV::VLSEG##NF##E##W##_V:                                             \
-    liftVMemAccess(VAddrMode::Unit, W, NF, false, false);                      \
-    return true;                                                               \
-  case RISCV::VSSEG##NF##E##W##_V:                                             \
-    liftVMemAccess(VAddrMode::Unit, W, NF, true, false);                       \
-    return true;                                                               \
-  case RISCV::VLSSEG##NF##E##W##_V:                                            \
-    liftVMemAccess(VAddrMode::Strided, W, NF, false, false);                   \
-    return true;                                                               \
-  case RISCV::VSSSEG##NF##E##W##_V:                                            \
-    liftVMemAccess(VAddrMode::Strided, W, NF, true, false);                    \
-    return true;                                                               \
-  case RISCV::VLUXSEG##NF##EI##W##_V:                                          \
-    liftVMemAccess(VAddrMode::Indexed, W, NF, false, false);                   \
-    return true;                                                               \
-  case RISCV::VLOXSEG##NF##EI##W##_V:                                          \
-    liftVMemAccess(VAddrMode::Indexed, W, NF, false, true);                    \
-    return true;                                                               \
-  case RISCV::VSUXSEG##NF##EI##W##_V:                                          \
-    liftVMemAccess(VAddrMode::Indexed, W, NF, true, false);                    \
-    return true;                                                               \
-  case RISCV::VSOXSEG##NF##EI##W##_V:                                          \
-    liftVMemAccess(VAddrMode::Indexed, W, NF, true, true);                     \
-    return true;
-#define VSEG_NF(W)                                                             \
-  VSEG(2, W) VSEG(3, W) VSEG(4, W) VSEG(5, W) VSEG(6, W) VSEG(7, W) VSEG(8, W)
-    VMEM_EEW(8)
-    VMEM_EEW(16)
-    VMEM_EEW(32)
-    VMEM_EEW(64)
-    VSEG_NF(8)
-    VSEG_NF(16)
-    VSEG_NF(32)
-    VSEG_NF(64)
-#undef VSEG_NF
-#undef VSEG
-#undef VMEM_EEW
-
-#define WHOLE_REG_LOAD(N, E)                                                   \
-  case RISCV::VL##N##RE##E##_V:                                                \
-    liftVWholeRegLoadStore(N, E, false);                                       \
-    return true;
-#define WHOLE_REG_LOADS(N)                                                     \
-  WHOLE_REG_LOAD(N, 8)                                                         \
-  WHOLE_REG_LOAD(N, 16)                                                        \
-  WHOLE_REG_LOAD(N, 32)                                                        \
-  WHOLE_REG_LOAD(N, 64)
-    WHOLE_REG_LOADS(1)
-    WHOLE_REG_LOADS(2)
-    WHOLE_REG_LOADS(4)
-    WHOLE_REG_LOADS(8)
-#undef WHOLE_REG_LOADS
-#undef WHOLE_REG_LOAD
-
-  case RISCV::VLM_V:
-    liftVMaskLoadStore(false);
-    return true;
-  case RISCV::VSM_V:
-    liftVMaskLoadStore(true);
-    return true;
-
-  case RISCV::VS1R_V:
-    liftVWholeRegLoadStore(1, 8, true);
-    return true;
-  case RISCV::VS2R_V:
-    liftVWholeRegLoadStore(2, 8, true);
-    return true;
-  case RISCV::VS4R_V:
-    liftVWholeRegLoadStore(4, 8, true);
-    return true;
-  case RISCV::VS8R_V:
-    liftVWholeRegLoadStore(8, 8, true);
-    return true;
-
-  // vmv<nr>r.v vd, vs2: copies whole registers, ignoring vl. unlike the
-  // whole-register loads and stores, the spec does not exempt these from
-  // depending on vtype (an instruction that depends on vtype traps when
-  // vill is set), so we require vtype to be statically known here too
-  case RISCV::VMV1R_V:
-  case RISCV::VMV2R_V:
-  case RISCV::VMV4R_V:
-  case RISCV::VMV8R_V: {
-    getVConfig();
-    unsigned nregs = opcode == RISCV::VMV1R_V   ? 1
-                     : opcode == RISCV::VMV2R_V ? 2
-                     : opcode == RISCV::VMV4R_V ? 4
-                                                : 8;
-    auto vd = vregRange(CurInst->getOperand(0).getReg()).first;
-    auto vs2 = vregRange(CurInst->getOperand(1).getReg()).first;
-    if (vd % nregs != 0 || vs2 % nregs != 0)
-      vectorError("misaligned whole-register move, which is reserved");
-    // vd and vs2 are either identical or disjoint, given the alignment
-    for (unsigned i = 0; i < nregs; ++i)
-      createStore(createLoad(getIntTy(VLEN), lookupVReg(vs2 + i)),
-                  lookupVReg(vd + i));
-    return true;
-  }
-
-  default:
-    return liftVectorFP(opcode);
-  }
+// vmv<nr>r.v vd, vs2: copies whole registers, ignoring vl. unlike the
+// whole-register loads and stores, the spec does not exempt these from
+// depending on vtype (an instruction that depends on vtype traps when
+// vill is set), so we require vtype to be statically known here too
+void riscv2llvm::liftVMvWholeReg(unsigned nregs) {
+  getVConfig();
+  auto vd = vregRange(CurInst->getOperand(0).getReg()).first;
+  auto vs2 = vregRange(CurInst->getOperand(1).getReg()).first;
+  if (vd % nregs != 0 || vs2 % nregs != 0)
+    vectorError("misaligned whole-register move, which is reserved");
+  // vd and vs2 are either identical or disjoint, given the alignment
+  for (unsigned i = 0; i < nregs; ++i)
+    createStore(createLoad(getIntTy(VLEN), lookupVReg(vs2 + i)),
+                lookupVReg(vd + i));
 }

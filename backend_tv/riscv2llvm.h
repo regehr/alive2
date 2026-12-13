@@ -98,11 +98,61 @@ class riscv2llvm final : public mc2llvm {
   void doIndirectCall();
   void checkStackAlignment();
 
+  // the opcode dispatcher (riscv2llvm_insns.cpp)
   void lift(llvm::MCInst &I) override;
+
+  // scalar integer instructions (riscv2llvm_int.cpp)
+  void liftJump(unsigned opcode);
+  void liftTail();
+  void liftJALR();
+  void liftBranch(llvm::CmpInst::Predicate pred);
+  void liftLoad(unsigned bits, bool sExt);
+  void liftStore(unsigned bits);
+  void liftLUI();
+  void liftIntBinary(unsigned opcode);
+  void liftIntBinaryW(unsigned opcode);
+  void liftADDI();
+  void liftIntBinaryImm(unsigned opcode);
+  void liftADDIW();
+  void liftShiftImmW(unsigned opcode);
+  void liftSetLessThan(llvm::CmpInst::Predicate pred, bool isImm);
+  void liftCZero(bool ifZero);
+  void liftMulH(unsigned opcode);
+  void liftMul(unsigned opcode);
+  void liftDivRem(unsigned opcode);
+  void liftAddUW();
+  void liftBitCount(unsigned opcode);
+  void liftBitManip(unsigned opcode);
+  void liftBitManipImm(unsigned opcode);
+  void liftOrcB();
+  void liftIntUnary(unsigned opcode);
+  void liftMinMax(unsigned opcode);
+  void liftLogicNot(unsigned opcode);
+  void liftShAdd(unsigned shamt, bool isUW);
+
+  // scalar floating-point instructions (riscv2llvm_float.cpp)
   llvm::Value *liftRoundingToInt(llvm::Value *src, int64_t mode);
   llvm::Value *liftRoundedFP(llvm::Intrinsic::ID id, llvm::Type *ty,
                              llvm::ArrayRef<llvm::Value *> operands,
                              int64_t mode);
+  void liftFLI();
+  void liftFCvtFromInt(unsigned srcBits, bool isSigned);
+  void liftFCvtToInt(unsigned dstBits, bool isSigned);
+  void liftFCvtModWD();
+  void liftFCvtFP();
+  void liftFMvToFP();
+  void liftFMvFromFP();
+  void liftFRound();
+  void liftFSqrt();
+  void liftFPBinary(llvm::Intrinsic::ID id);
+  void liftFMinMax(llvm::Intrinsic::ID id);
+  void liftFSgnj(bool negate);
+  void liftFSgnjx();
+  void liftFCompare(llvm::CmpInst::Predicate pred);
+  void liftFMulAdd(bool negProduct, bool negAddend);
+  void liftFClass();
+  void liftFLoad();
+  void liftFStore();
 
   void checkCallingConv(llvm::Function *fn) override;
   void checkCodegenSupport(llvm::Function *fn) override;
@@ -339,7 +389,9 @@ class riscv2llvm final : public mc2llvm {
   void liftVIota();
   void liftVCompress();
 
-  bool liftVector(unsigned opcode);
+  bool liftVCSRRS();
+  void liftVMvV(unsigned opcode);
+  void liftVMvWholeReg(unsigned nregs);
 
   // vector floating point (riscv2llvm_vector_fp.cpp). elements are held
   // in the register file as integers and bitcast to FP for arithmetic
@@ -371,7 +423,9 @@ class riscv2llvm final : public mc2llvm {
   void liftVFWidenBinary(VFOp op, bool wideVs2);
   void liftVFWidenMulAdd(VFMacOp op);
   void liftVFReduce(VFRedOp op, bool widen);
-  bool liftVectorFP(unsigned opcode);
+  void liftVFMvVF();
+  void liftVFMvSF();
+  void liftVFMerge();
 
   // moving vector arguments and return values between LLVM values and RVV
   // register groups; see backend_tv/abi.h. the names are from the lifted

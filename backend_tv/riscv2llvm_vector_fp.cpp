@@ -448,174 +448,27 @@ void riscv2llvm::liftVFReduce(VFRedOp op, bool widen) {
   writeVElt0(vd, createBitCast(res, getIntTy(W)), cfg);
 }
 
-bool riscv2llvm::liftVectorFP(unsigned opcode) {
-  switch (opcode) {
-#define VF_VV_VF(NAME, OP)                                                     \
-  case RISCV::NAME##_VV:                                                       \
-  case RISCV::NAME##_VF:                                                       \
-    liftVFBinary(VFOp::OP);                                                    \
-    return true;
-    VF_VV_VF(VFADD, Add)
-    VF_VV_VF(VFSUB, Sub)
-    VF_VV_VF(VFMUL, Mul)
-    VF_VV_VF(VFDIV, Div)
-    VF_VV_VF(VFMIN, Min)
-    VF_VV_VF(VFMAX, Max)
-    VF_VV_VF(VFSGNJ, SgnJ)
-    VF_VV_VF(VFSGNJN, SgnJN)
-    VF_VV_VF(VFSGNJX, SgnJX)
-#undef VF_VV_VF
-  case RISCV::VFRSUB_VF:
-    liftVFBinary(VFOp::RSub);
-    return true;
-  case RISCV::VFRDIV_VF:
-    liftVFBinary(VFOp::RDiv);
-    return true;
+// vfmv.v.f vd, fs1: unmasked, like vmv.v.x
+void riscv2llvm::liftVFMvVF() {
+  auto cfg = getVFConfig();
+  auto n = numVElts(cfg.SEW, cfg.LMULLog2);
+  auto vd = vopAt(0, cfg.SEW, cfg.LMULLog2);
+  checkVOverlap(vd, {}, /*readsV0Mask=*/false);
+  writeVGroup(vd.first, cfg.SEW, cfg.LMULLog2,
+              createVSplat(readVScalarBits(1, cfg.SEW), n), readVL(), nullptr,
+              cfg.tailAgnostic, cfg.maskAgnostic);
+}
 
-  case RISCV::VFSQRT_V:
-    liftVFUnary(/*isClass=*/false);
-    return true;
-  case RISCV::VFCLASS_V:
-    liftVFUnary(/*isClass=*/true);
-    return true;
+// vfmv.s.f vd, fs1, with the operands (vd, vd, fs1), like vmv.s.x
+void riscv2llvm::liftVFMvSF() {
+  auto cfg = getVFConfig();
+  auto vd = vregRange(CurInst->getOperand(0).getReg()).first;
+  writeVElt0(vd, readVScalarBits(2, cfg.SEW), cfg);
+}
 
-#define VFMAC(NAME, OP)                                                        \
-  case RISCV::NAME##_VV:                                                       \
-  case RISCV::NAME##_VF:                                                       \
-    liftVFMulAdd(VFMacOp::OP);                                                 \
-    return true;
-    VFMAC(VFMACC, Macc)
-    VFMAC(VFNMACC, NMacc)
-    VFMAC(VFMSAC, Msac)
-    VFMAC(VFNMSAC, NMsac)
-    VFMAC(VFMADD, Madd)
-    VFMAC(VFNMADD, NMadd)
-    VFMAC(VFMSUB, Msub)
-    VFMAC(VFNMSUB, NMsub)
-#undef VFMAC
-
-#define VFCMP(NAME, PRED)                                                      \
-  case RISCV::NAME:                                                            \
-    liftVFCompare(FCmpInst::PRED);                                             \
-    return true;
-    VFCMP(VMFEQ_VV, FCMP_OEQ)
-    VFCMP(VMFEQ_VF, FCMP_OEQ)
-    VFCMP(VMFNE_VV, FCMP_UNE)
-    VFCMP(VMFNE_VF, FCMP_UNE)
-    VFCMP(VMFLT_VV, FCMP_OLT)
-    VFCMP(VMFLT_VF, FCMP_OLT)
-    VFCMP(VMFLE_VV, FCMP_OLE)
-    VFCMP(VMFLE_VF, FCMP_OLE)
-    VFCMP(VMFGT_VF, FCMP_OGT)
-    VFCMP(VMFGE_VF, FCMP_OGE)
-#undef VFCMP
-
-  // vfmv.v.f vd, fs1: unmasked, like vmv.v.x
-  case RISCV::VFMV_V_F: {
-    auto cfg = getVFConfig();
-    auto n = numVElts(cfg.SEW, cfg.LMULLog2);
-    auto vd = vopAt(0, cfg.SEW, cfg.LMULLog2);
-    checkVOverlap(vd, {}, /*readsV0Mask=*/false);
-    writeVGroup(vd.first, cfg.SEW, cfg.LMULLog2,
-                createVSplat(readVScalarBits(1, cfg.SEW), n), readVL(),
-                nullptr, cfg.tailAgnostic, cfg.maskAgnostic);
-    return true;
-  }
-  // vfmv.s.f vd, fs1, with the operands (vd, vd, fs1), like vmv.s.x
-  case RISCV::VFMV_S_F: {
-    auto cfg = getVFConfig();
-    auto vd = vregRange(CurInst->getOperand(0).getReg()).first;
-    writeVElt0(vd, readVScalarBits(2, cfg.SEW), cfg);
-    return true;
-  }
-  case RISCV::VFMV_F_S:
-    liftVFMvFS();
-    return true;
-  // these are the integer instructions with an f register operand, which
-  // readVOperand() and liftVSlide1() read
-  case RISCV::VFMERGE_VFM:
-    checkVFWidth(getVConfig().SEW);
-    liftVMerge();
-    return true;
-  case RISCV::VFSLIDE1UP_VF:
-    liftVSlide1(true);
-    return true;
-  case RISCV::VFSLIDE1DOWN_VF:
-    liftVSlide1(false);
-    return true;
-
-#define VFCVT(NAME, KIND, SIGNED, WIDTH)                                       \
-  case RISCV::NAME:                                                            \
-    liftVFCvt(VFCvtKind::KIND, SIGNED, WIDTH);                                 \
-    return true;
-    VFCVT(VFCVT_XU_F_V, FToI, false, 0)
-    VFCVT(VFCVT_X_F_V, FToI, true, 0)
-    VFCVT(VFCVT_RTZ_XU_F_V, FToIRtz, false, 0)
-    VFCVT(VFCVT_RTZ_X_F_V, FToIRtz, true, 0)
-    VFCVT(VFCVT_F_XU_V, IToF, false, 0)
-    VFCVT(VFCVT_F_X_V, IToF, true, 0)
-    VFCVT(VFWCVT_XU_F_V, FToI, false, 1)
-    VFCVT(VFWCVT_X_F_V, FToI, true, 1)
-    VFCVT(VFWCVT_RTZ_XU_F_V, FToIRtz, false, 1)
-    VFCVT(VFWCVT_RTZ_X_F_V, FToIRtz, true, 1)
-    VFCVT(VFWCVT_F_XU_V, IToF, false, 1)
-    VFCVT(VFWCVT_F_X_V, IToF, true, 1)
-    VFCVT(VFWCVT_F_F_V, FToF, false, 1)
-    VFCVT(VFNCVT_XU_F_W, FToI, false, -1)
-    VFCVT(VFNCVT_X_F_W, FToI, true, -1)
-    VFCVT(VFNCVT_RTZ_XU_F_W, FToIRtz, false, -1)
-    VFCVT(VFNCVT_RTZ_X_F_W, FToIRtz, true, -1)
-    VFCVT(VFNCVT_F_XU_W, IToF, false, -1)
-    VFCVT(VFNCVT_F_X_W, IToF, true, -1)
-    VFCVT(VFNCVT_F_F_W, FToF, false, -1)
-#undef VFCVT
-
-#define VFWIDE(NAME, OP, WIDEVS2)                                              \
-  case RISCV::NAME:                                                            \
-    liftVFWidenBinary(VFOp::OP, WIDEVS2);                                      \
-    return true;
-    VFWIDE(VFWADD_VV, Add, false)
-    VFWIDE(VFWADD_VF, Add, false)
-    VFWIDE(VFWSUB_VV, Sub, false)
-    VFWIDE(VFWSUB_VF, Sub, false)
-    VFWIDE(VFWADD_WV, Add, true)
-    VFWIDE(VFWADD_WF, Add, true)
-    VFWIDE(VFWSUB_WV, Sub, true)
-    VFWIDE(VFWSUB_WF, Sub, true)
-    VFWIDE(VFWMUL_VV, Mul, false)
-    VFWIDE(VFWMUL_VF, Mul, false)
-#undef VFWIDE
-
-#define VFWMAC(NAME, OP)                                                       \
-  case RISCV::NAME##_VV:                                                       \
-  case RISCV::NAME##_VF:                                                       \
-    liftVFWidenMulAdd(VFMacOp::OP);                                            \
-    return true;
-    VFWMAC(VFWMACC, Macc)
-    VFWMAC(VFWNMACC, NMacc)
-    VFWMAC(VFWMSAC, Msac)
-    VFWMAC(VFWNMSAC, NMsac)
-#undef VFWMAC
-
-  case RISCV::VFREDOSUM_VS:
-    liftVFReduce(VFRedOp::OSum, /*widen=*/false);
-    return true;
-  case RISCV::VFREDMIN_VS:
-    liftVFReduce(VFRedOp::Min, /*widen=*/false);
-    return true;
-  case RISCV::VFREDMAX_VS:
-    liftVFReduce(VFRedOp::Max, /*widen=*/false);
-    return true;
-  case RISCV::VFWREDOSUM_VS:
-    liftVFReduce(VFRedOp::OSum, /*widen=*/true);
-    return true;
-  case RISCV::VFREDUSUM_VS:
-  case RISCV::VFWREDUSUM_VS:
-    vectorError("unordered floating-point reductions are not supported: "
-                "their rounded result depends on an unspecified order of "
-                "evaluation");
-
-  default:
-    return false;
-  }
+// vfmerge.vfm is the integer merge with an f register operand, which
+// readVOperand() reads
+void riscv2llvm::liftVFMerge() {
+  checkVFWidth(getVConfig().SEW);
+  liftVMerge();
 }
