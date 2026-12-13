@@ -2,6 +2,8 @@
 
 #include "backend_tv/abi.h"
 
+#include "llvm/Support/ErrorHandling.h"
+
 #include "Target/AArch64/MCTargetDesc/AArch64MCAsmInfo.h"
 
 using namespace std;
@@ -239,332 +241,17 @@ void arm2llvm::storeToMemoryImmOffset(Value *base, uint64_t offset,
   createStore(val, ptr);
 }
 
+// the first register of a D or Q register list (the operand of LD1-LD4,
+// ST1-ST4, TBL, ...), which wraps around from 31 to 0; a single D or Q
+// register is its own first register
 unsigned arm2llvm::decodeRegSet(unsigned r) {
-  switch (r) {
-  case AArch64::D0:
-  case AArch64::D0_D1:
-  case AArch64::D0_D1_D2:
-  case AArch64::D0_D1_D2_D3:
-    return AArch64::D0;
-  case AArch64::D1:
-  case AArch64::D1_D2:
-  case AArch64::D1_D2_D3:
-  case AArch64::D1_D2_D3_D4:
-    return AArch64::D1;
-  case AArch64::D2:
-  case AArch64::D2_D3:
-  case AArch64::D2_D3_D4:
-  case AArch64::D2_D3_D4_D5:
-    return AArch64::D2;
-  case AArch64::D3:
-  case AArch64::D3_D4:
-  case AArch64::D3_D4_D5:
-  case AArch64::D3_D4_D5_D6:
-    return AArch64::D3;
-  case AArch64::D4:
-  case AArch64::D4_D5:
-  case AArch64::D4_D5_D6:
-  case AArch64::D4_D5_D6_D7:
-    return AArch64::D4;
-  case AArch64::D5:
-  case AArch64::D5_D6:
-  case AArch64::D5_D6_D7:
-  case AArch64::D5_D6_D7_D8:
-    return AArch64::D5;
-  case AArch64::D6:
-  case AArch64::D6_D7:
-  case AArch64::D6_D7_D8:
-  case AArch64::D6_D7_D8_D9:
-    return AArch64::D6;
-  case AArch64::D7:
-  case AArch64::D7_D8:
-  case AArch64::D7_D8_D9:
-  case AArch64::D7_D8_D9_D10:
-    return AArch64::D7;
-  case AArch64::D8:
-  case AArch64::D8_D9:
-  case AArch64::D8_D9_D10:
-  case AArch64::D8_D9_D10_D11:
-    return AArch64::D8;
-  case AArch64::D9:
-  case AArch64::D9_D10:
-  case AArch64::D9_D10_D11:
-  case AArch64::D9_D10_D11_D12:
-    return AArch64::D9;
-  case AArch64::D10:
-  case AArch64::D10_D11:
-  case AArch64::D10_D11_D12:
-  case AArch64::D10_D11_D12_D13:
-    return AArch64::D10;
-  case AArch64::D11:
-  case AArch64::D11_D12:
-  case AArch64::D11_D12_D13:
-  case AArch64::D11_D12_D13_D14:
-    return AArch64::D11;
-  case AArch64::D12:
-  case AArch64::D12_D13:
-  case AArch64::D12_D13_D14:
-  case AArch64::D12_D13_D14_D15:
-    return AArch64::D12;
-  case AArch64::D13:
-  case AArch64::D13_D14:
-  case AArch64::D13_D14_D15:
-  case AArch64::D13_D14_D15_D16:
-    return AArch64::D13;
-  case AArch64::D14:
-  case AArch64::D14_D15:
-  case AArch64::D14_D15_D16:
-  case AArch64::D14_D15_D16_D17:
-    return AArch64::D14;
-  case AArch64::D15:
-  case AArch64::D15_D16:
-  case AArch64::D15_D16_D17:
-  case AArch64::D15_D16_D17_D18:
-    return AArch64::D15;
-  case AArch64::D16:
-  case AArch64::D16_D17:
-  case AArch64::D16_D17_D18:
-  case AArch64::D16_D17_D18_D19:
-    return AArch64::D16;
-  case AArch64::D17:
-  case AArch64::D17_D18:
-  case AArch64::D17_D18_D19:
-  case AArch64::D17_D18_D19_D20:
-    return AArch64::D17;
-  case AArch64::D18:
-  case AArch64::D18_D19:
-  case AArch64::D18_D19_D20:
-  case AArch64::D18_D19_D20_D21:
-    return AArch64::D18;
-  case AArch64::D19:
-  case AArch64::D19_D20:
-  case AArch64::D19_D20_D21:
-  case AArch64::D19_D20_D21_D22:
-    return AArch64::D19;
-  case AArch64::D20:
-  case AArch64::D20_D21:
-  case AArch64::D20_D21_D22:
-  case AArch64::D20_D21_D22_D23:
-    return AArch64::D20;
-  case AArch64::D21:
-  case AArch64::D21_D22:
-  case AArch64::D21_D22_D23:
-  case AArch64::D21_D22_D23_D24:
-    return AArch64::D21;
-  case AArch64::D22:
-  case AArch64::D22_D23:
-  case AArch64::D22_D23_D24:
-  case AArch64::D22_D23_D24_D25:
-    return AArch64::D22;
-  case AArch64::D23:
-  case AArch64::D23_D24:
-  case AArch64::D23_D24_D25:
-  case AArch64::D23_D24_D25_D26:
-    return AArch64::D23;
-  case AArch64::D24:
-  case AArch64::D24_D25:
-  case AArch64::D24_D25_D26:
-  case AArch64::D24_D25_D26_D27:
-    return AArch64::D24;
-  case AArch64::D25:
-  case AArch64::D25_D26:
-  case AArch64::D25_D26_D27:
-  case AArch64::D25_D26_D27_D28:
-    return AArch64::D25;
-  case AArch64::D26:
-  case AArch64::D26_D27:
-  case AArch64::D26_D27_D28:
-  case AArch64::D26_D27_D28_D29:
-    return AArch64::D26;
-  case AArch64::D27:
-  case AArch64::D27_D28:
-  case AArch64::D27_D28_D29:
-  case AArch64::D27_D28_D29_D30:
-    return AArch64::D27;
-  case AArch64::D28:
-  case AArch64::D28_D29:
-  case AArch64::D28_D29_D30:
-  case AArch64::D28_D29_D30_D31:
-    return AArch64::D28;
-  case AArch64::D29:
-  case AArch64::D29_D30:
-  case AArch64::D29_D30_D31:
-  case AArch64::D29_D30_D31_D0:
-    return AArch64::D29;
-  case AArch64::D30:
-  case AArch64::D30_D31:
-  case AArch64::D30_D31_D0:
-  case AArch64::D30_D31_D0_D1:
-    return AArch64::D30;
-  case AArch64::D31:
-  case AArch64::D31_D0:
-  case AArch64::D31_D0_D1:
-  case AArch64::D31_D0_D1_D2:
-    return AArch64::D31;
-  case AArch64::Q0:
-  case AArch64::Q0_Q1:
-  case AArch64::Q0_Q1_Q2:
-  case AArch64::Q0_Q1_Q2_Q3:
-    return AArch64::Q0;
-  case AArch64::Q1:
-  case AArch64::Q1_Q2:
-  case AArch64::Q1_Q2_Q3:
-  case AArch64::Q1_Q2_Q3_Q4:
-    return AArch64::Q1;
-  case AArch64::Q2:
-  case AArch64::Q2_Q3:
-  case AArch64::Q2_Q3_Q4:
-  case AArch64::Q2_Q3_Q4_Q5:
-    return AArch64::Q2;
-  case AArch64::Q3:
-  case AArch64::Q3_Q4:
-  case AArch64::Q3_Q4_Q5:
-  case AArch64::Q3_Q4_Q5_Q6:
-    return AArch64::Q3;
-  case AArch64::Q4:
-  case AArch64::Q4_Q5:
-  case AArch64::Q4_Q5_Q6:
-  case AArch64::Q4_Q5_Q6_Q7:
-    return AArch64::Q4;
-  case AArch64::Q5:
-  case AArch64::Q5_Q6:
-  case AArch64::Q5_Q6_Q7:
-  case AArch64::Q5_Q6_Q7_Q8:
-    return AArch64::Q5;
-  case AArch64::Q6:
-  case AArch64::Q6_Q7:
-  case AArch64::Q6_Q7_Q8:
-  case AArch64::Q6_Q7_Q8_Q9:
-    return AArch64::Q6;
-  case AArch64::Q7:
-  case AArch64::Q7_Q8:
-  case AArch64::Q7_Q8_Q9:
-  case AArch64::Q7_Q8_Q9_Q10:
-    return AArch64::Q7;
-  case AArch64::Q8:
-  case AArch64::Q8_Q9:
-  case AArch64::Q8_Q9_Q10:
-  case AArch64::Q8_Q9_Q10_Q11:
-    return AArch64::Q8;
-  case AArch64::Q9:
-  case AArch64::Q9_Q10:
-  case AArch64::Q9_Q10_Q11:
-  case AArch64::Q9_Q10_Q11_Q12:
-    return AArch64::Q9;
-  case AArch64::Q10:
-  case AArch64::Q10_Q11:
-  case AArch64::Q10_Q11_Q12:
-  case AArch64::Q10_Q11_Q12_Q13:
-    return AArch64::Q10;
-  case AArch64::Q11:
-  case AArch64::Q11_Q12:
-  case AArch64::Q11_Q12_Q13:
-  case AArch64::Q11_Q12_Q13_Q14:
-    return AArch64::Q11;
-  case AArch64::Q12:
-  case AArch64::Q12_Q13:
-  case AArch64::Q12_Q13_Q14:
-  case AArch64::Q12_Q13_Q14_Q15:
-    return AArch64::Q12;
-  case AArch64::Q13:
-  case AArch64::Q13_Q14:
-  case AArch64::Q13_Q14_Q15:
-  case AArch64::Q13_Q14_Q15_Q16:
-    return AArch64::Q13;
-  case AArch64::Q14:
-  case AArch64::Q14_Q15:
-  case AArch64::Q14_Q15_Q16:
-  case AArch64::Q14_Q15_Q16_Q17:
-    return AArch64::Q14;
-  case AArch64::Q15:
-  case AArch64::Q15_Q16:
-  case AArch64::Q15_Q16_Q17:
-  case AArch64::Q15_Q16_Q17_Q18:
-    return AArch64::Q15;
-  case AArch64::Q16:
-  case AArch64::Q16_Q17:
-  case AArch64::Q16_Q17_Q18:
-  case AArch64::Q16_Q17_Q18_Q19:
-    return AArch64::Q16;
-  case AArch64::Q17:
-  case AArch64::Q17_Q18:
-  case AArch64::Q17_Q18_Q19:
-  case AArch64::Q17_Q18_Q19_Q20:
-    return AArch64::Q17;
-  case AArch64::Q18:
-  case AArch64::Q18_Q19:
-  case AArch64::Q18_Q19_Q20:
-  case AArch64::Q18_Q19_Q20_Q21:
-    return AArch64::Q18;
-  case AArch64::Q19:
-  case AArch64::Q19_Q20:
-  case AArch64::Q19_Q20_Q21:
-  case AArch64::Q19_Q20_Q21_Q22:
-    return AArch64::Q19;
-  case AArch64::Q20:
-  case AArch64::Q20_Q21:
-  case AArch64::Q20_Q21_Q22:
-  case AArch64::Q20_Q21_Q22_Q23:
-    return AArch64::Q20;
-  case AArch64::Q21:
-  case AArch64::Q21_Q22:
-  case AArch64::Q21_Q22_Q23:
-  case AArch64::Q21_Q22_Q23_Q24:
-    return AArch64::Q21;
-  case AArch64::Q22:
-  case AArch64::Q22_Q23:
-  case AArch64::Q22_Q23_Q24:
-  case AArch64::Q22_Q23_Q24_Q25:
-    return AArch64::Q22;
-  case AArch64::Q23:
-  case AArch64::Q23_Q24:
-  case AArch64::Q23_Q24_Q25:
-  case AArch64::Q23_Q24_Q25_Q26:
-    return AArch64::Q23;
-  case AArch64::Q24:
-  case AArch64::Q24_Q25:
-  case AArch64::Q24_Q25_Q26:
-  case AArch64::Q24_Q25_Q26_Q27:
-    return AArch64::Q24;
-  case AArch64::Q25:
-  case AArch64::Q25_Q26:
-  case AArch64::Q25_Q26_Q27:
-  case AArch64::Q25_Q26_Q27_Q28:
-    return AArch64::Q25;
-  case AArch64::Q26:
-  case AArch64::Q26_Q27:
-  case AArch64::Q26_Q27_Q28:
-  case AArch64::Q26_Q27_Q28_Q29:
-    return AArch64::Q26;
-  case AArch64::Q27:
-  case AArch64::Q27_Q28:
-  case AArch64::Q27_Q28_Q29:
-  case AArch64::Q27_Q28_Q29_Q30:
-    return AArch64::Q27;
-  case AArch64::Q28:
-  case AArch64::Q28_Q29:
-  case AArch64::Q28_Q29_Q30:
-  case AArch64::Q28_Q29_Q30_Q31:
-    return AArch64::Q28;
-  case AArch64::Q29:
-  case AArch64::Q29_Q30:
-  case AArch64::Q29_Q30_Q31:
-  case AArch64::Q29_Q30_Q31_Q0:
-    return AArch64::Q29;
-  case AArch64::Q30:
-  case AArch64::Q30_Q31:
-  case AArch64::Q30_Q31_Q0:
-  case AArch64::Q30_Q31_Q0_Q1:
-    return AArch64::Q30;
-  case AArch64::Q31:
-  case AArch64::Q31_Q0:
-  case AArch64::Q31_Q0_Q1:
-  case AArch64::Q31_Q0_Q1_Q2:
-    return AArch64::Q31;
-  default:
-    assert(false && "missing case in decodeRegSet");
-    break;
-  }
+  if ((r >= AArch64::D0 && r <= AArch64::D31) ||
+      (r >= AArch64::Q0 && r <= AArch64::Q31))
+    return r;
+  for (unsigned idx : {AArch64::dsub0, AArch64::qsub0})
+    if (MCRegister sub = MRI->getSubReg(r, idx))
+      return sub.id();
+  llvm_unreachable("decodeRegSet: not a D or Q register list");
 }
 
 Value *arm2llvm::tblHelper2(vector<Value *> &tbl, Value *idx, unsigned i) {
@@ -678,8 +365,9 @@ tuple<Value *, Value *, Value *> arm2llvm::getParamsStoreReg() {
     shiftAmt = shiftAmtVal ? 4 : 0;
     break;
   default:
-    *out << "\nError Unknown opcode\n";
-    visitError();
+    // lift_str_3() is the only caller, and is dispatched exactly these
+    // opcodes
+    llvm_unreachable("getParamsStoreReg: not a register-offset store");
   }
 
   auto baseAddr = readPtrFromReg(baseReg);
@@ -886,8 +574,9 @@ tuple<Value *, Value *> arm2llvm::getParamsLoadReg() {
     shiftAmt = shiftAmtVal ? 4 : 0;
     break;
   default:
-    *out << "\nError Unknown opcode\n";
-    visitError();
+    // lift_ldr3() is the only caller, and is dispatched exactly these
+    // opcodes
+    llvm_unreachable("getParamsLoadReg: not a register-offset load");
   }
 
   auto baseAddr = readPtrFromReg(baseReg);
@@ -901,19 +590,11 @@ static uint64_t Replicate32x2(uint64_t bits32) {
   return (bits32 << 32) | bits32;
 }
 
-static uint64_t Replicate16x4(uint64_t bits16) {
-  return Replicate32x2((bits16 << 16) | bits16);
-}
-
-static uint64_t Replicate8x8(uint64_t bits8) {
-  return Replicate16x4((bits8 << 8) | bits8);
-}
-
+// N copies of a single bit; the callers want at most 48 of them
 static uint64_t replicateBit(uint64_t bit, int N) {
+  assert(N < 64);
   if (!bit)
     return 0;
-  if (N == 64)
-    return 0xffffffffffffffffLL;
   return (1ULL << N) - 1;
 }
 
@@ -933,84 +614,27 @@ uint64_t arm2llvm::VFPExpandImm(uint64_t imm8, unsigned N) {
 
 // From https://github.com/agustingianni/retools
 // Implementation of: bits(64) AdvSIMDExpandImm(bit op, bits(4) cmode, bits(8)
-// imm8)
+// imm8), for cmode == 1111 only: FMOV (vector, immediate) is its only user.
+// The other cmode values belong to MOVI/MVNI/ORR/BIC (vector, immediate),
+// which are lifted without this function
 uint64_t arm2llvm::AdvSIMDExpandImm(unsigned op, unsigned cmode,
                                     unsigned imm8) {
-  uint64_t imm64 = 0;
+  assert(cmode == 15 && op <= 1);
+  uint64_t imm8_7 = (imm8 >> 7) & 1;
+  uint64_t imm8_6 = (imm8 >> 6) & 1;
+  uint64_t imm8_50 = imm8 & 63;
 
-  switch (cmode >> 1) {
-  case 0:
-    imm64 = Replicate32x2(imm8);
-    break;
-  case 1:
-    imm64 = Replicate32x2(imm8 << 8);
-    break;
-  case 2:
-    imm64 = Replicate32x2(imm8 << 16);
-    break;
-  case 3:
-    imm64 = Replicate32x2(imm8 << 24);
-    break;
-  case 4:
-    imm64 = Replicate16x4(imm8);
-    break;
-  case 5:
-    imm64 = Replicate16x4(imm8 << 8);
-    break;
-  case 6:
-    if ((cmode & 1) == 0)
-      imm64 = Replicate32x2((imm8 << 8) | 0xFF);
-    else
-      imm64 = Replicate32x2((imm8 << 16) | 0xFFFF);
-    break;
-  case 7:
-    if ((cmode & 1) == 0 && op == 0)
-      imm64 = Replicate8x8(imm8);
-
-    if ((cmode & 1) == 0 && op == 1) {
-      imm64 = 0;
-      imm64 |= (imm8 & 0x80) ? 0xFF : 0x00;
-      imm64 <<= 8;
-      imm64 |= (imm8 & 0x40) ? 0xFF : 0x00;
-      imm64 <<= 8;
-      imm64 |= (imm8 & 0x20) ? 0xFF : 0x00;
-      imm64 <<= 8;
-      imm64 |= (imm8 & 0x10) ? 0xFF : 0x00;
-      imm64 <<= 8;
-      imm64 |= (imm8 & 0x08) ? 0xFF : 0x00;
-      imm64 <<= 8;
-      imm64 |= (imm8 & 0x04) ? 0xFF : 0x00;
-      imm64 <<= 8;
-      imm64 |= (imm8 & 0x02) ? 0xFF : 0x00;
-      imm64 <<= 8;
-      imm64 |= (imm8 & 0x01) ? 0xFF : 0x00;
-    }
-
-    if ((cmode & 1) == 1 && op == 0) {
-      uint64_t imm8_7 = (imm8 >> 7) & 1;
-      uint64_t imm8_6 = (imm8 >> 6) & 1;
-      uint64_t imm8_50 = imm8 & 63;
-      uint64_t imm32 = (imm8_7 << (1 + 5 + 6 + 19)) |
-                       ((imm8_6 ^ 1) << (5 + 6 + 19)) |
-                       (replicateBit(imm8_6, 5) << (6 + 19)) | (imm8_50 << 19);
-      imm64 = Replicate32x2(imm32);
-    }
-
-    if ((cmode & 1) == 1 && op == 1) {
-      // imm64 =
-      // imm8<7>:NOT(imm8<6>):Replicate(imm8<6>,8):imm8<5:0>:Zeros(48);
-      uint64_t imm8_7 = (imm8 >> 7) & 1;
-      uint64_t imm8_6 = (imm8 >> 6) & 1;
-      uint64_t imm8_50 = imm8 & 63;
-      imm64 = (imm8_7 << 63) | ((imm8_6 ^ 1) << 62) |
-              (replicateBit(imm8_6, 8) << 54) | (imm8_50 << 48);
-    }
-    break;
-  default:
-    abort();
+  if (op == 0) {
+    // imm32 = imm8<7>:NOT(imm8<6>):Replicate(imm8<6>,5):imm8<5:0>:Zeros(19)
+    uint64_t imm32 = (imm8_7 << (1 + 5 + 6 + 19)) |
+                     ((imm8_6 ^ 1) << (5 + 6 + 19)) |
+                     (replicateBit(imm8_6, 5) << (6 + 19)) | (imm8_50 << 19);
+    return Replicate32x2(imm32);
   }
 
-  return imm64;
+  // imm64 = imm8<7>:NOT(imm8<6>):Replicate(imm8<6>,8):imm8<5:0>:Zeros(48)
+  return (imm8_7 << 63) | ((imm8_6 ^ 1) << 62) |
+         (replicateBit(imm8_6, 8) << 54) | (imm8_50 << 48);
 }
 
 vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
@@ -1443,17 +1067,13 @@ Value *arm2llvm::createVectorOp(function<Value *(Value *, Value *)> op,
     // Some instructions use the upper half of the operands.
     if (isUpper) {
       assert(eltSize * numElts == 128);
-      if (ext == extKind::ZExt || ext == extKind::SExt) {
-        if (!operandTypesDiffer) {
-          a = createBitCast(a, getVecTy(128, 2));
-        }
-        b = createBitCast(b, getVecTy(128, 2));
-      } else {
-        if (!operandTypesDiffer) {
-          a = createBitCast(a, getVecTy(64, 2));
-        }
-        b = createBitCast(b, getVecTy(64, 2));
+      // every upper-half instruction lift_vec_binop() passes here (UADDL2,
+      // SSUBW2, ...) widens its elements
+      assert(ext == extKind::ZExt || ext == extKind::SExt);
+      if (!operandTypesDiffer) {
+        a = createBitCast(a, getVecTy(128, 2));
       }
+      b = createBitCast(b, getVecTy(128, 2));
 
       if (!operandTypesDiffer) {
         a = createExtractElement(a, 1);
@@ -1746,8 +1366,10 @@ Value *arm2llvm::regShift(Value *value, int encodedShift) {
     // ROR shift
     return createFShr(value, value, exp);
   default:
-    *out << "\nERROR: invalid shift type in regShift()\n\n";
-    exit(-1);
+    // the callers are shifted-register integer instructions, whose shift
+    // field encodes only LSL, LSR, ASR, and ROR (MSL is for vector
+    // immediates)
+    llvm_unreachable("invalid shift type in regShift()");
   }
 }
 
