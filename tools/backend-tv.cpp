@@ -37,6 +37,7 @@
 #include "llvm/Transforms/IPO/Internalize.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <utility>
@@ -89,16 +90,13 @@ llvm::cl::opt<bool> opt_terse(
                    "(default=false)"),
     llvm::cl::cat(alive_cmdargs), llvm::cl::init(false));
 
-// FIXME -- this needs to be turned off by default
 llvm::cl::opt<bool> opt_internalize(
     LLVM_ARGS_PREFIX "internalize",
     llvm::cl::desc(
         "Internalize the module before performing TV, to allow removing more "
         "clutter. WARNING: this sometimes changes the generated code, which "
-        "can invalidate TV results, generally do not use (default=false"),
+        "can invalidate TV results, generally do not use (default=false)"),
     llvm::cl::cat(alive_cmdargs), llvm::cl::init(false));
-
-// FIXME support opt_asm_only and opt_asm_input
 
 llvm::cl::opt<bool> opt_asm_only(
     "asm-only",
@@ -118,7 +116,7 @@ llvm::cl::opt<bool> save_lifted_ir(
 llvm::cl::opt<bool> run_replace_ptrtoint(
     "run-replace-ptrtoint",
     llvm::cl::desc(
-        "Replace ptr-int round trips with single GEP (default=false)"),
+        "Replace ptr-int round trips with single GEP (default=true)"),
     llvm::cl::init(true), llvm::cl::cat(alive_cmdargs));
 
 llvm::cl::opt<bool> test_replace_ptrtoint(
@@ -129,7 +127,7 @@ llvm::cl::opt<bool> test_replace_ptrtoint(
 
 llvm::cl::opt<string> opt_asm_input(
     "asm-input",
-    llvm::cl::desc("Use the provied file as lifted assembly, instead of "
+    llvm::cl::desc("Use the provided file as lifted assembly, instead of "
                    "lifting the LLVM IR. This is only for testing. "
                    "(default=no asm input)"),
     llvm::cl::cat(alive_cmdargs));
@@ -181,6 +179,13 @@ bool tryReplaceRoundTrip(llvm::IntToPtrInst *intToPtr) {
   }
 
   if (!ptrToInt)
+    return false;
+
+  // a narrower ptrtoint truncates the pointer, and the GEP would not, which
+  // would make the result more defined than the round trip it replaces
+  auto &DL = intToPtr->getModule()->getDataLayout();
+  if (ptrToInt->getType()->getIntegerBitWidth() !=
+      DL.getPointerSizeInBits(ptrToInt->getPointerAddressSpace()))
     return false;
 
   llvm::IRBuilder<> B(intToPtr);
@@ -290,7 +295,6 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   }
 
   for (auto &global : srcModule->globals()) {
-    lifter::debug() << global.getName().str() << "\n";
     if (global.isThreadLocal()) {
       *out << "\nERROR: thread_local not supported\n\n";
       exit(-1);
@@ -435,10 +439,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
     llvm::raw_fd_ostream asm_file(opt_asm_output, EC);
     if (EC)
       llvm::report_fatal_error("Couldn't open output file, exiting");
-    for (auto it = AsmBuffer->getBuffer().begin();
-         it != AsmBuffer->getBuffer().end(); ++it) {
-      asm_file << *it;
-    }
+    asm_file << AsmBuffer->getBuffer();
   }
 
   *out << "\n\n------------ Assembly: ------------\n\n";
@@ -453,17 +454,17 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
                        out, Targ, DefaultTT, DefaultCPU, DefaultFeatures,
                        frameBytes);
 
-  auto lifted = lifter::moduleToString(F2->getParent());
+  if (run_replace_ptrtoint) {
+    tryReplacePtrtoInt(F2);
+  }
+
+  // after every change to the lifted code, so that this is what gets verified
   if (save_lifted_ir) {
     std::filesystem::path p{(string)opt_file};
     p.replace_extension(".lifted.ll");
     ofstream of(p);
-    of << lifted;
+    of << lifter::moduleToString(F2->getParent());
     of.close();
-  }
-
-  if (run_replace_ptrtoint) {
-    tryReplacePtrtoInt(F2);
   }
 
   if (!opt_skip_verification)
@@ -493,13 +494,6 @@ version )EOF";
                                     llvm::mc::getToolOptions(),
                                     llvm::ArrayRef(argv, argc), Usage);
 
-  if (!opt_terse) {
-    // FIXME remove when done debugging
-    for (int i = 0; i < argc; ++i)
-      cout << "'" << argv[i] << "' ";
-    cout << endl;
-  }
-
   auto srcModule = openInputFile(Context, opt_file);
   if (!srcModule.get()) {
     cerr << "Could not read bitcode from '" << opt_file << "'\n";
@@ -509,8 +503,14 @@ version )EOF";
 #define ARGS_MODULE_VAR srcModule
 #include "llvm_util/cmd_args_def.h"
 
-  if (!opt_terse)
+  if (!opt_terse) {
+    // the command line, to make a run easy to reproduce; it goes wherever
+    // the rest of the output does
+    for (int i = 0; i < argc; ++i)
+      *out << "'" << argv[i] << "' ";
+    *out << endl;
     lifter::debugOut = out;
+  }
 
   // if src is always UB we end up with weird effects such as targets
   // that never reach a return instruction. let's just weed these out
