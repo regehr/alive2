@@ -477,14 +477,16 @@ void arm2llvm::lift_ld2(unsigned opcode) {
   auto loaded = makeLoadWithOffset(base, 0, nregs * numElts * (eltSize / 8));
   auto casted = createBitCast(loaded, getVecTy(eltSize, nregs * numElts));
 
-  // Deinterleave the loaded vector into nregs vectors and store them in the
-  // registers
+  // LD2-LD4 deinterleave the loaded vector into nregs vectors, while LD1
+  // with several registers fills them from consecutive memory
+  bool interleaved = !InstPrinter->getOpcodeName(opcode).starts_with("LD1");
   vector<int> mask(numElts);
   Value *res;
 
   // Outer loop control for register to store into
   for (unsigned j = 0; j < nregs; j++) {
-    for (unsigned i = 0, maskVal = j; i < numElts; i++, maskVal += nregs) {
+    for (unsigned i = 0; i < numElts; i++) {
+      unsigned maskVal = interleaved ? j + i * nregs : j * numElts + i;
       assert(maskVal < nregs * numElts);
       mask[i] = maskVal;
     }

@@ -460,6 +460,9 @@ void arm2llvm::lift_str_5(unsigned opcode) {
   auto base = readPtrFromReg(baseReg);
   auto baseAddr = createPtrToInt(base, i64);
 
+  // ST2-ST4 interleave the nregs vectors in memory, while ST1 with several
+  // registers stores them one after another
+  bool interleaved = !InstPrinter->getOpcodeName(opcode).starts_with("ST1");
   vector<int> mask(nregs * numElts);
 
   Value *valueToStore = getUndefVec(nregs, numElts * eltSize);
@@ -473,7 +476,8 @@ void arm2llvm::lift_str_5(unsigned opcode) {
     valueToStore = createInsertElement(valueToStore, registerjValue, j);
 
     // Creating mask for the shufflevector
-    for (unsigned i = 0, index = j; i < numElts; i++, index += nregs) {
+    for (unsigned i = 0; i < numElts; i++) {
+      unsigned index = interleaved ? j + i * nregs : j * numElts + i;
       assert(index < nregs * numElts);
       mask[index] = j * numElts + i;
     }
@@ -485,7 +489,7 @@ void arm2llvm::lift_str_5(unsigned opcode) {
       regCounter = AArch64::D0;
   }
 
-  // Shuffle the vector to interleave the nregs vectors
+  // Shuffle the vector to interleave the nregs vectors (the identity for ST1)
   auto casted = createBitCast(valueToStore, getVecTy(eltSize, nregs * numElts));
   Value *res = createShuffleVector(casted, mask);
 
