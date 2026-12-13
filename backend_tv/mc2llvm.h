@@ -85,8 +85,6 @@ public:
   std::unique_ptr<llvm::MemoryBuffer> MB;
   long totalAllocas{0};
   std::unordered_map<unsigned, llvm::Instruction *> &lineMap;
-  unsigned origRetWidth = 64;
-  bool has_ret_attr = false;
   std::ostream *out;
   llvm::Function *myAlloc{nullptr};
   llvm::WeakTrackingVH myAllocVH{nullptr};
@@ -1088,7 +1086,6 @@ public:
                         std::set<llvm::Type *> &typeSet);
   void checkSupport(llvm::Function *srcFn);
   void nameGlobals(llvm::Module *M);
-  llvm::Function *adjustSrc(llvm::Function *srcFn);
   virtual void fixupOptimizedTgt(llvm::Function *tgt);
 
   // How many bytes below its entry SP the function's stack frame
@@ -1154,9 +1151,6 @@ public:
    * lift a function return
    */
   virtual void doReturn() = 0;
-  // Backends that check the ABI register representation explicitly can keep
-  // the source return type instead of widening it in adjustSrc.
-  virtual bool needsReturnTypeWidening() const { return true; }
   /*
    * source-side inline asm (mc2llvm_inline_asm.cpp). each inline asm call
    * in the source is expanded into assembly text using registers of our

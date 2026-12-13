@@ -1103,7 +1103,6 @@ pair<Function *, Function *> mc2llvm::run() {
   // happen after the assembly was generated from the original source,
   // and after checkSupport(), which isn't meant to vet lifted code
   rewriteInlineAsm(srcFn);
-  srcFn = adjustSrc(srcFn);
 
   parseAssembly();
 
@@ -1496,8 +1495,8 @@ void mc2llvm::checkSupport(Function *srcFn) {
     }
   }
 
-  // adjustSrc() checks a non-vector return against the calling convention
-  // model
+  // a non-vector return is checked against the calling convention model
+  // below, once everything else has been
   auto *retTy = srcFn->getReturnType();
   checkRetSupport(retTy);
   if (retTy->isVectorTy() && !canPlace(CC.retLoc())) {
@@ -1534,6 +1533,19 @@ void mc2llvm::checkSupport(Function *srcFn) {
   for (auto ty : typeSet)
     checkTypeSupport(ty);
 
+  if (!(retTy->isIntegerTy() || retTy->isVectorTy() || retTy->isPointerTy() ||
+        retTy->isVoidTy() || retTy->isFloatingPointTy())) {
+    *out << "\nERROR: Unsupported Function Return Type: Only int, ptr, vec, "
+            "float, and void supported for now\n\n";
+    exit(-1);
+  }
+  if (!retTy->isVectorTy() && !canPlace(CC.retLoc())) {
+    *out << "\nERROR: Unsupported Function Return: a "
+         << DL.getTypeSizeInBits(retTy) << "-bit value would be returned at "
+         << toString(CC.retLoc()) << ", which we don't support yet\n\n";
+    exit(-1);
+  }
+
   debug() << llvmInstCount << " LLVM instructions in source function\n";
 }
 
@@ -1550,117 +1562,6 @@ void mc2llvm::nameGlobals(Module *M) {
       continue;
     F.setName("f" + std::to_string(num++));
   }
-}
-
-/*
- * a function that have the sext or zext attribute on its return value
- * is awkward: this obligates the function to sign- or zero-extend the
- * return value. backends that don't check this explicitly make the
- * function return a wider type, which requires cloning the function.
- *
- * cloning a function is an awkward case and we'd like to thoroughly
- * test that sort of code, so we just unconditionally do that even
- * when we don't actually need to.
- */
-Function *mc2llvm::adjustSrc(Function *srcFn) {
-  auto *origRetTy = srcFn->getReturnType();
-
-  if (!(origRetTy->isIntegerTy() || origRetTy->isVectorTy() ||
-        origRetTy->isPointerTy() || origRetTy->isVoidTy() ||
-        origRetTy->isFloatingPointTy())) {
-    *out << "\nERROR: Unsupported Function Return Type: Only int, ptr, vec, "
-            "float, and void supported for now\n\n";
-    exit(-1);
-  }
-
-  auto &DL = srcFn->getParent()->getDataLayout();
-  // a scalable return has no fixed width
-  bool scalableRet = isa<ScalableVectorType>(origRetTy);
-  origRetWidth = origRetTy->isVoidTy() || scalableRet
-                     ? 0
-                     : unsigned(DL.getTypeSizeInBits(origRetTy));
-
-  if (origRetTy->isVectorTy()) {
-    // checkSupport() already asked the backend and the calling convention
-    // model
-  } else {
-    auto retLoc = CCAssigner(ccTarget(), DL, origRetTy).retLoc();
-    if (!canPlace(retLoc)) {
-      *out << "\nERROR: Unsupported Function Return: a " << origRetWidth
-           << "-bit value would be returned at " << toString(retLoc)
-           << ", which we don't support yet\n\n";
-      exit(-1);
-    }
-  }
-
-  // FIXME -- some of this is ARM-specific, we need a hook into
-  // target-specific code here
-
-  has_ret_attr = srcFn->hasRetAttribute(Attribute::SExt) ||
-                 srcFn->hasRetAttribute(Attribute::ZExt);
-
-  Type *actualRetTy = nullptr;
-  if (needsReturnTypeWidening() && has_ret_attr && origRetWidth != 32 &&
-      origRetWidth != 64) {
-    auto *i32 = Type::getIntNTy(srcFn->getContext(), 32);
-    auto *i64 = Type::getIntNTy(srcFn->getContext(), 64);
-
-    // build this first to avoid iterator invalidation
-    vector<ReturnInst *> RIs;
-    for (auto &BB : *srcFn)
-      for (auto &I : BB)
-        if (auto *RI = dyn_cast<ReturnInst>(&I))
-          RIs.push_back(RI);
-
-    for (auto RI : RIs) {
-      BasicBlock::iterator it{RI};
-      auto retVal = RI->getReturnValue();
-      auto Name = retVal->getName();
-      if (origRetTy->isVectorTy()) {
-        retVal = new BitCastInst(
-            retVal, Type::getIntNTy(srcFn->getContext(), origRetWidth),
-            Name + "_bitcast", it);
-      }
-      if (srcFn->hasRetAttribute(Attribute::ZExt)) {
-        retVal = new ZExtInst(retVal, i64, Name + "_zext", it);
-      } else {
-        if (origRetWidth < 32) {
-          auto sext = new SExtInst(retVal, i32, Name + "_sext", it);
-          retVal = new ZExtInst(sext, i64, Name + "_zext", it);
-        } else {
-          retVal = new SExtInst(retVal, i64, Name + "_sext", it);
-        }
-      }
-      ReturnInst::Create(srcFn->getContext(), retVal, it);
-      RI->eraseFromParent();
-    }
-    actualRetTy = i64;
-  } else {
-    actualRetTy = origRetTy;
-  }
-
-  FunctionType *NFTy =
-      FunctionType::get(actualRetTy, srcFn->getFunctionType()->params(), false);
-  Function *NF =
-      Function::Create(NFTy, srcFn->getLinkage(), srcFn->getAddressSpace(),
-                       srcFn->getName(), srcFn->getParent());
-
-  // TODO -- it's probably not ok to copy all flags this way, we need
-  // to be picky and think hard about this
-  NF->copyAttributesFrom(srcFn);
-
-  NF->splice(NF->begin(), srcFn);
-  NF->takeName(srcFn);
-  srcFn->replaceAllUsesWith(NF);
-
-  for (Function::arg_iterator I = srcFn->arg_begin(), E = srcFn->arg_end(),
-                              I2 = NF->arg_begin();
-       I != E; ++I, ++I2) {
-    I->replaceAllUsesWith(&*I2);
-  }
-
-  srcFn->eraseFromParent();
-  return NF;
 }
 
 // Alive2 doesn't model llvm.sincos, and src and tgt can disagree about
