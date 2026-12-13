@@ -3161,9 +3161,7 @@ void arm2llvm::lift_addp(unsigned opcode) {
     assert(false);                                                             \
   }
 
-// FIXME: we're not doing this "If saturation occurs, the
-// cumulative saturation bit FPSR.QC is set." (same applies to
-// UQSUB)
+// FPSR.QC is not modeled; see the comment above lift_mrs()
 void arm2llvm::lift_uqadd(unsigned opcode) {
   GET_SIZES9(UQADD, );
   auto x = readFromVecOperand(1, eltSize, numElts);

@@ -53,6 +53,17 @@ void arm2llvm::lift_movz() {
   updateOutputReg(regShift(op, getImm(2)));
 }
 
+// FPSR is not modeled. In particular, saturating instructions (SQADD,
+// UQSUB, SQXTN, SQSHL, SQRDMULH, SQABS, etc.) do not set the cumulative
+// saturation bit FPSR.QC, and floating-point instructions do not set the
+// cumulative exception bits (IDC, IXC, UFC, OFC, DZC, IOC). This is sound
+// because AAPCS64 says these fields "are not preserved across a public
+// interface and may have any value on entry to a subroutine," so they are
+// not part of the state that we check, and because MRS and MSR reject
+// every system register except NZCV, so lifted code can never observe the
+// missing updates. If MRS/MSR of FPSR is ever supported, this needs to be
+// revisited.
+//
 // https://developer.arm.com/documentation/ddi0595/2021-06/AArch64-Registers/NZCV--Condition-Flags
 void arm2llvm::lift_mrs() {
   auto imm = getImm(1);
