@@ -143,15 +143,11 @@ void riscv2llvm::liftLUI() {
     auto specifier = rvExpr->getSpecifier();
     switch (specifier) {
     case ELF::R_RISCV_HI20:
-      // %lo consumers (ADDI, loads, stores) take their address from the
-      // symbol, not from the base register, so the value written here
-      // matters only if rd is used some other way. Write an arbitrary
-      // value so that any such use makes verification fail instead of
-      // silently reading a stale register.
-      // FIXME: model the high bits exactly and have %lo consumers check
-      // that their base register holds the matching %hi.
-      updateOutputReg(
-          new FreezeInst(PoisonValue::get(getIntTy(64)), nextName(), LLVMBB));
+      // rather than the symbol's real high bits, an arbitrary value per
+      // symbol, which %lo consumers (ADDI, loads, stores) check that their
+      // base register holds; see getPointerFromMCExpr(). any other use of
+      // rd sees a value unrelated to the address, and so fails to verify
+      updateOutputReg(getHiTag(decodeSymbolOperand(expr).name));
       break;
     default:
       *out << "unknown specifier: " << (string)MAI->getSpecifierName(specifier)

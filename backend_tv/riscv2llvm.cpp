@@ -134,8 +134,6 @@ Value *riscv2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
   if (isSExt && getBitWidth(V) < targetWidth)
     V = createSExt(V, getIntTy(targetWidth));
 
-  // FIXME -- zext i1 to i8
-
   // finally, pad out any remaining bits with unknown values
   auto junkBits = targetWidth - getBitWidth(V);
   if (junkBits > 0) {
@@ -1010,10 +1008,6 @@ void riscv2llvm::doReturn(Value *returnAddress) {
   } else {
     assert(retLoc.kind == ArgLoc::Direct &&
            "indirect returns not supported yet");
-    // FIXME handle vectors
-    // a value wider than XLEN comes back in several registers, least
-    // significant first; checkIntegerABI narrows it back down and
-    // discards the top limb's unspecified high bits
     vector<Value *> limbs;
     for (auto &limb : retLoc.limbs) {
       assert(limb.inReg);
@@ -1139,10 +1133,6 @@ void riscv2llvm::platformInit() {
   // implement the callee side of the ABI: put each of the source
   // function's arguments where a caller would have left it. CCAssigner
   // works out where that is; see backend_tv/abi.h.
-  //
-  // FIXME -- the placement below only handles values that fit in a single
-  // register or stack slot. wider integers are rejected by checkSupport()
-  // for now, so every location we see here has exactly one limb.
   CCAssigner CC(CCAssigner::Target::RISCV64, DL, srcFn->getReturnType());
 
   for (Function::arg_iterator arg = liftedFn->arg_begin(),
@@ -1159,9 +1149,6 @@ void riscv2llvm::platformInit() {
          << toString(loc);
     auto *argTy = arg->getType();
 
-    // FIXME -- this isn't correct for RISC-V, but since it's on the
-    // caller side, let's wait and see if we can find a false alarm
-    // before fixing it
     auto *val =
         enforceSExtZExt(arg, srcArg->hasSExtAttr(), srcArg->hasZExtAttr());
 
@@ -1282,6 +1269,21 @@ void riscv2llvm::createRegisterFile() {
   createStore(getUnsignedIntConst(0, 64), RegFile[RISCV::X0]);
 }
 
+Value *riscv2llvm::getHiTag(const string &sym) {
+  auto &tag = hiTags[sym];
+  if (!tag) {
+    // made wherever lifting is now, then moved to the entry block, which
+    // dominates every use. an opaque call rather than "freeze poison",
+    // which the target optimizer may replace with a constant that two
+    // symbols then share
+    auto *I = createUnknownInt(64);
+    auto &entry = liftedFn->getEntryBlock();
+    I->moveBefore(entry.getFirstInsertionPt());
+    tag = I;
+  }
+  return tag;
+}
+
 /*
  * RISC-V memory operations are of the form:
  *
@@ -1290,21 +1292,26 @@ void riscv2llvm::createRegisterFile() {
  * this function returns an LLVM pointer that is the lifted equivalent
  * of the composite second operand
  *
- * FIXME -- we need to verify that the hi part is actually present in
- * the specified register. but for now we'll just assume that the
- * backend got this right.
+ * the pointer comes from the symbol, which keeps its provenance; the
+ * base register only has to hold the value the matching "lui %hi(var)"
+ * wrote, its symbol's tag (see getHiTag()). anything else -- a wrong or
+ * clobbered register, or %hi of another symbol -- fails an assertion.
+ * the tag ignores the offset, so this does not check that %hi(var) and
+ * %lo(var+c) agree on the carry out of the low 12 bits; LLVM folds an
+ * offset into %lo only when the symbol's alignment rules a carry out
  */
 Value *riscv2llvm::getPointerFromMCExpr() {
   auto op1 = CurInst->getOperand(1);
   auto op2 = CurInst->getOperand(2);
   assert(op1.isReg());
   assert(op2.isExpr());
-  auto [ptr, specifier] = getExprVar(op2.getExpr());
-  if (specifier != RISCV::S_LO) {
+  auto sym = decodeSymbolOperand(op2.getExpr());
+  if (sym.specifier != RISCV::S_LO) {
     *out << "\nERROR: symbol operand without %lo is not supported\n\n";
     exit(-1);
   }
-  return ptr;
+  assertSame(readFromRegOperand(1), getHiTag(sym.name));
+  return getExprVar(op2.getExpr()).first;
 }
 
 Value *riscv2llvm::getPointerOperand() {

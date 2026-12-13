@@ -17,6 +17,8 @@ report with an executable test case. Take some time to reduce these
 test cases before presenting them to the user, so that they are as
 easy as possible to understand.
 
+# Background Information
+
 When you need to refer to one of these resources, always prefer the
 local copy over doing web requests:
 - the LLVM source tree and LangRef.md, in /Users/regehr/llvm-project-regehr/llvm
@@ -29,3 +31,6 @@ Do not run the full test suite for this branch of Alive2, it is huge
 and takes a long time. You may run a limited subset of the tests, or
 else ask the user to run the full suite (he will often use a much more
 capable remote machine to do this).
+
+backend-tv can directly process assembly language using the --asm-input
+command line flag.

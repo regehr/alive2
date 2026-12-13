@@ -233,6 +233,11 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *canonicalizeNaN(llvm::Value *V);
   llvm::Value *readFromImmOperand(int idx, unsigned immed_width,
                                   unsigned result_width);
+  // the value "lui rd, %hi(sym)" writes, and that a %lo(sym) user's base
+  // register must hold: an arbitrary 64-bit value, one per symbol, made
+  // once in the entry block so it is the same along every path
+  std::map<std::string, llvm::Value *> hiTags;
+  llvm::Value *getHiTag(const std::string &sym);
   llvm::Value *getPointerFromMCExpr();
   llvm::Value *getPointerOperand();
   std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,
