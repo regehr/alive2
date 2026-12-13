@@ -23,7 +23,8 @@ RESULTS = {
     "global-layout": (G, 0),
     "global-width": (G, G + (1 << 32)),
 }
-FIXED = {"call-stack-align", "reloc-high-clobber", "global-subtract"}
+FIXED = {"call-stack-align", "reloc-high-clobber", "global-subtract",
+         "reloc-base", "global-align", "global-layout"}
 # Cases now rejected as unsupported instead of falsely approved. This is
 # containment, not support: each maps to the exact diagnostic expected.
 UNSUPPORTED = {

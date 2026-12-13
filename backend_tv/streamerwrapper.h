@@ -162,6 +162,60 @@ private:
   unsigned curDebugLine = 0;
   std::vector<RODataItem> curROData;
 
+  // alignment directives met inside the global being collected. their
+  // padding is part of the global only if more of its data follows, so
+  // it's materialized then (see flushPadding()); at a label, .size, or
+  // section switch it's dropped, as it lies between two globals
+  struct AlignRequest {
+    llvm::Align align;
+    int64_t fill;
+    uint8_t fillLen;
+    unsigned maxBytes;
+  };
+  std::vector<AlignRequest> pendingPadding;
+
+  // the global's size so far, in bytes; a symbolic item is a pointer
+  uint64_t curOffset() const {
+    uint64_t off = 0;
+    for (auto &item : curROData)
+      off += std::holds_alternative<char>(item) ? 1 : 8;
+    return off;
+  }
+
+  // called before appending data to the global being collected: emit the
+  // padding of the alignment directives since its last data. the global
+  // starts at a multiple of curAlign, so the padding is known exactly when
+  // the directive asks for no more alignment than that
+  void flushPadding() {
+    // data came between the last .p2align and the next label, so that
+    // label isn't aligned by it
+    pendingAlign = llvm::Align(1);
+    if (curSym.empty()) {
+      pendingPadding.clear();
+      return;
+    }
+    for (auto &req : pendingPadding) {
+      if (req.align > curAlign)
+        error("an alignment directive inside '" + curSym + "' asks for " +
+              std::to_string(req.align.value()) +
+              "-byte alignment, but its start is only known to be " +
+              std::to_string(curAlign.value()) +
+              "-byte aligned, so the padding can't be determined");
+      uint64_t off = curOffset();
+      uint64_t pad = llvm::alignTo(off, req.align) - off;
+      if (req.maxBytes != 0 && pad > req.maxBytes)
+        continue;
+      if (req.fillLen == 0 || pad % req.fillLen != 0)
+        error("an alignment directive inside '" + curSym +
+              "' pads with a fill value that doesn't divide the padding");
+      // both targets are little-endian
+      for (uint64_t i = 0; i < pad; ++i)
+        curROData.push_back(
+            RODataItem{(char)((uint64_t)req.fill >> (8 * (i % req.fillLen)))});
+    }
+    pendingPadding.clear();
+  }
+
   // does data in this section end up in memory? debug info, .comment,
   // and the like don't, so their bytes and labels are skipped
   bool isAllocated(const llvm::MCSection *sec) {
@@ -283,6 +337,7 @@ public:
     }
     curROData.clear();
     curSym.clear();
+    pendingPadding.clear();
   }
 
   virtual void changeSection(llvm::MCSection *Section,
@@ -346,7 +401,11 @@ public:
                                     uint8_t FillLen = 1,
                                     unsigned MaxBytesToEmit = 0) override {
     debug() << "[emitValueToAlignment= " << Alignment.value() << "]\n";
+    // aligns the next label, if no data comes first; and pads the global
+    // being collected, if more of its data does
     pendingAlign = Alignment;
+    if (collectingData() && !curSym.empty())
+      pendingPadding.push_back({Alignment, Fill, FillLen, MaxBytesToEmit});
   }
 
   virtual void emitAssignment(llvm::MCSymbol *Symbol,

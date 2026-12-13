@@ -86,14 +86,16 @@ by how much they matter for verifying code that `llc` actually emits.
    (`tests/riscv-tv/soundness/dead-load`). The code is shared; only RV64 was
    tested.
 
-4. **Data emitted into sections is laid out wrong.** Both are still false
-   approvals; the code is shared (`streamerwrapper`, `lazyAddGlobal`), and only
-   RV64 was tested.
-   - alignment directives don't emit their padding bytes (`global-align`)
-   - globals are lifted as unpacked LLVM structs, which adds padding that
-     isn't in the assembly (`global-layout`)
+4. **Data emitted into sections was laid out wrong.** Fixed 2026-12-13
+   (`global-align` and `global-layout` now get counterexamples):
+   - an alignment directive inside a global now emits its padding bytes,
+     or is rejected when the global's own alignment doesn't determine them
+   - globals are lifted as packed LLVM structs, so a pointer at an
+     unaligned offset stays where the assembly put it. This also makes
+     packed source globals such as `<{ i8, ptr }>` verifiable; before, they
+     failed Alive2's source/target size check.
 
-   As a stopgap, symbolic values narrower than a pointer are rejected
+   Remaining: as a stopgap, symbolic values narrower than a pointer are rejected
    (`global-width`). See `tests/riscv-tv/soundness/README.md`.
    Symbolic data of the form `sym+c` and `sym-c` is now lifted with its
    offset; any other expression is rejected.

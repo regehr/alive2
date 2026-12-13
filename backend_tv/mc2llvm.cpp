@@ -143,7 +143,10 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
         assert(false);
       }
     }
-    auto *ty = StructType::create(tys);
+    // packed, so that each item sits at the offset the assembly gave it:
+    // padding in the assembly is explicit, and an unpacked struct would
+    // add more in front of a pointer that isn't 8-byte aligned
+    auto *ty = StructType::create(tys, "", /*isPacked=*/true);
     auto initializer = ConstantStruct::get(ty, vals);
     auto *glob = new GlobalVariable(*LiftedModule, ty, g.readOnly,
                                     GlobalValue::LinkageTypes::ExternalLinkage,

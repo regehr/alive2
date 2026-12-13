@@ -93,6 +93,7 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
     error(std::string("unsupported ") + what + " emitted into section '" +
           curSectionName() + "'");
   };
+  flushPadding();
   if (auto SR = dyn_cast<MCSymbolRefExpr>(Value)) {
     requirePointerWidth();
     const MCSymbol &Sym = SR->getSymbol();
@@ -257,6 +258,7 @@ void MCStreamerWrapper::emitBytes(StringRef Data) {
     return;
   auto len = Data.size();
   debug() << "[emitBytes " << len << " bytes]\n";
+  flushPadding();
   for (unsigned i = 0; i < len; ++i) {
     auto rod = RODataItem{Data[i]};
     curROData.push_back(rod);
@@ -277,6 +279,7 @@ void MCStreamerWrapper::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
           "not supported");
   auto bytes = ce->getValue();
   debug() << "[emitFill value = " << FillValue << ", size = " << bytes << "]\n";
+  flushPadding();
   for (int64_t i = 0; i < bytes; ++i)
     curROData.push_back(RODataItem{(char)FillValue});
 }

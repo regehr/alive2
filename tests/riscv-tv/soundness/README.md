@@ -10,12 +10,14 @@ solver timeouts.
 The stack-alignment gap is now fixed: `call-stack-align` requires a
 counterexample. Symbolic LUI now clobbers its destination, so
 `reloc-high-clobber` also requires a counterexample, as does `global-subtract`
-now that symbolic data keeps its operator. `global-width` is contained: it is
-rejected as unsupported rather than falsely approved. The other four
-reproducers still track outstanding false approvals. [BASELINE.md](BASELINE.md) records the coverage and timing comparison
+now that symbolic data keeps its operator. `reloc-base`, `global-align`, and
+`global-layout` were fixed on 2026-12-13 and also require counterexamples.
+`global-width` is contained: it is rejected as unsupported rather than
+falsely approved. Only `dead-load` still tracks an outstanding false
+approval. [BASELINE.md](BASELINE.md) records the coverage and timing comparison
 for steps 1 and 2 of the [plan](PLAN.md).
 
-1. **[P1, partly fixed] Symbolic LUI writes and the base register of `%lo`
+1. **[P1, fixed] Symbolic LUI writes and the base register of `%lo`
    operations are ignored.**
    [The LUI handler](../../../backend_tv/riscv2llvm_int.cpp#L132) treats
    `lui a0, %hi(g)` as a no-op. Consequently,
@@ -33,8 +35,9 @@ for steps 1 and 2 of the [plan](PLAN.md).
    Containment for the LUI half has landed: symbolic `lui %hi(sym)` now writes
    an arbitrary frozen value, so `reloc-high-clobber` is rejected. This is
    conservative; any use of that register other than as a `%lo` base fails
-   validation. The `%lo` base register is still ignored, so `reloc-base`
-   remains a false approval.
+   validation. The `%lo` half is fixed too: each `lui %hi(sym)` writes the
+   same arbitrary value per symbol, and every `%lo(sym)` user checks that its
+   base register holds it, so `reloc-base` requires a counterexample.
 
 2. **[P1] Target optimization removes faulting machine loads.**
    [createLoad](../../../backend_tv/mc2llvm.h#L347) emits ordinary LLVM loads,
@@ -73,7 +76,7 @@ for steps 1 and 2 of the [plan](PLAN.md).
    other binary operator. `loads/global-sym-minus-const` and
    `loads/global-sym-plus-const` check that correct tables still validate.
 
-5. **[P1] Alignment directives omit their padding bytes.**
+5. **[P1, fixed] Alignment directives omit their padding bytes.**
    [emitValueToAlignment](../../../backend_tv/streamerwrapper.h#L233) only
    changes `curAlign`; it ignores the current offset, fill, and maximum padding.
    In an aligned table containing `.byte 1; .p2align 3; .byte 2`, the lifter
@@ -81,8 +84,13 @@ for steps 1 and 2 of the [plan](PLAN.md).
    [global-align](global-align.riscvasm.ll) reads offset 1 and validates as
    returning 2; the actual assembly returns the padding byte, zero.
    Track section offsets and materialize the exact emitted padding.
+   An alignment directive inside a global now emits its padding, honoring
+   its fill value and maximum, once more of the global's data follows. The
+   global starts at a multiple of its own alignment, so the padding is known
+   exactly when the directive asks for no more than that; otherwise it is
+   rejected as unsupported. `asm-input/align-*` in `tests/arm-tv` cover this.
 
-6. **[P1] LLVM structure layout inserts bytes absent from assembly.**
+6. **[P1, fixed] LLVM structure layout inserts bytes absent from assembly.**
    [lazyAddGlobal](../../../backend_tv/mc2llvm.cpp#L127) builds an unpacked
    LLVM structure from the sequence of bytes and symbolic pointers.
    `.byte 0; .quad g` has its pointer at offset 1 in assembly, but the lifted
@@ -91,6 +99,10 @@ for steps 1 and 2 of the [plan](PLAN.md).
    the real eight-byte load at offset 8 within the table. The lifter returns
    `g`; with the concrete address used below, the actual load returns zero.
    Preserve byte offsets using packed layouts or equivalent explicit storage.
+   Lifted globals are now packed structures. Before, an unpacked structure
+   was usually caught by Alive2's size check when the global also exists in
+   the source; a packed `<{ i8, ptr }>` global was therefore unsupported and
+   now verifies (`globals/global-packed-*` in `tests/arm-tv`).
 
 7. **[P1, contained] Symbolic emission widths are discarded.**
    [emitValueImpl](../../../backend_tv/streamerwrapper.cpp#L68) ignores `Size`;
@@ -143,9 +155,9 @@ Observed results for all eight cases:
 | global-width | `0x20001000` | `0x120001000` |
 
 The runner verifies all 16 executions and all eight normal-codegen controls.
-It requires a counterexample for `call-stack-align`, `reloc-high-clobber`, and
-`global-subtract`, the exact unsupported diagnostic for `global-width`, and
-reproduces the four remaining false approvals. The SROA-only dead-load control must also produce a
+It requires a counterexample for every fixed case, the exact unsupported
+diagnostic for `global-width`, and reproduces the remaining false approval,
+`dead-load`. The SROA-only dead-load control must also produce a
 counterexample. Completed verification summaries are checked exactly: a timeout,
 unsupported input, or other error cannot stand in for a counterexample.
 The remaining lit cases are marked XFAIL on their false-approval message.
