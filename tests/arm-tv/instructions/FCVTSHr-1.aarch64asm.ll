@@ -1,5 +1,7 @@
 ; ERROR: only float and double supported (not bfloat, half, fp128, etc.)
-define float @f(half %a) {
-  %r = fpext half %a to float
-  ret float %r
+; the lifter rejects fcvt to or from half precision. The source can't
+; mention half itself (checkTypeSupport would reject it before lifting
+; starts), so it is only a placeholder
+define float @f(float %a) {
+  ret float %a
 }

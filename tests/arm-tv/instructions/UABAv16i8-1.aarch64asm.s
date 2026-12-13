@@ -1,0 +1,8 @@
+	.text
+	.globl	f
+	.p2align	2
+	.type	f,@function
+f:
+	uaba v0.16b, v1.16b, v2.16b
+	ret
+	.size	f, .-f
