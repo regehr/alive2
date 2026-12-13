@@ -166,7 +166,6 @@ public:
       {"exp10", "llvm.exp10.f64"},
 
       {"ldexpf", "llvm.ldexp.f32.i32"},
-      {"sincos", "llvm.cos.f64"},
   };
 
   // intrinsics get their names mangled by LLVM, we need to reverse
@@ -1063,6 +1062,12 @@ public:
                                             const llvm::Value *callee);
   // the intrinsic that a symbol the assembly calls stands for, if any
   llvm::Intrinsic::ID intrinsicFor(llvm::StringRef name) const;
+  // the backend merges llvm.sin and llvm.cos of the same value into a call
+  // to sincos (double) or sincosf (float), which src doesn't declare. for
+  // such a name, the FP type it works on; otherwise null
+  llvm::Type *synthesizedSinCosType(llvm::StringRef name) const;
+  llvm::Function *createSinCos(const std::string &name, llvm::Type *ty);
+  void splitSinCos(llvm::Function *fn);
   void liftInst(llvm::MCInst &I);
   void invalidateReg(unsigned Reg, unsigned Width);
   void createRegStorage(unsigned Reg, unsigned Width, const std::string &Name);

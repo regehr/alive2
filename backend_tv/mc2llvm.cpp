@@ -56,6 +56,9 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
       newGlobal = got->second;
   }
 
+  if (auto *ty = synthesizedSinCosType(newGlobal))
+    return createSinCos(newGlobal, ty);
+
   // is the global the address of a function?
   if (newGlobal == liftedFn->getName()) {
     // pointer to the function we're lifting into is a special case
@@ -679,6 +682,37 @@ Intrinsic::ID mc2llvm::intrinsicFor(StringRef name) const {
   return Intrinsic::lookupIntrinsicID(got->second);
 }
 
+Type *mc2llvm::synthesizedSinCosType(StringRef name) const {
+  if (srcFn->getParent()->getNamedValue(name))
+    return nullptr;
+  if (name == "sincos")
+    return Type::getDoubleTy(Ctx);
+  if (name == "sincosf")
+    return Type::getFloatTy(Ctx);
+  return nullptr;
+}
+
+// void sincos(double x, double *s, double *c), defined in terms of the
+// intrinsics that src calls. it's always inlined, so that the optimized
+// target calls llvm.sin and llvm.cos just as src does
+Function *mc2llvm::createSinCos(const string &name, Type *ty) {
+  auto *ptrTy = PointerType::get(Ctx, 0);
+  auto *fnTy =
+      FunctionType::get(Type::getVoidTy(Ctx), {ty, ptrTy, ptrTy}, false);
+  auto *fn = Function::Create(fnTy, GlobalValue::InternalLinkage, name,
+                              LiftedModule);
+  fn->addFnAttr(Attribute::AlwaysInline);
+  auto *bb = BasicBlock::Create(Ctx, "", fn);
+  IRBuilder<> B(bb);
+  auto *x = fn->getArg(0);
+  B.CreateAlignedStore(B.CreateUnaryIntrinsic(Intrinsic::sin, x),
+                       fn->getArg(1), Align(1));
+  B.CreateAlignedStore(B.CreateUnaryIntrinsic(Intrinsic::cos, x),
+                       fn->getArg(2), Align(1));
+  B.CreateRetVoid();
+  return fn;
+}
+
 namespace {
 
 // Whether lifting a call from a or from b would come out the same: the
@@ -725,6 +759,9 @@ CallInst *mc2llvm::findSourceCall(Value *callee) {
   bool indirect = !callee;
   string name = indirect ? "" : callee->getName().str();
   auto id = indirect ? Intrinsic::not_intrinsic : intrinsicFor(name);
+  // a sincos call stands for the llvm.sin and llvm.cos (or llvm.sincos)
+  // call it replaced
+  auto *sinCosTy = indirect ? nullptr : synthesizedSinCosType(name);
 
   // a call the line info can be believed about: a direct call to the same
   // function, global, or intrinsic, or an indirect call for an indirect one
@@ -735,6 +772,12 @@ CallInst *mc2llvm::findSourceCall(Value *callee) {
     if (auto *gv = dyn_cast<GlobalValue>(op); gv && gv->getName() == name)
       return true;
     auto *fn = dyn_cast<Function>(op);
+    if (fn && sinCosTy) {
+      auto iid = fn->getIntrinsicID();
+      return (iid == Intrinsic::sin || iid == Intrinsic::cos ||
+              iid == Intrinsic::sincos) &&
+             fn->getFunctionType()->getParamType(0) == sinCosTy;
+    }
     return fn && id != Intrinsic::not_intrinsic && fn->getIntrinsicID() == id;
   };
 
@@ -1191,6 +1234,10 @@ pair<Function *, Function *> mc2llvm::run() {
     *out << "\nERROR: Lifted module is broken, this should not happen\n";
     exit(-1);
   }
+
+  // only now that the assembly has been lifted, since lifting finds source
+  // instructions through the line map
+  splitSinCos(srcFn);
 
   return make_pair(srcFn, liftedFn);
 }
@@ -1671,7 +1718,42 @@ Function *mc2llvm::adjustSrc(Function *srcFn) {
   return NF;
 }
 
+// Alive2 doesn't model llvm.sincos, and src and tgt can disagree about
+// whether sin and cos of a value are fused into it: InstCombine fuses them
+// in the optimized target, while src has whatever form it was given. LangRef
+// defines llvm.sincos as calling both llvm.sin and llvm.cos, so split every
+// one into the two calls, on both sides, and Alive2 can match them up.
+// lineMap entries that named a split call name its llvm.sin now.
+void mc2llvm::splitSinCos(Function *fn) {
+  for (auto &i : make_early_inc_range(instructions(*fn))) {
+    auto *ii = dyn_cast<IntrinsicInst>(&i);
+    if (!ii || ii->getIntrinsicID() != Intrinsic::sincos)
+      continue;
+    IRBuilder<> B(ii);
+    auto *x = ii->getArgOperand(0);
+    Value *res = PoisonValue::get(ii->getType());
+    Instruction *sinCall{nullptr};
+    unsigned idx = 0;
+    for (auto id : {Intrinsic::sin, Intrinsic::cos}) {
+      auto *call = cast<Instruction>(B.CreateUnaryIntrinsic(id, x, ii));
+      call->copyMetadata(*ii, {LLVMContext::MD_fpmath, LLVMContext::MD_dbg});
+      if (!sinCall)
+        sinCall = call;
+      res = B.CreateInsertValue(res, call, idx++);
+    }
+    for (auto &[line, inst] : lineMap)
+      if (inst == ii)
+        inst = sinCall;
+    ii->replaceAllUsesWith(res);
+    ii->eraseFromParent();
+  }
+}
+
 void mc2llvm::fixupOptimizedTgt(Function *tgt) {
+  // InstCombine fuses llvm.sin and llvm.cos of the same value into
+  // llvm.sincos, which src -- not optimized -- may not do; see splitSinCos()
+  splitSinCos(tgt);
+
   // Freeze poison is a defined but arbitrary machine value. LLVM may refine
   // it to zero, so we hide it behind opaque calls until optimization is done.
   // Restore one freeze per surviving call, preserving its dynamic placement
