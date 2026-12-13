@@ -143,6 +143,10 @@ void riscv2llvm::lift(MCInst &I) {
     liftLUI();
     break;
 
+  case RISCV::AUIPC:
+    liftAUIPC();
+    break;
+
   case RISCV::LB:
     liftLoad(8, /*sExt=*/true);
     break;

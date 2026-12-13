@@ -927,11 +927,12 @@ void mc2llvm::parseAssembly() {
 
   Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), lineMap, out);
   Str->setUseAssemblerInfoForParsing(true);
-  Str->rejectDataInCode = inlineAsmMode;
+  Str->inInlineAsm = inlineAsmMode;
 
-  raw_ostream &OSRef = nulls();
-  formatted_raw_ostream FOSRef(OSRef);
-  Targ->createAsmTargetStreamer(*Str.get(), FOSRef, InstPrinter);
+  // the null target streamer, not the asm one: the asm streamer prints a
+  // directive such as AArch64's .inst as text, while the null one emits
+  // its bytes through Str, which rejects them in a code section
+  Targ->createNullTargetStreamer(*Str.get());
 
   unique_ptr<MCAsmParser> Parser(
       createMCAsmParser(SrcMgr, *MCCtx.get(), *Str.get(), *MAI.get()));
@@ -1057,8 +1058,10 @@ void mc2llvm::createStackMem() {
   auto i64 = getIntTy(64);
   auto *allocTy =
       FunctionType::get(PointerType::get(Ctx, 0), {i64, i64}, false);
+  // a reserved name: the source module's own functions share this
+  // namespace, and a source function called, say, myalloc used to clash
   myAlloc = Function::Create(allocTy, GlobalValue::ExternalLinkage, 0,
-                             "myalloc", LiftedModule);
+                             "__backend_tv_stack_alloc", LiftedModule);
   myAllocVH = WeakTrackingVH(myAlloc);
   myAlloc->addRetAttr(Attribute::NonNull);
   AttrBuilder B1(Ctx);
@@ -1638,7 +1641,7 @@ void mc2llvm::fixupOptimizedTgt(Function *tgt) {
 
   /*
    * LLVM optimized this function while its stack lived in memory
-   * returned by myalloc(), so it was free to mark calls as "tail"
+   * returned by __backend_tv_stack_alloc(), so it could mark calls "tail"
    * even when they touch the stack. below, we turn that allocation
    * back into an alloca, at which point a "tail" marker on any call
    * reaching the stack means UB. dropping "tail" is always sound, so
@@ -1661,7 +1664,7 @@ void mc2llvm::fixupOptimizedTgt(Function *tgt) {
    * to Alive, we replace it with a regular old alloc
    */
   if (!myAllocVH) {
-    return; // myalloc was optimized out
+    return; // the stack allocation was optimized out
   }
 
   myAlloc = dyn_cast<Function>(myAllocVH);

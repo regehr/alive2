@@ -1302,6 +1302,17 @@ Value *riscv2llvm::getPointerFromMCExpr() {
   assert(op1.isReg());
   assert(op2.isExpr());
   auto sym = decodeSymbolOperand(op2.getExpr());
+  if (sym.specifier == RISCV::S_PCREL_LO) {
+    // %pcrel_lo(label): the symbol is the one the auipc at label named
+    auto hi = pcrelHi.find(sym.name);
+    if (sym.offset != 0 || hi == pcrelHi.end()) {
+      *out << "\nERROR: %pcrel_lo of something other than an earlier auipc's "
+              "label is not supported\n\n";
+      exit(-1);
+    }
+    assertSame(readFromRegOperand(1), getHiTag("%pcrel_hi " + sym.name));
+    return getExprVar(hi->second).first;
+  }
   if (sym.specifier != RISCV::S_LO) {
     *out << "\nERROR: symbol operand without %lo is not supported\n\n";
     exit(-1);

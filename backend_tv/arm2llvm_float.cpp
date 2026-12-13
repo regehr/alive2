@@ -472,6 +472,16 @@ void arm2llvm::lift_fmov_1() {
   updateOutputReg(v);
 }
 
+// fmov between a half-precision register and a GPR moves the low 16 bits;
+// either way the rest of the destination is zeroed
+void arm2llvm::lift_fmov_half() {
+  auto v = readFromOperand(1);
+  auto dstSize = getOperandRegSize(0);
+  if (getBitWidth(v) > dstSize)
+    v = createTrunc(v, getIntTy(dstSize));
+  updateOutputReg(v);
+}
+
 void arm2llvm::lift_cvtf_1(unsigned opcode) {
   auto &op0 = CurInst->getOperand(0);
   auto &op1 = CurInst->getOperand(1);

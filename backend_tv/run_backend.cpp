@@ -8,6 +8,9 @@
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/DiagnosticHandler.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/DiagnosticPrinter.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
@@ -27,6 +30,25 @@ using namespace llvm;
 using namespace lifter;
 
 SmallString<1024> Asm;
+
+namespace {
+// codegen reports some problems, such as inline asm whose constraints it
+// can't satisfy, as error diagnostics and then carries on, emitting
+// assembly that doesn't implement the source. comparing against that would
+// report a bogus mismatch, so an error from codegen is fatal
+struct CodegenDiagnosticHandler : DiagnosticHandler {
+  bool handleDiagnostics(const DiagnosticInfo &DI) override {
+    if (DI.getSeverity() != DS_Error)
+      return false; // let LLVM print warnings and remarks as usual
+    string msg;
+    raw_string_ostream os(msg);
+    DiagnosticPrinterRawOStream DP(os);
+    DI.print(DP);
+    cerr << "\nERROR: code generation failed: " << msg << "\n\n";
+    exit(-1);
+  }
+};
+} // namespace
 
 void appendTargetFeatures(std::unique_ptr<llvm::Module> &MClone,
                           const char *DefaultFeatures) {
@@ -136,7 +158,11 @@ unique_ptr<MemoryBuffer> lifter::generateAsm(Module &M, const Target *Targ,
   if (DefaultFeatures[0] != '\0')
     appendTargetFeatures(MClone, DefaultFeatures);
 
+  auto &Ctx = MClone->getContext();
+  auto oldHandler = Ctx.getDiagnosticHandler();
+  Ctx.setDiagnosticHandler(make_unique<CodegenDiagnosticHandler>());
   pass.run(*MClone.get());
+  Ctx.setDiagnosticHandler(std::move(oldHandler));
   if (FrameSizes)
     *FrameSizes = std::move(sizes);
   return MemoryBuffer::getMemBuffer(Asm.c_str());

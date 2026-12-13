@@ -254,10 +254,11 @@ private:
 public:
   MCFunction MF;
 
-  // set while parsing a source-side inline asm block. bytes emitted into
-  // a code section there would be executed as instructions, which the
-  // lifter can't see, so they're rejected rather than dropped
-  bool rejectDataInCode{false};
+  // bytes emitted into a code section would be executed as instructions,
+  // which the lifter can't see, so they're rejected rather than dropped.
+  // set while parsing a source-side inline asm block, to say so in the
+  // error message
+  bool inInlineAsm{false};
 
   [[noreturn]] void error(const std::string &msg) {
     *out << "\nERROR: " << msg << "\n\n";
@@ -267,10 +268,10 @@ public:
 
   void checkDataInCode(const char *directive) {
     auto *sec = getCurrentSectionOnly();
-    if (!rejectDataInCode || !sec || !sec->isText())
+    if (!sec || !sec->isText())
       return;
-    *out << "\nERROR: inline asm: data (" << directive
-         << ") in a code section is not supported\n\n";
+    *out << "\nERROR: " << (inInlineAsm ? "inline asm: " : "") << "data ("
+         << directive << ") in a code section is not supported\n\n";
     out->flush();
     exit(-1);
   }

@@ -351,6 +351,7 @@ public:
   void lift_cvtf_1(unsigned opcode);
   void lift_cvtf_2(unsigned opcode);
   void lift_fmov_1();
+  void lift_fmov_half();
   void lift_fmov_2(unsigned opcode);
   void lift_fmov_3(unsigned opcode);
   void lift_fabs();

@@ -253,7 +253,7 @@ void MCStreamerWrapper::emitCommonSymbol(MCSymbol *Symbol, uint64_t Size,
 }
 
 void MCStreamerWrapper::emitBytes(StringRef Data) {
-  checkDataInCode(".byte, .word, .ascii, or similar");
+  checkDataInCode(".byte, .inst, .ascii, or similar");
   if (!collectingData())
     return;
   auto len = Data.size();

@@ -109,6 +109,7 @@ class riscv2llvm final : public mc2llvm {
   void liftLoad(unsigned bits, bool sExt);
   void liftStore(unsigned bits);
   void liftLUI();
+  void liftAUIPC();
   void liftIntBinary(unsigned opcode);
   void liftIntBinaryW(unsigned opcode);
   void liftADDI();
@@ -236,6 +237,10 @@ class riscv2llvm final : public mc2llvm {
   // register must hold: an arbitrary 64-bit value, one per symbol, made
   // once in the entry block so it is the same along every path
   std::map<std::string, llvm::Value *> hiTags;
+  // "label: auipc rd, %pcrel_hi(sym)" works the same way, except that its
+  // %pcrel_lo(label) users name the label rather than the symbol: this maps
+  // each such label to the auipc's operand, and the tag is keyed by label
+  std::map<std::string, const llvm::MCExpr *> pcrelHi;
   llvm::Value *getHiTag(const std::string &sym);
   llvm::Value *getPointerFromMCExpr();
   llvm::Value *getPointerOperand();

@@ -838,6 +838,13 @@ void arm2llvm::lift(MCInst &I) {
     lift_fmov_1();
     break;
 
+  case AArch64::FMOVWHr:
+  case AArch64::FMOVXHr:
+  case AArch64::FMOVHWr:
+  case AArch64::FMOVHXr:
+    lift_fmov_half();
+    break;
+
   case AArch64::FMOVSi:
   case AArch64::FMOVDi:
     lift_fmov_2(opcode);

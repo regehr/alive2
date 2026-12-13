@@ -7,6 +7,8 @@
 #include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
 
+#include "Target/RISCV/MCTargetDesc/RISCVMCAsmInfo.h"
+
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/IR/Value.h"
 #include "llvm/MC/MCAsmInfo.h"
@@ -158,6 +160,31 @@ void riscv2llvm::liftLUI() {
     *out << "unhandled lui case\n";
     exit(-1);
   }
+}
+
+// auipc rd, %pcrel_hi(sym) is the first half of a pc-relative address,
+// as in the expansion of lla: the second half, an addi, load, or store,
+// says %pcrel_lo(label), where label marks the auipc. like lui, it writes
+// a tag (see getHiTag()), here one per label, which the %pcrel_lo user
+// checks before using the symbol's address
+void riscv2llvm::liftAUIPC() {
+  auto op1 = CurInst->getOperand(1);
+  auto unsupported = [&](const char *what) {
+    *out << "\nERROR: auipc " << what << " is not supported\n\n";
+    exit(-1);
+  };
+  if (!op1.isExpr())
+    unsupported("with an immediate operand");
+  auto sym = decodeSymbolOperand(op1.getExpr());
+  if (sym.specifier != RISCV::S_PCREL_HI)
+    unsupported("without %pcrel_hi");
+  // the label that %pcrel_lo names is the one that starts this block
+  auto &instrs = MCBB->getInstrs();
+  if (CurInst != &instrs.front() || MCBB->getName().empty())
+    unsupported("without a label of its own");
+  auto &label = MCBB->getName();
+  pcrelHi[label] = op1.getExpr();
+  updateOutputReg(getHiTag("%pcrel_hi " + label));
 }
 
 // c.add rd, rs2 is (rd, rd, rs2), the same layout as add. with rd = x0
