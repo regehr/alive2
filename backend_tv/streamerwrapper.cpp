@@ -209,6 +209,11 @@ void MCStreamerWrapper::generateSuccessors() {
       cur_bb.addSucc(target_bb);
       if (next_bb_ptr)
         cur_bb.addSucc(next_bb_ptr);
+    } else if (IA.isIndirectBranch(last_mc_instr)) {
+      // no successor we can name; checked for and handled when lifting.
+      // this has to come first: RISC-V also calls jr an unconditional
+      // branch
+      debug() << "indirect branch ends a block\n";
     } else if (IA.isUnconditionalBranch(last_mc_instr)) {
       std::string target = findTargetLabel(last_mc_instr);
       auto target_bb = MF.findBlockByName(target);

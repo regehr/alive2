@@ -920,7 +920,10 @@ void mc2llvm::parseAssembly() {
       Targ->createMCInstPrinter(DefaultTT, 0, *MAI.get(), *MCII.get(), *MRI);
   InstPrinter->setPrintImmHex(true);
 
-  IA = make_unique<MCInstrAnalysis>(MCII.get());
+  // the target's analysis, not the generic one: RISC-V only knows that
+  // jal/jalr with rd = x0 are jumps or returns through its overrides
+  IA.reset(Targ->createMCInstrAnalysis(MCII.get()));
+  assert(IA && "target has no MCInstrAnalysis");
 
   auto *MCOFI = Targ->createMCObjectFileInfo(*MCCtx.get(), false);
   MCCtx->setObjectFileInfo(MCOFI);
