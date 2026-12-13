@@ -52,9 +52,6 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
       if (expr->getKind() == MCExpr::ExprKind::SymbolRef) {
         const MCSymbolRefExpr &SRE = cast<MCSymbolRefExpr>(*expr);
         const MCSymbol &Sym = SRE.getSymbol();
-        debug() << "target label : " << (string)Sym.getName()
-             << ", offset=" << to_string(Sym.getOffset())
-             << '\n'; // FIXME remove when done
       }
     }
   }
@@ -62,7 +59,6 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
   debug() << cnt++ << "  : ";
   std::string sss;
   llvm::raw_string_ostream ss(sss);
-  // Inst.dump_pretty(ss, IP, " ", MRI);
   debug() << sss;
   if (IA.isBranch(Inst))
     debug() << ": branch ";
