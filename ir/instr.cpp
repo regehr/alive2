@@ -3738,8 +3738,8 @@ StateValue Assume::toSMT(State &s) const {
     const auto &vptr  = s.getAndAddPoisonUB(*args[0]).value;
     const auto &bytes = s.getAndAddPoisonUB(*args[1]).value;
     Pointer ptr(s.getMemory(), vptr);
-    expr nonnull = kind == DereferenceableOrNull ? !ptr.isNull() : false;
-    s.addUB(nonnull || merge(ptr.isDereferenceable(bytes, 1, false)));
+    expr isNull = kind == DereferenceableOrNull ? ptr.isNull() : false;
+    s.addUB(isNull || merge(ptr.isDereferenceable(bytes, 1, false)));
     break;
   }
   case NonNull: {
@@ -4346,7 +4346,7 @@ uint64_t PtrMask::getMaxGEPOffset() const {
 
 optional<uint64_t> PtrMask::getExactAlign() const {
   if (auto n = getInt(*mask)) {
-    uint64_t align = -*n;
+    uint64_t align = -(uint64_t)*n;
     if (is_power2(align))
       return align;
   }
