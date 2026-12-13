@@ -347,14 +347,41 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   {
     // let's not even bother if Alive2 can't process our function
 
-    auto Pred = [](unsigned MDKind, llvm::MDNode *Node) {
-      return MDKind == llvm::LLVMContext::MD_alias_scope ||
-             MDKind == llvm::LLVMContext::MD_noalias ||
-             MDKind == llvm::LLVMContext::MD_tbaa;
+    // Alive2 can't use these, so drop them; each removal only makes the
+    // source more defined, which is sound, but the user should know that
+    // the stripped facts are not being checked
+    bool strippedTBAA = false, strippedScopes = false;
+    auto Pred = [&](unsigned MDKind, llvm::MDNode *Node) {
+      if (MDKind == llvm::LLVMContext::MD_tbaa ||
+          MDKind == llvm::LLVMContext::MD_tbaa_struct) {
+        strippedTBAA = true;
+        return true;
+      }
+      if (MDKind == llvm::LLVMContext::MD_alias_scope ||
+          MDKind == llvm::LLVMContext::MD_noalias) {
+        strippedScopes = true;
+        return true;
+      }
+      return false;
     };
     for (auto &bb : *srcFn)
       for (auto &i : bb)
         i.eraseMetadataIf(Pred);
+    if (strippedTBAA)
+      *out << "WARNING: removed !tbaa and !tbaa.struct metadata from the "
+              "source function\n";
+    if (strippedScopes)
+      *out << "WARNING: removed !noalias and !alias.scope metadata from the "
+              "source function\n";
+
+    // Alive2 doesn't support noalias on a definition's parameters
+    for (auto &arg : srcFn->args()) {
+      if (arg.hasNoAliasAttr()) {
+        arg.removeAttr(llvm::Attribute::NoAlias);
+        *out << "WARNING: removed noalias from parameter " << arg.getArgNo()
+             << " of the source function\n";
+      }
+    }
 
     // llvm2alive cannot read callbr. Inline asm goto is rewritten by the
     // lifter after codegen, and compareFunctions checks the rewritten IR.

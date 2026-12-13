@@ -129,10 +129,13 @@ Atomics and fences, volatile, dynamic alloca, scalable alloca,
 invoke/personality (exceptions), `llvm.thread.pointer`,
 `blockaddress`/`indirectbr`, non-zero address spaces, GC/stackmap intrinsics,
 hwasan, operand bundles, `llvm.debugtrap`/`llvm.ubsantrap`, and constrained FP
-intrinsics whose rounding mode isn't the default. Alive2's IR translation also
-rejects `noalias` parameters, which show up all over optimized code wherever
-the C source uses `restrict`, and `!tbaa.struct` metadata, which struct copies
-carry (see 4.B).
+intrinsics whose rounding mode isn't the default.
+
+Alive2's IR translation rejects `noalias` parameters and `!tbaa.struct`
+metadata, so backend-tv strips both from the source function (2026-12-13),
+along with `!tbaa`, `!noalias` and `!alias.scope`, and prints a `WARNING:`
+for each kind it removes. This is sound, because it only makes the source more
+defined, but the stripped facts are not checked (see 4.B).
 
 `thread_local` variables are rejected only when the function can reach
 them: directly, through a constant expression, or through another
@@ -560,16 +563,16 @@ The sections are in the order that unblocks the most.
   is always UB". Vectorized loops have a vector body, a remainder loop and
   runtime alias checks, so backend-tv needs a default unroll policy.
 
-## 4.B Quick wins in backend-tv (both targets)
+## 4.B Aliasing facts are stripped (both targets)
 
-- **Strip `noalias` from source parameters**, the way `!noalias` and
-  `!alias.scope` metadata are already stripped (`tools/backend-tv.cpp`,
-  around line 350). This is sound, because it only makes the source more
-  defined. It could cause false alarms if llc relied on `noalias`. The proper
-  fix is to give `noalias` parameters a meaning in Alive2: the
-  `ParamAttrs::NoAlias` flag exists but has no semantics for parameters.
-- **Add `!tbaa.struct` to the same strip list.** Struct copies currently fail
-  with "Unsupported metadata: 5".
+Done (2026-12-13): `noalias` parameters and `!tbaa.struct` metadata are
+stripped from the source, with a warning, so `restrict` code and struct
+copies get past the IR check. A struct-copy `memcpy` still times out (1.F).
+
+Remaining: since llc never sees the stripped facts, codegen that relies on
+them isn't exercised. The proper fix is to give `noalias` parameters a
+meaning in Alive2: the `ParamAttrs::NoAlias` flag exists but has no
+semantics for parameters.
 
 ## 4.C RV64: Alive2 semantics for VP/EVL intrinsics
 
