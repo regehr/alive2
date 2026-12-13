@@ -1,6 +1,8 @@
 # backend-tv: missing and incomplete support
 
-Two surveys, both from 2026-12-08 on the `arm-tv` branch.
+Two surveys, both from 2026-12-08 on the `arm-tv` branch, brought up to date
+on 2026-12-13 by re-running the reproducers below and reading the commits
+since.
 
 **AArch64** was surveyed with `ENABLE_ASLP=OFF`, so everything here is about
 the classic lifter. Method:
@@ -93,6 +95,8 @@ by how much they matter for verifying code that `llc` actually emits.
 
    As a stopgap, symbolic values narrower than a pointer are rejected
    (`global-width`). See `tests/riscv-tv/soundness/README.md`.
+   Symbolic data of the form `sym+c` and `sym-c` is now lifted with its
+   offset; any other expression is rejected.
 
 ## 1.B ABI / calling convention
 
@@ -120,13 +124,18 @@ by how much they matter for verifying code that `llc` actually emits.
 ## 1.C IR features rejected before lifting
 
 Atomics and fences, volatile, dynamic alloca, scalable alloca,
-invoke/personality (exceptions), `thread_local`, `llvm.thread.pointer`,
+invoke/personality (exceptions), `llvm.thread.pointer`,
 `blockaddress`/`indirectbr`, non-zero address spaces, GC/stackmap intrinsics,
 hwasan, operand bundles, `llvm.debugtrap`/`llvm.ubsantrap`, and constrained FP
 intrinsics whose rounding mode isn't the default. Alive2's IR translation also
 rejects `noalias` parameters, which show up all over optimized code wherever
 the C source uses `restrict`, and `!tbaa.struct` metadata, which struct copies
 carry (see 4.B).
+
+`thread_local` variables are rejected only when the function can reach
+them: directly, through a constant expression, or through another
+global's initializer or an alias. An unrelated TLS variable elsewhere in
+the module no longer blocks verification.
 
 ## 1.D Source intrinsics Alive2 doesn't model
 
@@ -153,11 +162,12 @@ symbol not found":
   `__floatuntidf`)
 - `frem` (`fmodf`)
 - `ldexp`
-- `llvm.sincos` (on RV64 this becomes separate `sin` and `cos` calls, and the
-  error names `llvm.cos.f64`)
 - `llvm.clear_cache` (`__clear_cache` on AArch64, `__riscv_flush_icache` on
   RV64)
 
+`sincos`/`sincosf` are handled (2026-12-12): a call to either stands for the
+source's `llvm.sin` and `llvm.cos` calls, or its `llvm.sincos`, which is
+split into those two before comparison.
 ## 1.F Other modeling gaps
 
 - **FP environment** isn't modeled. The lifters assume the default rounding
@@ -166,7 +176,8 @@ symbol not found":
   an `FCSR`, but no instruction can reach it (see 2.D).
 - **Jump tables** are rejected, so a dense switch can't be verified.
   - AArch64 needs 13 or more dense cases at generic to get a table, and
-    the error is "unsupported relocatable expression emitted into '.rodata'".
+    the error is "unsupported relocatable expression emitted into section
+    '.rodata'".
     BR is otherwise always treated as a tail call.
   - RV64 got one with 16 cases. Its entries are absolute `.word .LBB…`, and
     the error is "unsupported 4-byte symbolic value emitted into section
@@ -197,8 +208,10 @@ symbol not found":
 ## 1.H Already working on both
 
 Calls with arguments in registers and on the stack, i128 arguments,
-indirect and tail calls, globals and constant tables, `memcpy`/`memset`/
-`memmove` libcalls, frames larger than 2048 (and 64 KiB) bytes, stack
+indirect and tail calls, calls to `sym+c`, globals and constant tables
+(including self-referencing initializers and `sym±c` offsets folded into
+address operands, such as `:lo12:g+8` and `%lo(g+8)`), `memcpy`/`memset`/
+`memmove` libcalls, `sincos`, frames larger than 2048 (and 64 KiB) bytes, stack
 protectors, source-side inline asm. The stack size comes from the code generator's `MachineFrameInfo`, recorded
 by a pass that runs right after prologue/epilogue insertion. It falls back to
 the CFI (for `--asm-input`, and for frames with scalable or variable-sized
@@ -241,11 +254,24 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
    }
    ```
 
-3. **The base register of a `%lo(sym)` operand is ignored.**
-   `getPointerFromMCExpr` rebuilds the whole symbol address without reading
-   the register, so `addi a0, zero, %lo(g)` validates as returning `@g`. This
-   is still a false approval (`tests/riscv-tv/soundness/reloc-base`). The
-   `lui %hi` half is contained: it writes an unknown value.
+3. **`vset{i}vli` picks `vl` independently each time.** With AVL between
+   VLMAX and 2×VLMAX, the spec lets the implementation choose `vl`, but the
+   same AVL and VLMAX always give the same `vl`. The lifter lets each
+   `vsetivli` choose on its own. In the target this is a false alarm
+   (`tests/riscv-tv/extensions/v/vsetvli-deterministic`); in source-side
+   inline asm it is a false approval
+   (`tests/riscv-tv/inline-asm/vsetvli-deterministic-wrong`). Both tests are
+   XFAIL. The planned fix is a shared uninterpreted function for
+   speculatable pure calls.
+
+Fixed (2026-12-13): **the base register of a `%lo(sym)` operand was
+ignored**, so `addi a0, zero, %lo(g)` validated as returning `@g`. Now
+`lui %hi(sym)` writes a per-symbol unknown value, and every `%lo(sym)`
+user asserts that its base register holds that value. `reloc-base` now
+gets a counterexample, and `tests/riscv-tv/loads/hi-lo-*` cover a wrong
+base register, a wrong symbol, and one `%hi` shared by two `%lo`s. The
+tag ignores the offset, so a carry mismatch between `%hi(sym)` and
+`%lo(sym+c)` isn't caught.
 
 ## 2.B ABI / calling convention
 
@@ -267,9 +293,6 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 - **Half precision:** scalar `half` works (Zfhmin promotes to f32, and `+zfh`
   arithmetic lifts too). Vector `half` arithmetic needs Zvfh, which RVA23U64
   lacks, so it is rejected with a clear error.
-- `platformInit()` applies AArch64-style `signext`/`zeroext` handling to
-  incoming arguments and has a FIXME saying this isn't right for RISC-V
-  (no false alarm found yet).
 
 ## 2.C RVV modeling
 
@@ -335,8 +358,6 @@ these fail later, at lifting, with "Unsupported instruction":
 
 - There is no second, formally derived source of semantics like ASLp; the
   Sail RISC-V model would be the obvious candidate.
-- `getPointerFromMCExpr` computes `%lo` offsets in RISC-V code; its FIXME says
-  this belongs in shared code.
 
 ## 2.F Already working
 
@@ -359,7 +380,8 @@ stack probing, save-restore, CFI, kcfi) are rejected with clear errors.
 
 1. **Per-function `"target-features"` never reach the MC asm parser.** llc
    emits `crc32b`, `udot`, `cpyfp`, CSSC instructions, and then parsing fails
-   with "instruction requires: crc". No extension can be tested, even with a
+   with "instruction requires: crc" (reported as "AsmParser failed"). No
+   extension can be tested, even with a
    function attribute. (RV64 doesn't have this problem; see 2.D.)
    ```llvm
    define i32 @f(i32 %a, i8 %b) "target-features"="+crc" {
@@ -372,12 +394,15 @@ stack probing, save-restore, CFI, kcfi) are rejected with clear errors.
 2. **SVE/scalable types abort the tool** (exit 134, LLVM fatal error inside
    llc) instead of failing with a clean `ERROR:`. Happens for `llvm.vscale`
    ("Cannot select") and for `<vscale x …>` arguments ("Don't know how to
-   legalize this scalable vector type"). Re-confirmed in this survey.
+   legalize this scalable vector type"). Re-confirmed 2026-12-13. Calls
+   that pass or return scalable vectors are now rejected cleanly.
 
 3. **A `brk` followed by more instructions breaks lifting.** Every `brk`
    becomes trap+`unreachable`, so anything after it in the same block lands
    after a terminator. llc only emitted this for `llvm.debugtrap`, which is now
    rejected, so it can now only come from hand-written or inline asm.
+   With `--asm-input`, `brk #1` followed by an instruction still gives
+   "Lifted module is broken".
 
 4. **SP alignment isn't checked at SP-based loads and stores.** It is checked
    at calls and returns, but a function that makes no call can misalign SP and
@@ -467,8 +492,9 @@ form), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
 
 - Give the lifter a proper per-instruction API. Instructions are already
   split across the `arm2llvm_*.cpp` files, but there's no clean interface.
-- Stop using `instrs_32`/`instrs_64`/`instrs_128` (`arm2llvm.h`); get operand
-  widths from the register numbers in each instruction instead.
+  (The `instrs_32`/`instrs_64`/`instrs_128` tables are gone as of
+  2026-12-12. The RV64 lifter got the same split into `riscv2llvm_int`,
+  `_float`, `_vector`, `_vector_fp` and `_insns`.)
 
 ## 3.E Already working
 
@@ -519,6 +545,11 @@ The sections are in the order that unblocks the most.
   - A 2-iteration loop compared against straight-line asm times out at
     120 s in backend-tv; the same pair takes 0.1 s in normal alive-tv mode.
   - A 4-iteration scalar or `<4 x i32>` loop times out on both targets.
+    Re-checked 2026-12-13 with `--src-unroll=4 --tgt-unroll=4`: a loop
+    storing `i32 0` to `a[0..3]` now verifies (AArch64 11 s, RV64 88 s),
+    but the same loop with 2 iterations still times out at 120 s on both.
+    The plain alive-tv pair above still takes 9.7 s with `--tgt-is-asm`
+    and 0.01 s without it.
   - The source-to-target alignment inference in `tools/transform.cpp`
     (around line 1920) and the asm-mode paths in `ir/pointer.cpp` are the
     first suspects; this hasn't been confirmed.
@@ -531,7 +562,7 @@ The sections are in the order that unblocks the most.
 
 - **Strip `noalias` from source parameters**, the way `!noalias` and
   `!alias.scope` metadata are already stripped (`tools/backend-tv.cpp`,
-  around line 303). This is sound, because it only makes the source more
+  around line 350). This is sound, because it only makes the source more
   defined. It could cause false alarms if llc relied on `noalias`. The proper
   fix is to give `noalias` parameters a meaning in Alive2: the
   `ParamAttrs::NoAlias` flag exists but has no semantics for parameters.
@@ -571,22 +602,10 @@ stores; only the IR-side type check blocks them. See also 1.B.
   - `FADDP`: fast-math float reductions
   - vector `FCVTZS`/`SCVTF`: int↔float loops
   - `FMLA` by element: saxpy
-- **Crash (exit 134) on `UABALv4i16_v4i32`:**
-  `Assertion failed: (eltSize * numElts == getBitWidth(regVal))` in
-  `readFromVecOperand` (`arm2llvm.cpp:1708`), hit by the SAD kernel. llc
-  turns this function into a single `uabal v0.4s, v1.4h, v2.4h`:
-  ```llvm
-  define <4 x i32> @f(<4 x i32> %acc, <4 x i16> %a, <4 x i16> %b) {
-    %ea = zext <4 x i16> %a to <4 x i32>
-    %eb = zext <4 x i16> %b to <4 x i32>
-    %x = sub <4 x i32> %ea, %eb
-    %y = sub <4 x i32> %eb, %ea
-    %c = icmp ugt <4 x i16> %a, %b
-    %ab = select <4 x i1> %c, <4 x i32> %x, <4 x i32> %y
-    %r = add <4 x i32> %acc, %ab
-    ret <4 x i32> %r
-  }
-  ```
+- Fixed: the `UABAL` assertion failure (the 128-bit accumulator was read at
+  the 64-bit sources' width) that the SAD kernel hit. The old
+  `uabal v0.4s, v1.4h, v2.4h` reproducer now verifies on both targets;
+  the regression test is `tests/arm-tv/vectors/uabal/UABALv8i8_v8i16`.
 
 ## 4.F Fast-math FP reductions (both targets)
 
