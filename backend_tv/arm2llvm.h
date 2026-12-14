@@ -292,6 +292,7 @@ public:
   void lift_sdiv();
   void lift_eon_bic(unsigned opcode);
   void lift_clz();
+  void lift_cls();
   void lift_rev();
   void lift_rbit();
   void lift_ror();
@@ -423,6 +424,7 @@ public:
   void lift_xtn(unsigned opcode);
   void lift_qxtn(unsigned opcode);
   void lift_unary_vec(unsigned opcode);
+  llvm::Value *unsignedEstimate(llvm::Value *elt, bool isRecip);
   void lift_uqadd(unsigned opcode);
   void lift_uqsub(unsigned opcode);
   void lift_sqadd(unsigned opcode);

@@ -1,0 +1,66 @@
+; TEST-ARGS: -smt-to=60000
+; UnsignedRSqrtEstimate: inputs below 0x40000000 give all-ones;
+; otherwise a = x[31:23] is scaled to a' (a < 256: 2a+1, else
+; (even(a)+1)*2), b = largest b >= 512 with a' * b^2 < 2^28 (found here
+; by binary search), result = ((b+1)/2) << 23
+define <4 x i32> @f(<4 x i32> %x) {
+  %a = lshr <4 x i32> %x, splat (i32 23)
+  %lo = icmp ult <4 x i32> %a, splat (i32 256)
+  %lo1 = shl <4 x i32> %a, splat (i32 1)
+  %lo2 = or <4 x i32> %lo1, splat (i32 1)
+  %hi1 = and <4 x i32> %a, splat (i32 -2)
+  %hi2 = add <4 x i32> %hi1, splat (i32 1)
+  %hi3 = shl <4 x i32> %hi2, splat (i32 1)
+  %s = select <4 x i1> %lo, <4 x i32> %lo2, <4 x i32> %hi3
+  %c0 = add <4 x i32> splat (i32 512), splat (i32 256)
+  %sq0 = mul <4 x i32> %c0, %c0
+  %p0 = mul <4 x i32> %s, %sq0
+  %ok0 = icmp ult <4 x i32> %p0, splat (i32 268435456)
+  %b0 = select <4 x i1> %ok0, <4 x i32> %c0, <4 x i32> splat (i32 512)
+  %c1 = add <4 x i32> %b0, splat (i32 128)
+  %sq1 = mul <4 x i32> %c1, %c1
+  %p1 = mul <4 x i32> %s, %sq1
+  %ok1 = icmp ult <4 x i32> %p1, splat (i32 268435456)
+  %b1 = select <4 x i1> %ok1, <4 x i32> %c1, <4 x i32> %b0
+  %c2 = add <4 x i32> %b1, splat (i32 64)
+  %sq2 = mul <4 x i32> %c2, %c2
+  %p2 = mul <4 x i32> %s, %sq2
+  %ok2 = icmp ult <4 x i32> %p2, splat (i32 268435456)
+  %b2 = select <4 x i1> %ok2, <4 x i32> %c2, <4 x i32> %b1
+  %c3 = add <4 x i32> %b2, splat (i32 32)
+  %sq3 = mul <4 x i32> %c3, %c3
+  %p3 = mul <4 x i32> %s, %sq3
+  %ok3 = icmp ult <4 x i32> %p3, splat (i32 268435456)
+  %b3 = select <4 x i1> %ok3, <4 x i32> %c3, <4 x i32> %b2
+  %c4 = add <4 x i32> %b3, splat (i32 16)
+  %sq4 = mul <4 x i32> %c4, %c4
+  %p4 = mul <4 x i32> %s, %sq4
+  %ok4 = icmp ult <4 x i32> %p4, splat (i32 268435456)
+  %b4 = select <4 x i1> %ok4, <4 x i32> %c4, <4 x i32> %b3
+  %c5 = add <4 x i32> %b4, splat (i32 8)
+  %sq5 = mul <4 x i32> %c5, %c5
+  %p5 = mul <4 x i32> %s, %sq5
+  %ok5 = icmp ult <4 x i32> %p5, splat (i32 268435456)
+  %b5 = select <4 x i1> %ok5, <4 x i32> %c5, <4 x i32> %b4
+  %c6 = add <4 x i32> %b5, splat (i32 4)
+  %sq6 = mul <4 x i32> %c6, %c6
+  %p6 = mul <4 x i32> %s, %sq6
+  %ok6 = icmp ult <4 x i32> %p6, splat (i32 268435456)
+  %b6 = select <4 x i1> %ok6, <4 x i32> %c6, <4 x i32> %b5
+  %c7 = add <4 x i32> %b6, splat (i32 2)
+  %sq7 = mul <4 x i32> %c7, %c7
+  %p7 = mul <4 x i32> %s, %sq7
+  %ok7 = icmp ult <4 x i32> %p7, splat (i32 268435456)
+  %b7 = select <4 x i1> %ok7, <4 x i32> %c7, <4 x i32> %b6
+  %c8 = add <4 x i32> %b7, splat (i32 1)
+  %sq8 = mul <4 x i32> %c8, %c8
+  %p8 = mul <4 x i32> %s, %sq8
+  %ok8 = icmp ult <4 x i32> %p8, splat (i32 268435456)
+  %b8 = select <4 x i1> %ok8, <4 x i32> %c8, <4 x i32> %b7
+  %bp1 = add <4 x i32> %b8, splat (i32 1)
+  %r = lshr <4 x i32> %bp1, splat (i32 1)
+  %est = shl <4 x i32> %r, splat (i32 23)
+  %small = icmp ult <4 x i32> %x, splat (i32 1073741824)
+  %res = select <4 x i1> %small, <4 x i32> splat (i32 -1), <4 x i32> %est
+  ret <4 x i32> %res
+}

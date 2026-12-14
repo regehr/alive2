@@ -321,6 +321,11 @@ void arm2llvm::lift(MCInst &I) {
     lift_clz();
     break;
 
+  case AArch64::CLSWr:
+  case AArch64::CLSXr:
+    lift_cls();
+    break;
+
   case AArch64::EONWrs:
   case AArch64::EONXrs:
   case AArch64::BICWrs:
@@ -1229,6 +1234,7 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::CMGTv1i64rz:
   case AArch64::CMGTv2i32rz:
   case AArch64::CMGEv8i8rz:
+  case AArch64::CMGEv1i64rz:
   case AArch64::CMLEv1i64rz:
   case AArch64::CMLEv2i32rz:
   case AArch64::CMGEv2i32rz:
@@ -1979,6 +1985,16 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::CLZv16i8:
   case AArch64::CLZv8i16:
   case AArch64::CLZv4i32:
+  case AArch64::CLSv2i32:
+  case AArch64::CLSv4i16:
+  case AArch64::CLSv8i8:
+  case AArch64::CLSv16i8:
+  case AArch64::CLSv8i16:
+  case AArch64::CLSv4i32:
+  case AArch64::URECPEv2i32:
+  case AArch64::URECPEv4i32:
+  case AArch64::URSQRTEv2i32:
+  case AArch64::URSQRTEv4i32:
   case AArch64::UADALPv8i8_v4i16:
   case AArch64::UADALPv4i16_v2i32:
   case AArch64::UADALPv2i32_v1i64:

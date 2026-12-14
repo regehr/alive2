@@ -145,6 +145,10 @@ void arm2llvm::lift_clz() {
   updateOutputReg(result);
 }
 
+void arm2llvm::lift_cls() {
+  updateOutputReg(createCls(readFromOperand(1)));
+}
+
 void arm2llvm::lift_rev() {
   updateOutputReg(createBSwap(readFromOperand(1)));
 }

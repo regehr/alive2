@@ -18,6 +18,58 @@ static uint64_t replicate8to64(uint64_t v) {
   return ret;
 }
 
+// RecipEstimate() from the ARM pseudocode, without increased precision:
+// a is in 256..511, representing [0.5, 1.0)
+static unsigned recipEstimate(unsigned a) {
+  assert(a >= 256 && a < 512);
+  a = a * 2 + 1;
+  unsigned b = (1U << 19) / a;
+  unsigned r = (b + 1) / 2;
+  assert(r >= 256 && r < 512);
+  return r;
+}
+
+// RecipSqrtEstimate() from the ARM pseudocode, without increased
+// precision: a is in 128..511, representing [0.25, 1.0)
+static unsigned recipSqrtEstimate(unsigned a) {
+  assert(a >= 128 && a < 512);
+  if (a < 256) {
+    a = a * 2 + 1;
+  } else {
+    a = (a >> 1) << 1;
+    a = (a + 1) * 2;
+  }
+  uint64_t b = 512;
+  while ((uint64_t)a * (b + 1) * (b + 1) < (1ULL << 28))
+    ++b;
+  unsigned r = (b + 1) / 2;
+  assert(r >= 256 && r < 512);
+  return r;
+}
+
+// UnsignedRecipEstimate() / UnsignedRSqrtEstimate() on one 32-bit
+// element. The estimate depends only on elt[31:23], so we precompute it
+// for all 512 values of those bits and look it up; table entries for
+// inputs that produce all-ones are unused.
+Value *arm2llvm::unsignedEstimate(Value *elt, bool isRecip) {
+  vector<Constant *> table;
+  for (unsigned i = 0; i < 512; ++i) {
+    unsigned r = 0;
+    if (isRecip && i >= 256)
+      r = recipEstimate(i);
+    if (!isRecip && i >= 128)
+      r = recipSqrtEstimate(i);
+    table.push_back(getUnsignedIntConst(r << 23, 32));
+  }
+  auto tableVec = ConstantVector::get(table);
+  auto idx = createRawLShr(elt, getUnsignedIntConst(23, 32));
+  auto est = createExtractElement(tableVec, idx);
+  // operands below 0x80000000 (recip) or 0x40000000 (rsqrt) give all-ones
+  auto limit = getUnsignedIntConst(isRecip ? 0x80000000U : 0x40000000U, 32);
+  auto small = createICmp(ICmpInst::Predicate::ICMP_ULT, elt, limit);
+  return createSelect(small, getAllOnesConst(32), est);
+}
+
 void arm2llvm::lift_mull(unsigned opcode) {
   int eltSize, numElts1, numElts2;
   if (opcode == AArch64::SMULLv8i16_indexed ||
@@ -95,6 +147,7 @@ void arm2llvm::lift_unary_vec(unsigned opcode) {
     break;
   case AArch64::ABSv4i16:
   case AArch64::CLZv4i16:
+  case AArch64::CLSv4i16:
   case AArch64::NEGv4i16:
   case AArch64::UADDLVv4i16v:
   case AArch64::SADDLVv4i16v:
@@ -108,6 +161,9 @@ void arm2llvm::lift_unary_vec(unsigned opcode) {
     break;
   case AArch64::ABSv2i32:
   case AArch64::CLZv2i32:
+  case AArch64::CLSv2i32:
+  case AArch64::URECPEv2i32:
+  case AArch64::URSQRTEv2i32:
   case AArch64::NEGv2i32:
   case AArch64::UADDLPv2i32_v1i64:
   case AArch64::SADDLPv2i32_v1i64:
@@ -118,6 +174,7 @@ void arm2llvm::lift_unary_vec(unsigned opcode) {
     break;
   case AArch64::ABSv8i16:
   case AArch64::CLZv8i16:
+  case AArch64::CLSv8i16:
   case AArch64::NEGv8i16:
   case AArch64::UADDLVv8i16v:
   case AArch64::SADDLVv8i16v:
@@ -136,6 +193,9 @@ void arm2llvm::lift_unary_vec(unsigned opcode) {
     break;
   case AArch64::ABSv4i32:
   case AArch64::CLZv4i32:
+  case AArch64::CLSv4i32:
+  case AArch64::URECPEv4i32:
+  case AArch64::URSQRTEv4i32:
   case AArch64::NEGv4i32:
   case AArch64::UADDLVv4i32v:
   case AArch64::SADDLVv4i32v:
@@ -149,6 +209,7 @@ void arm2llvm::lift_unary_vec(unsigned opcode) {
     break;
   case AArch64::ABSv8i8:
   case AArch64::CLZv8i8:
+  case AArch64::CLSv8i8:
   case AArch64::UADDLVv8i8v:
   case AArch64::SADDLVv8i8v:
   case AArch64::UADDLPv8i8_v4i16:
@@ -165,6 +226,7 @@ void arm2llvm::lift_unary_vec(unsigned opcode) {
     break;
   case AArch64::ABSv16i8:
   case AArch64::CLZv16i8:
+  case AArch64::CLSv16i8:
   case AArch64::RBITv16i8:
   case AArch64::ADDVv16i8v:
   case AArch64::NEGv16i8:
@@ -208,6 +270,31 @@ void arm2llvm::lift_unary_vec(unsigned opcode) {
   case AArch64::CLZv4i32: {
     auto src_vector = createBitCast(src, vTy);
     auto res = createCtlz(src_vector);
+    updateOutputReg(res);
+    break;
+  }
+  case AArch64::CLSv2i32:
+  case AArch64::CLSv4i16:
+  case AArch64::CLSv8i8:
+  case AArch64::CLSv16i8:
+  case AArch64::CLSv8i16:
+  case AArch64::CLSv4i32: {
+    auto src_vector = createBitCast(src, vTy);
+    updateOutputReg(createCls(src_vector));
+    break;
+  }
+  case AArch64::URECPEv2i32:
+  case AArch64::URECPEv4i32:
+  case AArch64::URSQRTEv2i32:
+  case AArch64::URSQRTEv4i32: {
+    bool isRecip =
+        opcode == AArch64::URECPEv2i32 || opcode == AArch64::URECPEv4i32;
+    auto src_vector = createBitCast(src, vTy);
+    Value *res = getUndefVec(numElts, eltSize);
+    for (unsigned i = 0; i < numElts; ++i) {
+      auto elt = createExtractElement(src_vector, i);
+      res = createInsertElement(res, unsignedEstimate(elt, isRecip), i);
+    }
     updateOutputReg(res);
     break;
   }
@@ -1506,6 +1593,7 @@ void arm2llvm::lift_cm(unsigned opcode) {
   case AArch64::CMGTv1i64rz:
   case AArch64::CMGTv2i32rz:
   case AArch64::CMGEv8i8rz:
+  case AArch64::CMGEv1i64rz:
   case AArch64::CMLEv1i64rz:
   case AArch64::CMLEv2i32rz:
   case AArch64::CMGEv2i32rz:
@@ -1595,6 +1683,7 @@ void arm2llvm::lift_cm(unsigned opcode) {
   case AArch64::CMEQv1i64rz:
   case AArch64::CMLEv1i64rz:
   case AArch64::CMLTv1i64rz:
+  case AArch64::CMGEv1i64rz:
   case AArch64::CMHIv1i64:
   case AArch64::CMGTv1i64:
   case AArch64::CMGTv1i64rz:
@@ -1747,6 +1836,7 @@ void arm2llvm::lift_cm(unsigned opcode) {
   case AArch64::CMGEv4i32rz:
   case AArch64::CMGEv8i16rz:
   case AArch64::CMGEv8i8rz:
+  case AArch64::CMGEv1i64rz:
   case AArch64::CMGEv16i8:
   case AArch64::CMGEv2i32:
   case AArch64::CMGEv1i64:

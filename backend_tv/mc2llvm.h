@@ -570,6 +570,15 @@ public:
                                   LLVMBB);
   }
 
+  // count leading sign bits, not including the sign bit itself: bit i of
+  // (v ^ (v >>s 1)) is v[i] ^ v[i+1] and its top bit is always zero, so
+  // its leading zero count is one more than the leading sign bit count
+  llvm::Value *createCls(llvm::Value *v) {
+    auto *one = llvm::ConstantInt::get(v->getType(), 1);
+    auto *x = createXor(v, createRawAShr(v, one));
+    return createSub(createCtlz(x), one);
+  }
+
   llvm::CallInst *createCttz(llvm::Value *v) {
     auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::cttz, v->getType());
