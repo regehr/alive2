@@ -336,10 +336,13 @@ except for the items listed below.
 
 Per-function `"target-features"` do reach the assembler: RISC-V assembly
 carries `.option arch, +…` for each function, unlike AArch64 (see 3.A.1). So
-these fail later, at lifting, with "Unsupported instruction":
+these fail later, at lifting, with "Unsupported instruction". Zbc
+(`CLMUL/CLMULH/CLMULR`) and Zbkb (`BREV8`, `PACK`, `PACKH`, `PACKW`) are
+lifted (2026-12-13); llc emits them from plain IR (`llvm.clmul`,
+`bitreverse`, shift-and-or idioms) when a function enables the extension
+(`tests/riscv-tv/extensions/zbc`, `zbkb`). Still missing:
 
-- Zbc (`CLMUL/CLMULH/CLMULR`)
-- Zbkb (`BREV8`, `PACK`, `PACKH`, `PACKW`), Zbkx (`XPERM4/8`)
+- Zbkx (`XPERM4/8`)
 - scalar and vector crypto (Zk*, Zvk*: AES, SHA, SM3/SM4, `VGHSH`, `VGMUL`)
 - Zvbc (`VCLMUL`), Zcmp/Zcmt (push/pop, table jumps)
 - BF16 (Zfbfmin, Zvfbfmin, Zvfbfwma)
@@ -354,7 +357,7 @@ these fail later, at lifting, with "Unsupported instruction":
 
 ## 2.F Already working
 
-RV64I/M, `llvm.trap`, `llvm.prefetch`, Zba/Zbb/Zbs, Zicond, compressed
+RV64I/M, `llvm.trap`, `llvm.prefetch`, Zba/Zbb/Zbs, Zbc/Zbkb, Zicond, compressed
 instructions, F/D/Zfhmin/Zfa (including `fli`, `fround`, `fminm`, `fcvtmod`),
 and NaN-boxing checks on FP registers. FP arguments that spill to GPRs or the
 stack are handled. Most of V: integer, fixed-point (`vxrm`/`vxsat`), FP,

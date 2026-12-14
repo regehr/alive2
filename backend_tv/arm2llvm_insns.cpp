@@ -1943,18 +1943,18 @@ void arm2llvm::lift(MCInst &I) {
     lift_xtn(opcode);
     break;
 
-    //    case AArch64::UQXTNv1i8:
-    //    case AArch64::UQXTNv1i16:
-    //    case AArch64::UQXTNv1i32:
+  case AArch64::UQXTNv1i8:
+  case AArch64::UQXTNv1i16:
+  case AArch64::UQXTNv1i32:
   case AArch64::UQXTNv8i8:
   case AArch64::UQXTNv4i16:
   case AArch64::UQXTNv2i32:
   case AArch64::UQXTNv16i8:
   case AArch64::UQXTNv8i16:
   case AArch64::UQXTNv4i32:
-    //    case AArch64::SQXTNv1i8:
-    //    case AArch64::SQXTNv1i16:
-    //    case AArch64::SQXTNv1i32:
+  case AArch64::SQXTNv1i8:
+  case AArch64::SQXTNv1i16:
+  case AArch64::SQXTNv1i32:
   case AArch64::SQXTNv8i8:
   case AArch64::SQXTNv4i16:
   case AArch64::SQXTNv2i32:

@@ -293,10 +293,23 @@ void riscv2llvm::lift(MCInst &I) {
     break;
 
   case RISCV::REV8_RV64:
+  case RISCV::BREV8:
   case RISCV::SEXT_B:
   case RISCV::SEXT_H:
   case RISCV::ZEXT_H_RV64:
     liftIntUnary(opcode);
+    break;
+
+  case RISCV::PACK:
+  case RISCV::PACKH:
+  case RISCV::PACKW:
+    liftPack(opcode);
+    break;
+
+  case RISCV::CLMUL:
+  case RISCV::CLMULH:
+  case RISCV::CLMULR:
+    liftClmul(opcode);
     break;
 
   case RISCV::MIN:
