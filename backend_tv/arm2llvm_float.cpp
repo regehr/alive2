@@ -44,9 +44,14 @@ void arm2llvm::lift_fcmp(unsigned opcode) {
   setV(v);
 }
 
+// FPSqrt: a NaN operand goes through FPProcessNaN, and the square root of
+// a negative number other than -0.0 is the default NaN
 void arm2llvm::lift_fsqrt() {
   auto a = readFromFPOperand(1);
-  auto res = createSQRT(a);
+  Value *res = createSQRT(a);
+  res = createSelect(createIsFPClass(res, fcNan), armDefaultNaN(a->getType()),
+                     res);
+  res = createSelect(createIsFPClass(a, fcNan), armQuietNaN(a), res);
   updateOutputReg(res);
 }
 
@@ -163,11 +168,98 @@ void arm2llvm::lift_fpbinop(unsigned opcode) {
   auto a = readFromFPOperand(1);
   auto b = readFromFPOperand(2);
 
-  Value *res = createBinop(a, b, op);
+  // FPAdd, FPSub, FPMul, FPDiv; FNMUL negates FPMul's result, NaN or not
+  Value *res = armBinopNaNs(a, b, createBinop(a, b, op));
   if (opcode == AArch64::FNMULSrr || opcode == AArch64::FNMULDrr) {
     res = createFNeg(res);
   }
   updateOutputReg(res);
+}
+
+// The NaN rules of the Arm pseudocode (shared/functions/float in the ISA
+// XML), assuming FPCR.AH, FPCR.DN, and FPCR.AHP are clear, as they are by
+// default. The NaN an instruction returns is fully determined, unlike the
+// NaN an LLVM FP operation returns, so lifting to LLVM operations alone makes
+// the lifted code less defined than the hardware, causing false alarms.
+// These work on scalars and, lane-wise, on vectors.
+
+// FPProcessNaN: an sNaN gets its quiet bit set, and a qNaN is unchanged
+Value *arm2llvm::armQuietNaN(Value *nan) {
+  auto *ty = nan->getType();
+  unsigned eltBits = ty->getScalarSizeInBits();
+  auto *intTy = ty->getWithNewType(Type::getIntNTy(Ctx, eltBits));
+  unsigned quietBit =
+      APFloat::semanticsPrecision(ty->getScalarType()->getFltSemantics()) - 2;
+  auto *quietMask =
+      ConstantInt::get(intTy, APInt::getOneBitSet(eltBits, quietBit));
+  return createBitCast(createOr(createBitCast(nan, intTy), quietMask), ty);
+}
+
+// FPProcessNaNs: the first sNaN operand if there is one, otherwise the first
+// qNaN operand, quieted. meaningful only when a or b is a NaN
+Value *arm2llvm::armProcessNaNs(Value *a, Value *b) {
+  auto *aSNaN = createIsFPClass(a, fcSNan);
+  auto *bSNaN = createIsFPClass(b, fcSNan);
+  auto *aNaN = createIsFPClass(a, fcNan);
+  auto *nan =
+      createSelect(aSNaN, a, createSelect(bSNaN, b, createSelect(aNaN, a, b)));
+  return armQuietNaN(nan);
+}
+
+// FPDefaultNaN: positive, quiet, and with an otherwise zero payload
+Value *arm2llvm::armDefaultNaN(Type *ty) {
+  auto &sem = ty->getScalarType()->getFltSemantics();
+  return ConstantFP::get(ty, APFloat::getQNaN(sem));
+}
+
+// a two-operand operation such as FPAdd: a NaN operand goes through
+// FPProcessNaNs, and an invalid operation on numbers (inf - inf, 0 * inf,
+// 0 / 0, inf / inf) gives the default NaN. res is the LLVM operation's
+// result, which is exact whenever it is not a NaN
+Value *arm2llvm::armBinopNaNs(Value *a, Value *b, Value *res) {
+  res = createSelect(createIsFPClass(res, fcNan), armDefaultNaN(res->getType()),
+                     res);
+  return createSelect(createFCmp(FCmpInst::FCMP_UNO, a, b),
+                      armProcessNaNs(a, b), res);
+}
+
+// FPConvertNaN: the sign is kept, the result is quiet, and the payload below
+// the quiet bit is truncated or zero-extended at its most significant end
+Value *arm2llvm::armConvertNaN(Value *op, Type *dstTy) {
+  auto *srcTy = op->getType();
+  unsigned srcBits = srcTy->getScalarSizeInBits();
+  unsigned dstBits = dstTy->getScalarSizeInBits();
+  // the payload bits below the quiet bit
+  unsigned srcPay =
+      APFloat::semanticsPrecision(srcTy->getScalarType()->getFltSemantics()) -
+      2;
+  unsigned dstPay =
+      APFloat::semanticsPrecision(dstTy->getScalarType()->getFltSemantics()) -
+      2;
+  auto *srcIntTy = srcTy->getWithNewType(Type::getIntNTy(Ctx, srcBits));
+  auto *dstIntTy = dstTy->getWithNewType(Type::getIntNTy(Ctx, dstBits));
+  auto *bits = createBitCast(op, srcIntTy);
+
+  Value *pay =
+      createAnd(bits, ConstantInt::get(srcIntTy, APInt::getLowBitsSet(
+                                                     srcBits, srcPay)));
+  if (srcPay > dstPay)
+    pay = createRawLShr(pay, ConstantInt::get(srcIntTy, srcPay - dstPay));
+  pay = srcBits > dstBits   ? createTrunc(pay, dstIntTy)
+        : srcBits < dstBits ? createZExt(pay, dstIntTy)
+                            : pay;
+  if (dstPay > srcPay)
+    pay = createRawShl(pay, ConstantInt::get(dstIntTy, dstPay - srcPay));
+
+  // the sign, then all-ones exponent and quiet bit
+  Value *sign = createRawLShr(bits, ConstantInt::get(srcIntTy, srcBits - 1));
+  sign = srcBits > dstBits   ? createTrunc(sign, dstIntTy)
+         : srcBits < dstBits ? createZExt(sign, dstIntTy)
+                             : sign;
+  sign = createRawShl(sign, ConstantInt::get(dstIntTy, dstBits - 1));
+  auto *ones = ConstantInt::get(
+      dstIntTy, APInt::getBitsSet(dstBits, dstPay, dstBits - 1));
+  return createBitCast(createOr(createOr(sign, ones), pay), dstTy);
 }
 
 // The exact semantics of the Arm pseudocode functions FPMin, FPMax, FPMinNum
@@ -182,9 +274,6 @@ void arm2llvm::lift_fpbinop(unsigned opcode) {
 // that is allowed to return its sNaN operand unchanged, causing false alarms.
 Value *arm2llvm::createArmFPMinMax(Value *a, Value *b, bool isMin, bool isNum) {
   auto *ty = a->getType();
-  auto &sem = ty->getScalarType()->getFltSemantics();
-  unsigned eltBits = ty->getScalarSizeInBits();
-  auto *intTy = ty->getWithNewType(Type::getIntNTy(Ctx, eltBits));
 
   if (isNum) {
     // FPMinNum/FPMaxNum: if exactly one operand is a qNaN, replace it with the
@@ -201,16 +290,7 @@ Value *arm2llvm::createArmFPMinMax(Value *a, Value *b, bool isMin, bool isNum) {
 
   // FPProcessNaNs/FPProcessNaN: the result is the first sNaN operand if there
   // is one, otherwise the first qNaN operand, and it is quieted
-  auto *aSNaN = createIsFPClass(a, fcSNan);
-  auto *bSNaN = createIsFPClass(b, fcSNan);
-  auto *aNaN = createIsFPClass(a, fcNan);
-  auto *nan =
-      createSelect(aSNaN, a, createSelect(bSNaN, b, createSelect(aNaN, a, b)));
-  unsigned quietBit = APFloat::semanticsPrecision(sem) - 2;
-  auto *quietMask =
-      ConstantInt::get(intTy, APInt::getOneBitSet(eltBits, quietBit));
-  auto *quieted =
-      createBitCast(createOr(createBitCast(nan, intTy), quietMask), ty);
+  auto *quieted = armProcessNaNs(a, b);
 
   // otherwise, an ordinary comparison where -0.0 < +0.0; with no NaN operands,
   // llvm.minimum and llvm.maximum are exactly that
@@ -560,17 +640,43 @@ void arm2llvm::lift_fcvt_4() {
   auto fTy = getFPType(op0Size);
   auto fp_val = readFromFPOperand(1);
 
-  auto converted =
+  // FPConvert: a NaN goes through FPConvertNaN; anything else is rounded,
+  // with FPCR's rounding mode, which we assume is RNE
+  Value *converted =
       op0Size < op1Size ? createFPTrunc(fp_val, fTy) : createFPExt(fp_val, fTy);
+  converted = createSelect(createIsFPClass(fp_val, fcNan),
+                           armConvertNaN(fp_val, fTy), converted);
 
   updateOutputReg(converted);
 }
 
-void arm2llvm::lift_fcvt_3() {
-  // TODO
-  *out << "\nERROR: only float and double supported (not bfloat, half, "
-          "fp128, etc.)\n\n";
-  exit(-1);
+// FPConvert with FPRounding_ODD, as FCVTXN uses it, assuming FPCR.AH is
+// clear: a finite value is rounded toward zero, which turns an overflow
+// into the largest normal number, and then if the result is inexact its
+// least significant bit is set. infinities, zeros, and NaNs are handled as
+// in any other FPConvert. op and dstTy may be vectors
+Value *arm2llvm::armConvertRoundOdd(Value *op, Type *dstTy) {
+  auto *srcTy = op->getType();
+  auto *decl = Intrinsic::getOrInsertDeclaration(
+      LiftedModule, Intrinsic::fptrunc_round, {dstTy, srcTy});
+  auto *md = MetadataAsValue::get(Ctx, MDString::get(Ctx, "round.towardzero"));
+  Value *rtz = CallInst::Create(decl, {op, md}, nextName(), LLVMBB);
+  // inexact: the truncated value doesn't convert back to op. for an
+  // infinity or a NaN this is false, and a NaN is replaced below
+  auto *inexact = createFCmp(FCmpInst::FCMP_ONE, createFPExt(rtz, srcTy), op);
+  unsigned bits = dstTy->getScalarSizeInBits();
+  auto *intTy = dstTy->getWithNewType(Type::getIntNTy(Ctx, bits));
+  auto *odd = createBitCast(
+      createOr(createBitCast(rtz, intTy), ConstantInt::get(intTy, 1)), dstTy);
+  Value *res = createSelect(inexact, odd, rtz);
+  return createSelect(createIsFPClass(op, fcNan), armConvertNaN(op, dstTy),
+                      res);
+}
+
+// FCVTXN Sd, Dn
+void arm2llvm::lift_fcvtxn() {
+  auto *v = readFromFPOperand(1);
+  updateOutputReg(armConvertRoundOdd(v, getFPType(32)));
 }
 
 void arm2llvm::lift_fcvt_1(unsigned opcode) {

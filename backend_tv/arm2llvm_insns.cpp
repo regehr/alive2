@@ -793,12 +793,13 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTDHr:
   case AArch64::FCVTHSr:
   case AArch64::FCVTHDr:
-    lift_fcvt_3();
-    break;
-
   case AArch64::FCVTDSr:
   case AArch64::FCVTSDr:
     lift_fcvt_4();
+    break;
+
+  case AArch64::FCVTXNv1i64:
+    lift_fcvtxn();
     break;
 
   case AArch64::FRINTXSr:

@@ -1540,8 +1540,9 @@ void arm2llvm::checkCalleeArgSupport(Type *ty) {
 
 void arm2llvm::checkTypeSupport(Type *ty) {
   if (ty->isFloatingPointTy()) {
-    if (!(ty->isFloatTy() || ty->isDoubleTy())) {
-      *out << "\nERROR: only float and double supported (not bfloat, half, "
+    if (!(ty->isHalfTy() || ty->isBFloatTy() || ty->isFloatTy() ||
+          ty->isDoubleTy())) {
+      *out << "\nERROR: only half, bfloat, float, and double supported (not "
               "fp128, etc.)\n\n";
       exit(-1);
     }

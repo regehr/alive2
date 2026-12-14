@@ -15,6 +15,7 @@
 
 ## FP precision conversion (FCVTL/FCVTN/FCVTXN) — 7 opcodes, 78 functions
    FCVTLv2i32 (37), FCVTNv2i32 (22), FCVTLv4i32 (12), FCVTXNv2f32 (3), FCVTXNv4f32 (2), FCVTNv4i32 (1), FCVTXNv1i64 (1)
+   (since lifted: FCVTXNv1i64)
 
 ## Rounding shifts (SRSHL/URSHR/SRSRA...) — 48 opcodes, 68 functions
    SRSHLv1i64 (4), URSHLv1i64 (4), URSHRv4i32_shift (3), URSHRv8i16_shift (3), URSHRv2i64_shift (3), URSHRd (3), SRSHRv8i16_shift (2), SRSHRv4i32_shift (2), SRSHRd (2), SRSHRv2i64_shift (2), URSRAd (2), SRSRAd (2), SRSHLv2i32 (1), SRSHLv4i16 (1), SRSHLv8i8 (1), URSHLv4i16 (1), URSHLv8i8 (1), URSHLv2i32 (1), SRSHLv16i8 (1), SRSHLv4i32 (1), SRSHLv8i16 (1), SRSHLv2i64 (1), URSHLv16i8 (1), URSHLv8i16 (1), URSHLv4i32 (1), URSHLv2i64 (1), URSHRv8i8_shift (1), URSHRv2i32_shift (1), URSHRv16i8_shift (1), URSHRv4i16_shift (1), SRSHRv4i16_shift (1), SRSHRv8i8_shift (1), SRSHRv2i32_shift (1), SRSHRv16i8_shift (1), URSRAv4i16_shift (1), URSRAv8i8_shift (1), URSRAv8i16_shift (1), URSRAv2i64_shift (1), URSRAv16i8_shift (1), URSRAv4i32_shift (1), URSRAv2i32_shift (1), SRSRAv2i32_shift (1), SRSRAv16i8_shift (1), SRSRAv8i8_shift (1), SRSRAv4i16_shift (1), SRSRAv8i16_shift (1), SRSRAv2i64_shift (1), SRSRAv4i32_shift (1)

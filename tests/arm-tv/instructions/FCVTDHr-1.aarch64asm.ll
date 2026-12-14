@@ -1,7 +1,7 @@
-; ERROR: only float and double supported (not bfloat, half, fp128, etc.)
-; the lifter rejects fcvt to or from half precision. The source can't
-; mention half itself (checkTypeSupport would reject it before lifting
-; starts), so it is only a placeholder
-define double @f(double %a) {
-  ret double %a
+; FCVT's NaN result is FPConvertNaN's: the sign is kept, the result is quiet,
+; and the payload is truncated or zero-extended, which fpext allows
+
+define double @f(half %a) {
+  %r = fpext half %a to double
+  ret double %r
 }

@@ -17,6 +17,8 @@ report with an executable test case. Take some time to reduce these
 test cases before presenting them to the user, so that they are as
 easy as possible to understand.
 
+Do not change the Alive2 core without asking the user first.
+
 # Background Information
 
 When you need to refer to one of these resources, always prefer the
@@ -26,6 +28,13 @@ local copy over doing web requests:
 - the 64-bit RISC-V ABI specification, in /Users/regehr/riscv-elf-psabi-doc
 - the AArch64 ISA specification, in /Users/regehr/ISA_A64_xml_A_profile-2026-09
 - the AArch64 ABI specification, in /Users/regehr/abi-aa
+
+While working on this tool, we must be super careful to treat these
+documents as the source of authoritative truth. The LLVM source code
+is *not* the authority, since we are looking for bugs in it. However,
+in some cases where nothing is documented officially, we will choose
+to mirror the LLVM source code's behavior. But these are case-by-case
+and must be run past the user.
 
 Do not run the full test suite for this branch of Alive2, it is huge
 and takes a long time. You may run a limited subset of the tests, or

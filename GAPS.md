@@ -108,8 +108,9 @@ by how much they matter for verifying code that `llc` actually emits.
 - **Pass-by-reference:** `byval` is rejected; `sret` on the source function is
   rejected (by Alive2's own IR translation).
 - **Varargs:** definitions and calls are rejected, as is `va_arg`.
-- **FP types:** `fp128` is rejected on both targets, and `bfloat` and `half`
-  on AArch64. RV64 accepts scalar `half` (see 2.B) and scalar `bfloat`: at
+- **FP types:** `fp128` is rejected on both targets. AArch64 accepts scalar
+  `half` and `bfloat` but not vectors of them. RV64 accepts scalar `half`
+  (see 2.B) and scalar `bfloat`: at
   RVA23U64, llc promotes `bfloat` to f32 and calls `__truncsfbf2` or
   `__truncdfbf2` for `fptrunc`, which are modeled on compiler-rt. Vectors of
   `bfloat` are still rejected on RV64.
@@ -409,8 +410,11 @@ Fixed (2026-12-13):
   rejected.
 - **Vector arguments:** only 8- and 16-byte vectors. `<3 x i32>`, `<2 x i8>`
   and any `<N x i1>` are rejected, so `masked.load` with a mask argument fails.
-- **FP types:** only `float` and `double`. `half` is rejected outright, which
-  makes the existing `FCVT*H` handlers unreachable from IR.
+- **FP types:** scalar `half` and `bfloat` work at default features, but
+  vectors of them are rejected. Scalar FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT,
+  FCVT, FCVTXN and FMIN/FMAX return exactly the NaN the Arm pseudocode does
+  (FPCR.DN/AH/FZ clear); the FMADD family, FRINT*, and vector FP arithmetic
+  still return LLVM's nondeterministic NaNs, which can cause false alarms.
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
 - **Other platforms:** because of the hard-coded target (1.B), Darwin's ABI
@@ -434,7 +438,8 @@ Vector FP:
 - `FADDP` (vector and scalar pairwise; blocks `reduce.fadd`)
 - all vector `FRINT*`
 - vector `FCVTZS/FCVTZU/SCVTF/UCVTF`
-- `FCVTL/FCVTL2/FCVTN/FCVTN2/FCVTXN` (vector `fpext`/`fptrunc`)
+- `FCVTL/FCVTL2/FCVTN/FCVTN2/FCVTXN/FCVTXN2` (vector `fpext`/`fptrunc`;
+  scalar `FCVTXN` is lifted)
 - `FACGE/FACGT`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`
 
 Saturating and rounding integer SIMD:

@@ -327,8 +327,9 @@ public:
   void lift_vec_fneg(unsigned opcode);
   void lift_fcvt_1(unsigned opcode);
   void lift_fcvt_2(unsigned opcode);
-  void lift_fcvt_3();
   void lift_fcvt_4();
+  void lift_fcvtxn();
+  llvm::Value *armConvertRoundOdd(llvm::Value *op, llvm::Type *dstTy);
   void lift_frint(unsigned opcode);
   void lift_cvtf_1(unsigned opcode);
   void lift_cvtf_2(unsigned opcode);
@@ -339,6 +340,11 @@ public:
   void lift_fabs();
   llvm::Value *createArmFPMinMax(llvm::Value *a, llvm::Value *b, bool isMin,
                                  bool isNum);
+  llvm::Value *armQuietNaN(llvm::Value *nan);
+  llvm::Value *armProcessNaNs(llvm::Value *a, llvm::Value *b);
+  llvm::Value *armDefaultNaN(llvm::Type *ty);
+  llvm::Value *armBinopNaNs(llvm::Value *a, llvm::Value *b, llvm::Value *res);
+  llvm::Value *armConvertNaN(llvm::Value *op, llvm::Type *dstTy);
   void lift_fminmax(unsigned opcode);
   void lift_fminmax_pairwise(unsigned opcode);
   void lift_fpbinop(unsigned opcode);

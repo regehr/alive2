@@ -12,11 +12,10 @@ backend-tv.
   Zvfhmin conversions lift. Scalar `bfloat` at RVA23 (promoted to f32,
   with the `__trunc{s,d}fbf2` libcalls) works as of 2026-12-14. Missing:
   Zfbfmin, vector `bfloat`, and vector `half` arithmetic (Zvfh).
-- **AArch64:** both types are rejected up front (`checkTypeSupport`,
-  `arm2llvm.cpp:~1540`). H registers already alias Q (`getRegSize`,
-  `mapRegToBackingReg`), `readFromFPOperand` accepts 16 bits, and
-  `FCVT{S,D}H`, `FCVTH{S,D}`, `FCVTZ*H` and `FMOV*H` have handlers that IR
-  can't reach yet.
+- **AArch64:** as of 2026-12-14, scalar `half` and `bfloat` work at
+  default features (arguments, returns, calls, conversions, compares,
+  loads and stores, and promoted arithmetic; `half` `fadd` times out).
+  Vectors of either are still rejected (`checkShortVectorTy`).
 - **Done (2026-12-14):** per-function `"target-cpu"`/`"target-features"`
   now reach the MC asm parser (the old GAPS 3.A.1), so `+fullfp16` and
   `+bf16` code parses on AArch64.
@@ -45,10 +44,11 @@ What llc emits for some small samples:
     explicitly.
 - [ ] **Type gating.** Relax these checks step by step, as each piece
       starts working:
-  - `arm2llvm::checkTypeSupport`
+  - `arm2llvm::checkTypeSupport` (done for scalars, 2026-12-14)
   - `arm2llvm::checkShortVectorTy` (add `half`/`bfloat` elements)
   - the AArch64 inline-asm type checks (`arm2llvm_inline_asm.cpp:~252-263`)
-  - `riscv2llvm::checkTypeSupport` and `checkVectorElt`
+  - `riscv2llvm::checkTypeSupport` (done for scalar `bfloat`) and
+    `checkVectorElt`
   - `badType` in `tools/backend-tv.cpp:~286`
 
   On RV64, `bfloat` vectors without Zvfbfmin should stay rejected, because
@@ -73,17 +73,19 @@ What llc emits for some small samples:
   - The `or` with `0xffff0000` after the call is not a guard against the
     callee: it is `splitValueIntoRegisterParts` boxing the caller's own
     `bfloat` return value.
-- [ ] **Tests.**
-  - New test directories for each format and target (for example
-    `tests/arm-tv/fp16`, `tests/arm-tv/bf16`,
-    `tests/riscv-tv/extensions/zfbfmin`).
-  - Flip the tests that currently expect rejection:
-    `arm-tv/abi/arg-half-unsupported`,
-    `arm-tv/unhandled/{half,bfloat}-unused-arg`,
-    `arm-tv/unhandled/FMOVSWr-1.aarch64.aarch64.ll`,
-    `riscv-tv/abi/bfloat-unused-arg`.
-  - Rewrite the placeholder asm tests `arm-tv/instructions/FCVTHSr-1`,
-    `FCVTHDr-1`, `FCVTDHr-1` and `FCVTZUUWHr-1` to use real `half`.
+- [x] **Tests.** Done 2026-12-14, except for the extensions that aren't
+      lifted yet.
+  - New test directories: `tests/arm-tv/half`, `tests/arm-tv/bfloat` and
+    `tests/riscv-tv/bfloat` so far. `tests/riscv-tv/extensions/zfbfmin`
+    and the `+fullfp16`/`+bf16` ones come with those extensions.
+  - Flipped the tests that expected rejection:
+    `arm-tv/abi/arg-half-unsupported` and
+    `arm-tv/unhandled/{half,bfloat}-unused-arg` were replaced by
+    `arm-tv/abi/{arg-half,half-unused-arg,bfloat-unused-arg}`;
+    `arm-tv/unhandled/FMOVSWr-1.aarch64.aarch64.ll` now passes where it
+    is; `riscv-tv/abi/bfloat-unused-arg` was flipped in place.
+  - Rewrote `arm-tv/instructions/FCVTHSr-1`, `FCVTSHr-1`, `FCVTHDr-1`,
+    `FCVTDHr-1` and `FCVTZUUWHr-1` to use real `half`.
 
 ## Phase 1: Core changes
 
@@ -91,11 +93,14 @@ What llc emits for some small samples:
 
 - [ ] Arguments, returns and call results for 16-bit scalars and for
       `<4/8 x half|bfloat>` (`arm2llvm.cpp`: function entry, `doReturn`,
-      call lowering).
+      call lowering). Scalars done 2026-12-14: the existing code was
+      already width-generic, and `tests/arm-tv/{half,bfloat}` cover it.
   - Read the low 16 bits of Q *n*.
   - For a stack argument, load an i16 from its 8-byte slot.
   - For a call result, store only 16 bits and leave the rest of Q unknown.
-- [ ] Confirm that `enforceSExtZExt` is a no-op for 16-bit FP values.
+- [x] Confirm that `enforceSExtZExt` is a no-op for 16-bit FP values. It
+      pads them to 64 bits with unknown bits, which is right: AAPCS64
+      leaves the rest of the register unspecified.
 - [ ] `readFromVecOperand` and `getIndexedFPElement` take an FP-format
       argument for 16-bit lanes.
 - [ ] Inline asm: allow 16-bit FP with the `w` constraint.
@@ -103,6 +108,14 @@ What llc emits for some small samples:
       depends on it. Probably assume the defaults, as is already done for
       rounding (RNE).
 - [ ] Check the AArch64 NaN-propagation and default-NaN handling at 16 bits.
+  - Done 2026-12-14 for FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT, FCVT and FCVTXN,
+    at every width: `armProcessNaNs`, `armDefaultNaN`, `armConvertNaN`
+    and `armConvertRoundOdd` in `arm2llvm_float.cpp`, from the ASL with
+    FPCR.DN/AH/AHP/FZ/FZ16 clear. Lifting to plain LLVM FP operations gave
+    nondeterministic NaNs and false alarms (`tests/arm-tv/bfloat/fadd`).
+  - Still LLVM-style NaNs: the FMADD family (`FPMulAdd`: the addend is
+    checked first, and 0 * inf + qNaN gives the default NaN), FRINT*,
+    and all vector FP arithmetic.
 
 ### RV64
 
@@ -121,7 +134,13 @@ What llc emits for some small samples:
 - [ ] `FCVTL`/`FCVTL2`/`FCVTN`/`FCVTN2` for `4h`/`8h` (vector `fpext` and
       `fptrunc`; also listed as missing in GAPS 3.C)
 - [ ] `SHLL`/`SHLL2`, used to widen `bfloat`
-- [ ] `lift_fcvt_3` (`arm2llvm_float.cpp`), which is still a TODO
+- [x] `lift_fcvt_3` (`arm2llvm_float.cpp`), which is still a TODO. Removed
+      2026-12-14: the H forms of FCVT now go through `lift_fcvt_4`.
+- [x] Scalar `FCVTXN` (round to odd), which llc uses for `fptrunc double to
+      bfloat` and `sitofp to bfloat`. Done 2026-12-14. This needed an Alive2
+      fix: `llvm.fptrunc.round` ignored its rounding mode
+      (`tests/alive-tv/fp/fptrunc-round-towardzero*`).
+- [ ] Vector `FCVTXN`/`FCVTXN2`.
 - [ ] H-register loads, stores and lane moves, wherever probes show them
       missing
 
@@ -155,6 +174,16 @@ What llc emits for some small samples:
       e16.
 - [ ] Audit the Zfa `.h` forms (`fli.h`, `fround.h`, `froundnx.h`,
       `fminm.h`/`fmaxm.h`, `fleq.h`/`fltq.h`).
+
+## LLVM bugs found so far
+
+- RV64, no Zfbfmin: `sitofp i32 to bfloat` rounds twice (`fcvt.s.w`, then
+  `__truncsfbf2`). `tests/riscv-tv/bfloat/sitofp-i32-double-rounding`.
+- AArch64, no `+bf16`, `LowerFP_ROUND` (`AArch64ISelLowering.cpp:~5146`):
+  for a double source the rounding bias is added to NaNs too, corrupting
+  their payloads (`tests/arm-tv/bfloat/fptrunc-double-nan-payload`); for a
+  float source that `isKnownNeverSNaN`, a quiet NaN can even become -0.0
+  (`tests/arm-tv/bfloat/fptrunc-qnan-becomes-zero`).
 
 ## Risks
 

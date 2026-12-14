@@ -34,7 +34,7 @@ sub classify($) {
     if ($data =~ /^(ERROR: varargs not supported.*)/m) {
         return "[u] $1";
     }
-    if ($data =~ /^(ERROR: only float and double supported.*)/m) {
+    if ($data =~ /^(ERROR: only half, bfloat, float, and double supported.*)/m) {
         return "[u] $1";
     }
     if ($data =~ /^(ERROR: Only vectors of integer, f32, f64.*)/m) {
