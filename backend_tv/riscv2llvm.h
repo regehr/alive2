@@ -447,7 +447,6 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *readVectorRet(llvm::VectorType *ty, const ArgLoc &loc);
 
 public:
-  bool supportsInlineAsm() const override { return true; }
 
   riscv2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
              std::unordered_map<unsigned, llvm::Instruction *> &lineMap,

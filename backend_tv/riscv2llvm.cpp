@@ -210,18 +210,17 @@ void riscv2llvm::checkStackAlignment() {
 }
 
 void riscv2llvm::updateFPReg(Value *V, uint64_t Reg) {
+  // half, float, or double: without the Q extension, nothing fills the
+  // whole 128-bit backing register
   auto W = getBitWidth(V);
-  if (W == 128) {
-    createStore(V, lookupFPReg(Reg));
-  } else {
-    // NaN-box smaller FP types
-    auto bits = createBitCast(V, getIntTy(W));
-    auto extended = createZExt(bits, getIntTy(128));
-    auto maskAP = llvm::APInt::getHighBitsSet(128, 128 - W);
-    auto mask = llvm::ConstantInt::get(Ctx, maskAP);
-    auto nanBoxed = createOr(mask, extended);
-    createStore(nanBoxed, lookupFPReg(Reg));
-  }
+  assert(W < 128);
+  // NaN-box the value
+  auto bits = createBitCast(V, getIntTy(W));
+  auto extended = createZExt(bits, getIntTy(128));
+  auto maskAP = llvm::APInt::getHighBitsSet(128, 128 - W);
+  auto mask = llvm::ConstantInt::get(Ctx, maskAP);
+  auto nanBoxed = createOr(mask, extended);
+  createStore(nanBoxed, lookupFPReg(Reg));
 }
 
 Value *riscv2llvm::canonicalizeNaN(Value *V) {
@@ -236,27 +235,14 @@ Value *riscv2llvm::canonicalizeNaN(Value *V) {
   return createSelect(isNaN, ConstantFP::get(V->getType(), canonical), V);
 }
 
+// the width of an f register operand, which the register's name gives
 unsigned riscv2llvm::getRegSize(unsigned Reg) {
-  if (Reg >= RISCV::X0 && Reg <= RISCV::X31)
-    return /*XLen=*/64;
   if (Reg >= RISCV::F0_D && Reg <= RISCV::F31_D)
     return 64;
   if (Reg >= RISCV::F0_F && Reg <= RISCV::F31_F)
     return 32;
   if (Reg >= RISCV::F0_H && Reg <= RISCV::F31_H)
     return 16;
-  if (Reg >= RISCV::F0_Q && Reg <= RISCV::F31_Q)
-    return 128;
-  if (Reg == RISCV::FCSR)
-    return 32;
-  if (Reg == RISCV::VL || Reg == RISCV::VTYPE || Reg == RISCV::VLENB)
-    return 64;
-  if (Reg == RISCV::VXRM)
-    return 2;
-  if (Reg == RISCV::VXSAT)
-    return 1;
-  if (isVReg(Reg))
-    return vregRange(Reg).count * VLEN;
   assert(false && "unhandled register");
 }
 
@@ -689,13 +675,11 @@ vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
         // of the same width: in a GPR, then on the stack. the integer
         // convention leaves the bits above the value unspecified (no
         // NaN-boxing), so the callee sees only the low bits
+        // checkCalleeArgSupport() allows only half, float, and double,
+        // which fit in one GPR or stack slot
         auto bits = getBitWidth(argTy);
-        if (loc.kind != ArgLoc::Direct || loc.limbs.size() != 1 || bits > 64) {
-          *out << "\nERROR: we don't support a " << bits
-               << "-bit FP call argument passed at " << toString(loc)
-               << " yet\n\n";
-          exit(-1);
-        }
+        assert(loc.kind == ArgLoc::Direct && loc.limbs.size() == 1 &&
+               bits <= 64);
         param = createBitCast(readIntLimb(limb, bits), argTy);
       }
     } else {
@@ -903,7 +887,7 @@ Value *riscv2llvm::readFromFPRegOperand(int idx, Type *ty, bool checkNaNBox) {
   assert(op.isReg());
   auto value = readFromFPReg(op.getReg(), ty);
   auto width = getBitWidth(value);
-  if (!checkNaNBox || width == 128)
+  if (!checkNaNBox)
     return value;
 
   // Non-transfer instructions treat improperly boxed inputs as canonical NaNs.
@@ -913,9 +897,7 @@ Value *riscv2llvm::readFromFPRegOperand(int idx, Type *ty, bool checkNaNBox) {
 }
 
 Value *riscv2llvm::isNaNBoxed(unsigned Reg, unsigned width) {
-  assert(width == 16 || width == 32 || width == 64 || width == 128);
-  if (width == 128)
-    return getBoolConst(true);
+  assert(width == 16 || width == 32 || width == 64);
 
   // updateFPReg boxes every narrower write to the 128-bit backing register,
   // including the unused upper bits when the architectural FLEN is smaller.

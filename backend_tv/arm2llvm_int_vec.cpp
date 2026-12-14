@@ -355,15 +355,9 @@ void arm2llvm::lift_qxtn(unsigned opcode) {
 
   uint64_t srcReg, part;
   switch (opcode) {
-  case AArch64::UQXTNv1i8:
-  case AArch64::UQXTNv1i16:
-  case AArch64::UQXTNv1i32:
   case AArch64::UQXTNv8i8:
   case AArch64::UQXTNv4i16:
   case AArch64::UQXTNv2i32:
-  case AArch64::SQXTNv1i8:
-  case AArch64::SQXTNv1i16:
-  case AArch64::SQXTNv1i32:
   case AArch64::SQXTNv8i8:
   case AArch64::SQXTNv4i16:
   case AArch64::SQXTNv2i32:
@@ -394,28 +388,22 @@ void arm2llvm::lift_qxtn(unsigned opcode) {
 
   uint64_t eltSize, numElts;
   switch (opcode) {
-  case AArch64::UQXTNv1i8:
   case AArch64::UQXTNv16i8:
   case AArch64::UQXTNv8i8:
-  case AArch64::SQXTNv1i8:
   case AArch64::SQXTNv16i8:
   case AArch64::SQXTNv8i8:
     numElts = 8;
     eltSize = 8;
     break;
-  case AArch64::UQXTNv1i16:
   case AArch64::UQXTNv8i16:
   case AArch64::UQXTNv4i16:
-  case AArch64::SQXTNv1i16:
   case AArch64::SQXTNv8i16:
   case AArch64::SQXTNv4i16:
     numElts = 4;
     eltSize = 16;
     break;
-  case AArch64::UQXTNv1i32:
   case AArch64::UQXTNv4i32:
   case AArch64::UQXTNv2i32:
-  case AArch64::SQXTNv1i32:
   case AArch64::SQXTNv2i32:
   case AArch64::SQXTNv4i32:
     numElts = 2;
@@ -427,17 +415,8 @@ void arm2llvm::lift_qxtn(unsigned opcode) {
     break;
   }
 
-  if (opcode == AArch64::UQXTNv1i8 || opcode == AArch64::UQXTNv1i16 ||
-      opcode == AArch64::UQXTNv1i32 || opcode == AArch64::SQXTNv1i8 ||
-      opcode == AArch64::SQXTNv1i16 || opcode == AArch64::SQXTNv1i32) {
-    numElts = 1;
-  }
-
   bool isSigned = false;
   switch (opcode) {
-  case AArch64::SQXTNv1i8:
-  case AArch64::SQXTNv1i16:
-  case AArch64::SQXTNv1i32:
   case AArch64::SQXTNv8i8:
   case AArch64::SQXTNv4i16:
   case AArch64::SQXTNv2i32:

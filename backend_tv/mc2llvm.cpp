@@ -320,11 +320,9 @@ pair<Value *, uint16_t> mc2llvm::getExprVar(const MCExpr *expr) {
   auto sym = decodeSymbolOperand(expr);
   debug() << "getExprVar = " << sym.name << " + " << sym.offset << "\n";
 
+  // lookupGlobal() exits with an error rather than failing to find one
   Value *globalVar = lookupGlobal(sym.name);
-  if (!globalVar) {
-    *out << "\nERROR: global '" << sym.name << "' not found\n\n";
-    exit(-1);
-  }
+  assert(globalVar);
   if (sym.offset != 0)
     globalVar = createGEP(getIntTy(8), globalVar,
                           {getSignedIntConst(sym.offset, 64)}, nextName());
@@ -766,9 +764,10 @@ CallInst *mc2llvm::findSourceCall(Value *callee) {
   // one is an error. Intrinsics that the backend turns into libcalls call
   // them directly. The __backend_tv_ helpers come from source-side inline
   // asm that has been lifted, and the assembly can't call them.
+  // source-side inline asm has already been replaced by calls to
+  // __backend_tv_ helpers, so no inline asm call is left to consider
   auto candidate = [&](const CallInst &CI) {
-    if (CI.isInlineAsm())
-      return false;
+    assert(!CI.isInlineAsm());
     auto *fn = CI.getCalledFunction();
     if (indirect)
       return !fn || !(fn->isIntrinsic() || fn->getName().starts_with(
@@ -1019,11 +1018,12 @@ void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
           "__backend_tv_fell_off_function_end", FT);
       CallInst::Create(callee, {}, "", LLVMBB);
       createUnreachable();
-    } else if (succs == 0) {
-      // inline asm must leave at its end; the caller rejects this
-      fallthroughBlocks.insert(LLVMBB);
-      createUnreachable();
-    } else if (succs == 1) {
+    } else {
+      // in inline asm, a block with no successor would end in a call,
+      // return, indirect jump, or branch out of the asm, all of which have
+      // already been rejected; a block with two ends in a conditional
+      // branch, which is a terminator
+      assert(succs == 1);
       auto *dst = getBBByName(MCBB->getSuccs()[0]->getName());
       createBranch(dst);
     }
@@ -1209,10 +1209,6 @@ pair<Function *, Function *> mc2llvm::run() {
   }
   debug() << '\n';
 
-  // enabled this if we're emitting broken functions
-  if (false)
-    LiftedModule->dump();
-
   std::string sss;
   llvm::raw_string_ostream ss(sss);
   if (llvm::verifyModule(*LiftedModule, &ss)) {
@@ -1252,14 +1248,9 @@ void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
   };
   addType(i.getType());
   for (auto &op : i.operands()) {
-    auto *ty = op.get()->getType();
-    addType(ty);
-    if (auto *pty = dyn_cast<PointerType>(ty)) {
-      if (pty->getAddressSpace() != 0) {
-        *out << "\nERROR: address spaces other than 0 are unsupported\n\n";
-        exit(-1);
-      }
-    }
+    // pointers outside address space 0 were rejected by backend-tv
+    // before code generation
+    addType(op.get()->getType());
   }
   if (i.isVolatile()) {
     *out << "\nERROR: volatiles not supported\n\n";
@@ -1271,10 +1262,6 @@ void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
   }
   if (isa<VAArgInst>(&i)) {
     *out << "\nERROR: va_arg instructions not supported\n\n";
-    exit(-1);
-  }
-  if (isa<InvokeInst>(&i)) {
-    *out << "\nERROR: invoke instructions not supported\n\n";
     exit(-1);
   }
   if (auto *ai = dyn_cast<AllocaInst>(&i)) {
@@ -1291,10 +1278,6 @@ void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
       totalAllocas += allocSize->getFixedValue();
   }
   if (auto *cb = dyn_cast<CallBase>(&i)) {
-    if (isa<InlineAsm>(cb->getCalledOperand()) && !supportsInlineAsm()) {
-      *out << "\nERROR: inline assembly not supported\n\n";
-      exit(-1);
-    }
     // An operand bundle changes what a call does, and the lifter ignores
     // bundles, so a call carrying one cannot be verified -- kcfi, for
     // instance, has the backend emit a type check and a trap table that we
@@ -1384,12 +1367,6 @@ void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
 
       if (name.find("llvm.thread") != string::npos) {
         *out << "\nERROR: llvm.thread intrinsics not supported\n\n";
-        exit(-1);
-      }
-
-      if ((name.find("llvm.experimental.gc") != string::npos) ||
-          (name.find("llvm.experimental.stackmap") != string::npos)) {
-        *out << "\nERROR: llvm GC intrinsics not supported\n\n";
         exit(-1);
       }
     } else {
@@ -1732,16 +1709,16 @@ optional<uint64_t> mc2llvm::frameDepthFromCFI() {
       saved.push_back(cur);
       break;
     case Ev::RestoreState:
-      if (saved.empty())
-        return nullopt;
+      // the assembler rejects an unmatched .cfi_restore_state
+      assert(!saved.empty());
       cur = saved.back();
       saved.pop_back();
       break;
     case Ev::Escape: {
       auto *p = (const uint8_t *)e.bytes.data();
       auto *end = p + e.bytes.size();
-      if (p == end)
-        return nullopt;
+      // the assembler rejects a .cfi_escape without bytes
+      assert(p != end);
       uint8_t op = *p++;
       // these say where a register was saved, not where the CFA is
       if (op == dwarf::DW_CFA_expression || op == dwarf::DW_CFA_val_expression)

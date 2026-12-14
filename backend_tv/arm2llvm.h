@@ -250,7 +250,6 @@ public:
   static constexpr unsigned AsmSP = 31, AsmZR = 32;
   // the backing register for GPR number idx
   unsigned asmGPR(unsigned idx);
-  bool supportsInlineAsm() const override { return true; }
   std::unique_ptr<mc2llvm> createInlineAsmLifter(
       llvm::Function *fn, std::unique_ptr<llvm::MemoryBuffer> MB,
       std::unordered_map<unsigned, llvm::Instruction *> &lm) override;

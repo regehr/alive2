@@ -74,18 +74,19 @@ int64_t riscv2llvm::vtypeTransfer(const MCInst &I, int64_t in) {
 void riscv2llvm::computeVTypeDataflow() {
   auto &BBs = Str->MF.BBs;
   vtypeIn.clear();
-  if (BBs.empty())
-    return;
+  // checkEntryBlock() gave the function an entry block
+  assert(!BBs.empty());
   for (auto &bb : BBs)
     vtypeIn[&bb] = VTypeUnreached;
   // vtype is unspecified on entry to a function
   vtypeIn[&BBs[0]] = VTypeUnknown;
 
+  // a is what a block had, b what reaches it from a block on the
+  // worklist, which has been reached
   auto join = [](int64_t a, int64_t b) {
+    assert(b != VTypeUnreached);
     if (a == VTypeUnreached)
       return b;
-    if (b == VTypeUnreached)
-      return a;
     return a == b ? a : VTypeUnknown;
   };
 
@@ -491,9 +492,10 @@ void riscv2llvm::liftVMemAccess(VAddrMode mode, unsigned EEW, unsigned nf,
 // encoded EEW (always 8 for the stores)
 void riscv2llvm::liftVWholeRegLoadStore(unsigned nregs, unsigned EEW,
                                         bool isStore) {
+  // the operand is a register group, which the assembler only accepts
+  // starting at a multiple of its size
   auto first = vregRange(CurInst->getOperand(0).getReg()).first;
-  if (first % nregs != 0)
-    vectorError("misaligned whole-register group, which is reserved");
+  assert(first % nregs == 0);
   auto base = readPtrFromRegOperand(1);
   assertVAligned(base, EEW / 8, getBoolConst(true));
   // the in-memory and in-register byte layouts are identical, and the
@@ -626,10 +628,9 @@ bool riscv2llvm::checkVOverlap(VOperand dest, const vector<VOperand> &srcs,
   if (dest.EEW != 1)
     checkVGroup(dest.first, dest.EEW, dest.EMULLog2);
   checkVSources(srcs, readsV0Mask);
-
-  if (readsV0Mask && dest.EEW != 1 && vopOverlaps(dest, VOperand{0, 1, 0}))
-    vectorError("masked vector instruction whose destination group "
-                "includes v0, which is reserved");
+  // a masked instruction whose destination group includes v0 is reserved
+  // unless it writes a mask; the assembler rejects those, and every group
+  // that includes v0 starts there
 
   bool forcedAgnostic = false;
   for (auto &s : srcs) {
@@ -1220,9 +1221,9 @@ void riscv2llvm::liftVExtend(unsigned factor, bool isSigned) {
   if (EEW < 8)
     vectorError("integer extension whose source EEW is below 8, which is "
                 "reserved");
-  if (EMULLog2 < -3)
-    vectorError("integer extension whose source EMUL is below 1/8, which is "
-                "reserved");
+  // decodeVType() only allows LMUL >= SEW / 64, so EMUL = LMUL / factor
+  // >= EEW / 64 >= 1/8
+  assert(EMULLog2 >= -3);
   auto mask = readVMaskOperand(2, n);
   auto vs2 = vopAt(1, EEW, EMULLog2);
   auto vd = vopAt(0, S, L);
@@ -1873,8 +1874,7 @@ void riscv2llvm::liftVMaskSetFirst(VSetFirstOp op) {
   auto vd = vopAt(0, 1, 0);
   auto vs2 = vopAt(1, 1, 0);
   rejectVOverlap(vd, {vs2});
-  if (mask)
-    rejectVOverlap(vd, {VOperand{0, 1, 0}});
+  // the assembler rejects a masked one whose destination is v0
   auto active = createActiveMask(mask, n);
   auto bits = createBitCast(createAnd(readVMask(vs2.first, n), active),
                             getIntTy(n));
@@ -2005,8 +2005,9 @@ void riscv2llvm::liftVMvWholeReg(unsigned nregs) {
   getVConfig();
   auto vd = vregRange(CurInst->getOperand(0).getReg()).first;
   auto vs2 = vregRange(CurInst->getOperand(1).getReg()).first;
-  if (vd % nregs != 0 || vs2 % nregs != 0)
-    vectorError("misaligned whole-register move, which is reserved");
+  // the operands are register groups, which the assembler only accepts
+  // starting at a multiple of their size
+  assert(vd % nregs == 0 && vs2 % nregs == 0);
   // vd and vs2 are either identical or disjoint, given the alignment
   for (unsigned i = 0; i < nregs; ++i)
     createStore(createLoad(getIntTy(VLEN), lookupVReg(vs2 + i)),

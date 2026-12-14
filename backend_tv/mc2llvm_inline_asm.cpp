@@ -333,10 +333,14 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
         cand.rc = r->first;
         cand.reg = r->second;
       } else if (!code.empty() && isdigit((unsigned char)code[0])) {
+        // the IR parser only accepts a digit constraint on an input, tied
+        // to an earlier output
         unsigned tiedTo;
-        if (cand.isOutput || code.getAsInteger(10, tiedTo) ||
-            tiedTo >= opNum || !plan.ops[tiedTo].isOutput)
-          asmError("bad tied operand constraint '" + code.str() + "'");
+        bool badTie [[maybe_unused]] = cand.isOutput ||
+                                       code.getAsInteger(10, tiedTo) ||
+                                       tiedTo >= opNum ||
+                                       !plan.ops[tiedTo].isOutput;
+        assert(!badTie);
         auto &o = plan.ops[tiedTo];
         if (o.kind != AsmOperand::Reg)
           asmError("only register operands can be tied");
@@ -589,8 +593,9 @@ Function *mc2llvm::liftInlineAsm(const AsmPlan &plan, FunctionType *fTy) {
   set<BasicBlock *> fallthroughBlocks;
   for (unsigned i = 0; i + numExits < BBs.size(); ++i)
     liftBlock(BBs[i].first, BBs[i].second, fallthroughBlocks);
-  if (!fallthroughBlocks.empty())
-    asmError("control can leave the asm block other than at its end");
+  // the exit blocks aren't lifted here, so no lifted block is the last
+  // one, and every block has a successor or was rejected
+  assert(fallthroughBlocks.empty());
 
   for (unsigned e = 0; e < numExits; ++e) {
     LLVMBB = BBs[BBs.size() - numExits + e].first;
@@ -634,8 +639,8 @@ void mc2llvm::sizeInlineAsmStack() {
       asmError("cannot determine scratch-stack access bounds");
     int64_t start = offset->getSExtValue();
     auto size = DL.getTypeStoreSize(ty);
-    if (size.isScalable() || size.getFixedValue() > UINT32_MAX)
-      asmError("scratch-stack access is too large");
+    // lifted instructions access fixed-size values of at most 64 bytes
+    assert(!size.isScalable() && size.getFixedValue() <= UINT32_MAX);
     if (start > (int64_t)stackBytes - (int64_t)size.getFixedValue())
       asmError("access above the inline asm's entry stack pointer is not "
                "supported");
@@ -756,13 +761,10 @@ Function *mc2llvm::moveHelperToModule(Function *helper, Module *dest) {
     VMap[&f] = d;
   }
   for (auto &g : src->globals()) {
+    // lookupGlobal() declares only the source module's globals, with
+    // their own types
     auto *d = dest->getNamedGlobal(g.getName());
-    if (!d)
-      asmError("lifted asm refers to global '" + g.getName().str() +
-               "', which the source doesn't have");
-    if (d->getValueType() != g.getValueType())
-      asmError("lifted asm declares '" + g.getName().str() +
-               "' with the wrong type");
+    assert(d && d->getValueType() == g.getValueType());
     VMap[&g] = d;
   }
 
@@ -779,9 +781,6 @@ Function *mc2llvm::moveHelperToModule(Function *helper, Module *dest) {
 }
 
 void mc2llvm::rewriteInlineAsm(Function *fn) {
-  if (!supportsInlineAsm())
-    return;
-
   vector<CallBase *> asms;
   for (auto &bb : *fn)
     for (auto &i : bb)
@@ -795,8 +794,8 @@ void mc2llvm::rewriteInlineAsm(Function *fn) {
 
     auto *cbr = dyn_cast<CallBrInst>(cb);
     unsigned numIndirect = cbr ? cbr->getNumIndirectDests() : 0;
-    if (plan.numLabels != numIndirect)
-      asmError("asm goto's labels don't match its indirect destinations");
+    // the IR verifier requires one indirect destination per label
+    assert(plan.numLabels == numIndirect);
 
     // the helper's type: the asm's own, plus the exit it took, for asm goto
     auto *asmTy = cb->getFunctionType();

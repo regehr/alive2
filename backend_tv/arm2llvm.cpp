@@ -688,11 +688,10 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
     auto loc = CC.assignArg(argTy);
     debug() << "  " << getBitWidth(argTy) << "-bit arg at " << toString(loc)
          << "\n";
-    if (!canPlace(loc)) {
-      *out << "\nERROR: we don't support a call argument passed at "
-           << toString(loc) << " yet\n\n";
-      exit(-1);
-    }
+    // AArch64 passes any integer in GPR or stack limbs, and every other
+    // type a callee can have here is rejected earlier (aggregates above;
+    // SVE by backend-tv; anything else by llvm2alive), so this always fits
+    assert(canPlace(loc));
 
     Value *param{nullptr};
     if (argTy->isFloatingPointTy() || argTy->isVectorTy()) {

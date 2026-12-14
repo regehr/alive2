@@ -138,7 +138,9 @@ void riscv2llvm::liftLUI() {
     auto amt = getUnsignedIntConst(12, 64);
     auto immShifted = createRawShl(imm, amt);
     updateOutputReg(immShifted);
-  } else if (op1.isExpr()) {
+  } else {
+    // the assembler gives lui only an immediate or an expression
+    assert(op1.isExpr());
     auto expr = op1.getExpr();
     auto rvExpr = dyn_cast<MCSpecifierExpr>(expr);
     assert(rvExpr);
@@ -156,9 +158,6 @@ void riscv2llvm::liftLUI() {
            << "\n";
       exit(-1);
     }
-  } else {
-    *out << "unhandled lui case\n";
-    exit(-1);
   }
 }
 

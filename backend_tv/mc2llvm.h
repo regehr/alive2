@@ -448,12 +448,6 @@ public:
     return llvm::CallInst::Create(sadd_decl, {a, b}, nextName(), LLVMBB);
   }
 
-  llvm::CallInst *createUSubOverflow(llvm::Value *a, llvm::Value *b) {
-    auto usub_decl = llvm::Intrinsic::getOrInsertDeclaration(
-        LiftedModule, llvm::Intrinsic::usub_with_overflow, a->getType());
-    return llvm::CallInst::Create(usub_decl, {a, b}, nextName(), LLVMBB);
-  }
-
   llvm::CallInst *createUAddOverflow(llvm::Value *a, llvm::Value *b) {
     auto uadd_decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::uadd_with_overflow, a->getType());
@@ -488,14 +482,6 @@ public:
     auto decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::ctpop, v->getType());
     return llvm::CallInst::Create(decl, {v}, nextName(), LLVMBB);
-  }
-
-  llvm::CastInst *createConvertFPToSI(llvm::Value *v, llvm::Type *ty) {
-    return new llvm::FPToSIInst(v, ty, nextName(), LLVMBB);
-  }
-
-  llvm::CastInst *createConvertFPToUI(llvm::Value *v, llvm::Type *ty) {
-    return new llvm::FPToUIInst(v, ty, nextName(), LLVMBB);
   }
 
   llvm::CastInst *createPtrToInt(llvm::Value *v, llvm::Type *ty) {
@@ -1205,8 +1191,7 @@ public:
   // their values as it begins
   std::vector<AsmCheckedReg> asmChecked;
 
-  // replace every inline asm call in fn with lifted code; does nothing
-  // unless supportsInlineAsm()
+  // replace every inline asm call in fn with lifted code
   void rewriteInlineAsm(llvm::Function *fn);
   AsmPlan planInlineAsm(llvm::CallBase &CI);
   llvm::Function *liftInlineAsm(const AsmPlan &plan, llvm::FunctionType *fTy);
@@ -1218,36 +1203,28 @@ public:
   void rejectNumericPCRelOperands();
 
   /*
-   * can this backend lift inline asm found in the source function? if
-   * so, it implements the hooks below
+   * hooks for lifting inline asm found in the source function
    */
-  virtual bool supportsInlineAsm() const { return false; }
   // a fresh lifter for this ISA, to lift the text of one asm block
   virtual std::unique_ptr<mc2llvm>
   createInlineAsmLifter(llvm::Function *fn,
                         std::unique_ptr<llvm::MemoryBuffer> MB,
-                        std::unordered_map<unsigned, llvm::Instruction *> &lm) {
-    asmError("not supported on this target");
-  }
+                        std::unordered_map<unsigned, llvm::Instruction *> &lm) = 0;
   // a register name, as constraints and asm text spell it
-  virtual std::optional<AsmReg> parseAsmRegName(llvm::StringRef name) {
-    return std::nullopt;
-  }
+  virtual std::optional<AsmReg> parseAsmRegName(llvm::StringRef name) = 0;
   // exit unless an operand (or, if isClobber, a clobber) may name r. for
   // a clobber, return whether the asm may then modify r; a clobber of a
   // register that llc reserves, and so ignores, leaves it checked
-  virtual bool vetAsmFixedReg(AsmReg r, bool isClobber) { return true; }
+  virtual bool vetAsmFixedReg(AsmReg r, bool isClobber) = 0;
   // a clobber that isn't a register, and that we don't need to model
-  virtual bool isIgnoredAsmClobber(llvm::StringRef name) { return false; }
+  virtual bool isIgnoredAsmClobber(llvm::StringRef name) = 0;
   // the registers of class rc that we may hand out, in the order we
   // prefer them
-  virtual std::vector<unsigned> asmRegPool(unsigned rc) { return {}; }
+  virtual std::vector<unsigned> asmRegPool(unsigned rc) = 0;
   // understand constraint code `code`, other than the generic ones
   // ({reg}, a digit, m, i, n), filling in op's kind and, for a register,
   // its class and range; or return false
-  virtual bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) {
-    return false;
-  }
+  virtual bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) = 0;
   // the immediate after constraint-specific extension, or no value if v
   // doesn't fit. Both supported targets use ZeroOrOneBooleanContent;
   // generic immediates other than i1 use sign extension.
@@ -1257,22 +1234,20 @@ public:
   }
   // how many registers of class rc a value of type ty occupies, or 0 if
   // it can't go in that class
-  virtual unsigned asmGroupSize(unsigned rc, llvm::Type *ty) { return 0; }
+  virtual unsigned asmGroupSize(unsigned rc, llvm::Type *ty) = 0;
   // how operand op is printed with modifier mod (0 for none), following
   // the backend's AsmPrinter
-  virtual std::string printAsmOperand(const AsmOperand &op, char mod) {
-    asmError("operands are not supported");
-  }
+  virtual std::string printAsmOperand(const AsmOperand &op, char mod) = 0;
   // create the architectural state, with unknown values, except for
   // registers that are always the same, such as a zero register
-  virtual void createAsmMachineState() {}
+  virtual void createAsmMachineState() = 0;
   // place an input register operand's value, or a memory operand's
   // address
-  virtual void writeAsmInput(const AsmOperand &op, llvm::Value *v) {}
+  virtual void writeAsmInput(const AsmOperand &op, llvm::Value *v) = 0;
   // the registers that asm must preserve unless it declares them
-  virtual std::vector<AsmCheckedReg> asmPreservedRegs() { return {}; }
+  virtual std::vector<AsmCheckedReg> asmPreservedRegs() = 0;
   // the value of a direct output, as the asm leaves it
-  virtual llvm::Value *readAsmOutput(const AsmOperand &op) { return nullptr; }
+  virtual llvm::Value *readAsmOutput(const AsmOperand &op) = 0;
   /*
    * which calling convention CCAssigner should model for this backend
    */

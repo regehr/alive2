@@ -217,24 +217,23 @@ private:
   }
 
   // does data in this section end up in memory? debug info, .comment,
-  // and the like don't, so their bytes and labels are skipped
+  // and the like don't, so their bytes and labels are skipped. both
+  // targets are ELF
   bool isAllocated(const llvm::MCSection *sec) {
     if (!sec)
       return false;
-    if (getContext().getObjectFileType() == llvm::MCContext::IsELF)
-      return static_cast<const llvm::MCSectionELF *>(sec)->getFlags() &
-             llvm::ELF::SHF_ALLOC;
-    return !sec->getName().starts_with(".debug");
+    assert(getContext().getObjectFileType() == llvm::MCContext::IsELF);
+    return static_cast<const llvm::MCSectionELF *>(sec)->getFlags() &
+           llvm::ELF::SHF_ALLOC;
   }
 
   bool isReadOnly(const llvm::MCSection *sec) {
     auto name = sec->getName();
     if (name.starts_with(".data.rel.ro"))
       return true;
-    if (getContext().getObjectFileType() == llvm::MCContext::IsELF)
-      return !(static_cast<const llvm::MCSectionELF *>(sec)->getFlags() &
-               llvm::ELF::SHF_WRITE);
-    return sec->isText() || name.starts_with(".rodata");
+    assert(getContext().getObjectFileType() == llvm::MCContext::IsELF);
+    return !(static_cast<const llvm::MCSectionELF *>(sec)->getFlags() &
+             llvm::ELF::SHF_WRITE);
   }
 
   bool collectingData() {
@@ -365,11 +364,6 @@ public:
     return true;
   }
 
-  virtual void emitSymbolDesc(llvm::MCSymbol *Symbol,
-                              unsigned DescValue) override {
-    debug() << "[emitSymbolDesc '" << Symbol->getName().str() << "']\n";
-  }
-
   virtual void emitCommonSymbol(llvm::MCSymbol *Symbol, uint64_t Size,
                                 llvm::Align ByteAlignment) override;
 
@@ -377,13 +371,6 @@ public:
 
   virtual void emitFill(const llvm::MCExpr &NumBytes, uint64_t FillValue,
                         llvm::SMLoc Loc) override;
-
-  virtual void emitZerofill(llvm::MCSection *Section,
-                            llvm::MCSymbol *Symbol = nullptr, uint64_t Size = 0,
-                            llvm::Align ByteAlignment = llvm::Align(1),
-                            llvm::SMLoc Loc = llvm::SMLoc()) override {
-    debug() << "[emitZerofill " << Size << " bytes]\n";
-  }
 
   virtual void emitELFSize(llvm::MCSymbol *Symbol,
                            const llvm::MCExpr *Value) override {

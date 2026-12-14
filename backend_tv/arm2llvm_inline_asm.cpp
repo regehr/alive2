@@ -318,7 +318,8 @@ string arm2llvm::printAsmOperand(const AsmOperand &op, char mod) {
     break;
   case AsmOperand::CondCode:
   case AsmOperand::Label:
-    break;
+    // planInlineAsm() prints labels itself and rejects condition codes
+    llvm_unreachable("printAsmOperand(): a label or condition code");
   }
   asmError(string("unsupported operand modifier '") + mod + "'");
 }
