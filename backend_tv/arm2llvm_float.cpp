@@ -665,6 +665,85 @@ void arm2llvm::lift_fcvtxn() {
   updateOutputReg(armConvertRoundOdd(v, getFPType(32)));
 }
 
+/*
+ * FCVTL{2}, FCVTN{2}, and FCVTXN{2}: FPConvert on each element, as in
+ * lift_fcvt_4() and lift_fcvtxn(). FCVTL reads Vpart[n, part], where part
+ * 1 (FCVTL2) is the upper 64 bits; FCVTN and FCVTXN write Vpart[d, part],
+ * where part 0 zeroes the upper 64 bits and part 1 (the "2" forms, whose
+ * Vd is tied) keeps the lower 64 bits. 16-bit elements are IEEE half,
+ * since we assume FPCR.AHP is clear
+ */
+void arm2llvm::lift_fcvt_vec(unsigned opcode) {
+  unsigned srcBits, dstBits;
+  bool part1 = false, roundOdd = false;
+  switch (opcode) {
+  case AArch64::FCVTLv8i16:
+    part1 = true;
+    [[fallthrough]];
+  case AArch64::FCVTLv4i16:
+    srcBits = 16;
+    dstBits = 32;
+    break;
+  case AArch64::FCVTLv4i32:
+    part1 = true;
+    [[fallthrough]];
+  case AArch64::FCVTLv2i32:
+    srcBits = 32;
+    dstBits = 64;
+    break;
+  case AArch64::FCVTNv8i16:
+    part1 = true;
+    [[fallthrough]];
+  case AArch64::FCVTNv4i16:
+    srcBits = 32;
+    dstBits = 16;
+    break;
+  case AArch64::FCVTNv4i32:
+    part1 = true;
+    [[fallthrough]];
+  case AArch64::FCVTNv2i32:
+    srcBits = 64;
+    dstBits = 32;
+    break;
+  case AArch64::FCVTXNv4f32:
+    part1 = true;
+    [[fallthrough]];
+  case AArch64::FCVTXNv2f32:
+    srcBits = 64;
+    dstBits = 32;
+    roundOdd = true;
+    break;
+  default:
+    llvm_unreachable("lift_fcvt_vec(): unexpected opcode");
+  }
+
+  bool widen = dstBits > srcBits;
+  // the narrowing "2" forms are tied: Vd is operand 1 as well as 0
+  unsigned srcIdx = (!widen && part1) ? 2 : 1;
+  // the 64 bits of input that are converted
+  unsigned n = widen ? 64 / srcBits : 128 / srcBits;
+  // FCVTL2 reads the upper half of a Q register, FCVTL a D register
+  Value *src = readFromVecOperand(srcIdx, srcBits, (widen && part1) ? 2 * n : n,
+                                  widen && part1, /*isFP=*/true);
+  auto *dstTy = getVecTy(dstBits, n, /*isFP=*/true);
+
+  Value *res;
+  if (roundOdd) {
+    res = armConvertRoundOdd(src, dstTy);
+  } else {
+    // rounded with FPCR's rounding mode, which we assume is RNE
+    res = widen ? createFPExt(src, dstTy) : createFPTrunc(src, dstTy);
+    res = createSelect(createIsFPClass(src, fcNan), armConvertNaN(src, dstTy),
+                       res);
+  }
+
+  if (!widen && part1) {
+    auto *dst = createBitCast(readFromOperand(0), getVecTy(64, 2));
+    res = createInsertElement(dst, createBitCast(res, getIntTy(64)), 1);
+  }
+  updateOutputReg(res);
+}
+
 namespace {
 
 // how an FCVT<r>{S,U} instruction rounds before converting

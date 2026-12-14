@@ -1501,7 +1501,7 @@ void mc2llvm::checkSupport(Function *srcFn) {
   // walk the whole signature at once: where an argument lands depends on
   // what the arguments before it consumed, and on this target's return
   // convention. see backend_tv/abi.h
-  CCAssigner CC(ccTarget(), DL, srcFn->getReturnType());
+  auto CC = newCC(srcFn->getReturnType());
 
   for (auto &arg : srcFn->args()) {
     // backend-specific checks go here

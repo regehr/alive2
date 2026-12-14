@@ -94,7 +94,11 @@ class CCAssigner {
 public:
   enum class Target { AArch64, RISCV64 };
 
-  CCAssigner(Target target, const llvm::DataLayout &DL, llvm::Type *retTy);
+  // rvvBF16: RV64 only, whether the function has Zvfbfmin, which makes
+  // vectors of bfloat legal types that are passed in RVV register groups
+  // like any other vector. without it, llc splits them into scalars
+  CCAssigner(Target target, const llvm::DataLayout &DL, llvm::Type *retTy,
+             bool rvvBF16 = false);
 
   const ArgLoc &retLoc() const {
     return ret;
@@ -120,6 +124,7 @@ public:
 private:
   Target target;
   const llvm::DataLayout &DL;
+  bool rvvBF16;
   unsigned nextGPR{0};
   unsigned nextVec{0};
   // RV64: which of v8-v23 hold vector arguments so far; bit i is v(8 + i)

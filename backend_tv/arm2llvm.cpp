@@ -1491,13 +1491,16 @@ void arm2llvm::checkShortVectorTy(FixedVectorType *Ty) {
   unsigned Width = 0;
   if (auto *IntTy = dyn_cast<IntegerType>(EltTy))
     Width = IntTy->getBitWidth();
+  else if (EltTy->isHalfTy() || EltTy->isBFloatTy())
+    Width = 16;
   else if (EltTy->isFloatTy())
     Width = 32;
   else if (EltTy->isDoubleTy())
     Width = 64;
   if (Width != 8 && Width != 16 && Width != 32 && Width != 64) {
-    *out << "\nERROR: Only vectors of i8, i16, i32, i64, float, and double "
-            "are supported in parameters and return values for now\n\n";
+    *out << "\nERROR: Only vectors of i8, i16, i32, i64, half, bfloat, "
+            "float, and double are supported in parameters and return values "
+            "for now\n\n";
     exit(-1);
   }
   auto VecSize = (Ty->getNumElements() * Width) / 8;

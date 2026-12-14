@@ -1283,6 +1283,14 @@ public:
    * which calling convention CCAssigner should model for this backend
    */
   virtual CCAssigner::Target ccTarget() const = 0;
+  // whether vectors of bfloat are legal RVV types (Zvfbfmin); see
+  // CCAssigner
+  virtual bool ccRVVBF16() const {
+    return false;
+  }
+  CCAssigner newCC(llvm::Type *retTy) const {
+    return CCAssigner(ccTarget(), DL, retTy, ccRVVBF16());
+  }
   /*
    * return an unconditional direct branch opcode, it should take a
    * single argument: the target BB

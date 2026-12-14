@@ -180,7 +180,7 @@ unsigned riscv2llvm::asmGroupSize(unsigned rc, Type *ty) {
   // same sizing the calling convention uses
   if (!ty->isVectorTy())
     return 0;
-  auto loc = CCAssigner(CCAssigner::Target::RISCV64, DL, Type::getVoidTy(Ctx))
+  auto loc = newCC(Type::getVoidTy(Ctx))
                  .assignArg(ty);
   return loc.kind == ArgLoc::VectorGroup ? loc.limbs.size() : 0;
 }

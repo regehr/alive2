@@ -246,20 +246,24 @@ optional<int64_t> arm2llvm::asmImmediate(StringRef code, ConstantInt *v) {
 unsigned arm2llvm::asmGroupSize(unsigned rc, Type *ty) {
   if (ty->isScalableTy())
     return 0;
-  // a float or double can go in a GPR too, as its bits
+  auto isSupportedFP = [](Type *t) {
+    return t->isHalfTy() || t->isBFloatTy() || t->isFloatTy() ||
+           t->isDoubleTy();
+  };
+  // an FP scalar can go in a GPR too, as its bits
   if (rc == AsmGPR)
-    return ty->isPointerTy() || ty->isFloatTy() || ty->isDoubleTy() ||
+    return ty->isPointerTy() || isSupportedFP(ty) ||
                    (ty->isIntegerTy() && ty->getIntegerBitWidth() <= 64)
                ? 1
                : 0;
-  // FP/SIMD: 16, 32, 64, or 128 bits, but not half, which the lifter
-  // doesn't support, and not a vector of i1
+  // FP/SIMD: 16, 32, 64, or 128 bits, but not fp128 and friends, which the
+  // lifter doesn't support, and not a vector of i1
   if (ty->isFloatingPointTy())
-    return ty->isFloatTy() || ty->isDoubleTy() ? 1 : 0;
+    return isSupportedFP(ty) ? 1 : 0;
   if (auto *vty = dyn_cast<VectorType>(ty)) {
     auto *elt = vty->getElementType();
     if (elt->isPointerTy() || elt->isIntegerTy(1) ||
-        (elt->isFloatingPointTy() && !elt->isFloatTy() && !elt->isDoubleTy()))
+        (elt->isFloatingPointTy() && !isSupportedFP(elt)))
       return 0;
   } else if (!ty->isIntegerTy()) {
     return 0;

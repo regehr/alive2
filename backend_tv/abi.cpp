@@ -45,8 +45,9 @@ bool canPlace(const ArgLoc &loc) {
   return loc.kind != ArgLoc::Unsupported && loc.kind != ArgLoc::Indirect;
 }
 
-CCAssigner::CCAssigner(Target target, const DataLayout &DL, Type *retTy)
-    : target{target}, DL{DL} {
+CCAssigner::CCAssigner(Target target, const DataLayout &DL, Type *retTy,
+                       bool rvvBF16)
+    : target{target}, DL{DL}, rvvBF16{rvvBF16} {
   ret = assignRet(retTy);
   /*
    * RV64 returns anything wider than two registers through a buffer the
@@ -197,8 +198,9 @@ ArgLoc CCAssigner::assignRVVGroup(VectorType *ty, bool isRet) {
   }
 
   // f16 vectors are legal types under Zvfhmin, which RVA23U64 includes;
-  // bfloat ones would need Zvfbfmin
-  bool eltOK = eltTy->isHalfTy() || eltTy->isFloatTy() || eltTy->isDoubleTy();
+  // bfloat ones need Zvfbfmin
+  bool eltOK = eltTy->isHalfTy() || eltTy->isFloatTy() ||
+               eltTy->isDoubleTy() || (rvvBF16 && eltTy->isBFloatTy());
   if (auto *intTy = dyn_cast<IntegerType>(eltTy)) {
     unsigned w = intTy->getBitWidth();
     eltOK = w == 8 || w == 16 || w == 32 || w == 64;

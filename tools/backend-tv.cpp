@@ -24,6 +24,7 @@
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IRReader/IRReader.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/MCTargetOptionsCommandFlags.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -307,6 +308,18 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   // Some types also crash llc, so they must be caught before codegen,
   // which runs before the lifter's own checks.
   {
+    // without Zvfbfmin, llc aborts on scalable vectors of bfloat too
+    bool rvvBF16 = false;
+    if (opt_backend == "riscv64") {
+      string Error;
+      const auto *Targ = llvm::TargetRegistry::lookupTarget(DefaultTT, Error);
+      if (Targ) {
+        unique_ptr<llvm::MCSubtargetInfo> STI(Targ->createMCSubtargetInfo(
+            DefaultTT, lifter::effectiveCPU(*srcFn, DefaultCPU),
+            lifter::effectiveFeatures(*srcFn, DefaultFeatures)));
+        rvvBF16 = STI->checkFeatures("+zvfbfmin");
+      }
+    }
     std::function<const char *(llvm::Type *)> badType =
         [&](llvm::Type *T) -> const char * {
       if (auto *PT = llvm::dyn_cast<llvm::PointerType>(T))
@@ -314,7 +327,8 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
                    ? "pointers in non-zero address spaces not supported"
                    : nullptr;
       // RVV with RVA23U64 has no legal scalable vectors of these, and llc
-      // aborts trying to scalarize them. This includes vectors that only
+      // aborts trying to scalarize them. bfloat ones are legal with
+      // Zvfbfmin. This includes vectors that only
       // appear inside an aggregate, such as a struct that is just loaded
       // and stored. With -asm-input there is no codegen to protect.
       if (auto *SVT = llvm::dyn_cast<llvm::ScalableVectorType>(T);
@@ -326,11 +340,15 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
           if (W != 1 && W != 8 && W != 16 && W != 32 && W != 64)
             return "scalable vectors of integers other than i1, i8, i16, "
                    "i32, and i64 are not supported";
-        } else if (Elt->isFloatingPointTy() && !Elt->isHalfTy() &&
-                   !Elt->isFloatTy() && !Elt->isDoubleTy()) {
+        } else if (Elt->isBFloatTy() && !rvvBF16) {
           // same wording as the lifter's checkVectorElt()
-          return "only vectors of integers, half, float, and double are "
-                 "supported";
+          return "vectors of bfloat need Zvfbfmin, which RVA23U64 does not "
+                 "include";
+        } else if (Elt->isFloatingPointTy() && !Elt->isHalfTy() &&
+                   !Elt->isBFloatTy() && !Elt->isFloatTy() &&
+                   !Elt->isDoubleTy()) {
+          return "only vectors of integers, half, bfloat, float, and double "
+                 "are supported";
         }
       }
       if (auto *ST = llvm::dyn_cast<llvm::StructType>(T); ST && ST->isOpaque())

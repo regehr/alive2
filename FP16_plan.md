@@ -11,11 +11,16 @@ backend-tv.
   works at any width, the `F*_H` register views are wired up, and the
   Zvfhmin conversions lift. Scalar `bfloat` at RVA23 (promoted to f32,
   with the `__trunc{s,d}fbf2` libcalls) works as of 2026-12-14. Missing:
-  Zfbfmin, vector `bfloat`, and vector `half` arithmetic (Zvfh).
+  Zfbfmin, vector `bfloat` instructions, and vector `half` arithmetic (Zvfh).
+  Vector `bfloat` arguments, returns, loads and stores work with
+  `+zvfbfmin` (2026-12-14).
 - **AArch64:** as of 2026-12-14, scalar `half` and `bfloat` work at
   default features (arguments, returns, calls, conversions, compares,
   loads and stores, and promoted arithmetic; `half` `fadd` times out).
-  Vectors of either are still rejected (`checkShortVectorTy`).
+  As of 2026-12-14, so do 4- and 8-element vectors of them (arguments,
+  returns, calls, loads, stores, lane moves, conversions, and inline asm).
+  Vector arithmetic is promoted to f32 lanes and usually times out at 4
+  lanes; vector `fdiv` needs `FDIVv4f32`, which isn't lifted.
 - **Done (2026-12-14):** per-function `"target-cpu"`/`"target-features"`
   now reach the MC asm parser (the old GAPS 3.A.1), so `+fullfp16` and
   `+bf16` code parses on AArch64.
@@ -42,17 +47,19 @@ What llc emits for some small samples:
   - Add `isBFloatTy` to `getBitWidth`, and allow 16 in `getZeroFPVec`.
   - Only BF16 instructions and ABI-typed values need to ask for `bfloat`
     explicitly.
-- [ ] **Type gating.** Relax these checks step by step, as each piece
-      starts working:
-  - `arm2llvm::checkTypeSupport` (done for scalars, 2026-12-14)
-  - `arm2llvm::checkShortVectorTy` (add `half`/`bfloat` elements)
-  - the AArch64 inline-asm type checks (`arm2llvm_inline_asm.cpp:~252-263`)
-  - `riscv2llvm::checkTypeSupport` (done for scalar `bfloat`) and
-    `checkVectorElt`
-  - `badType` in `tools/backend-tv.cpp:~286`
-
-  On RV64, `bfloat` vectors without Zvfbfmin should stay rejected, because
-  llc splits them into scalars and returns them through memory.
+- [x] **Type gating.** Done 2026-12-14.
+  - `arm2llvm::checkTypeSupport` and `checkShortVectorTy` accept `half`
+    and `bfloat`, scalar and vector.
+  - AArch64 inline asm (`asmGroupSize`) accepts 16-bit FP scalars in `r`
+    and `w`, and vectors of them in `w`, as llc does.
+  - RV64: `checkVectorElt` (now a member), a new `checkRetSupport`, and
+    `badType` accept `bfloat` vectors only when the function has Zvfbfmin
+    (`STI->checkFeatures("+zvfbfmin")`), and otherwise reject them with
+    "vectors of bfloat need Zvfbfmin". `CCAssigner` takes a matching
+    `rvvBF16` flag (via `mc2llvm::newCC()`), since only with Zvfbfmin are
+    they passed in RVV register groups. `readVectorRet` now bitcasts to
+    the IR element type instead of `getVecTy(16, …, isFP)`, which meant
+    `half`.
 - [x] **ABI model.** `CCAssigner` (`abi.cpp`) handles scalar 16-bit FP
       types; abi-difftest agrees with llc on both targets (2026-12-14). The
       script doesn't generate vector types at all, so vector elements are
@@ -91,10 +98,10 @@ What llc emits for some small samples:
 
 ### AArch64
 
-- [ ] Arguments, returns and call results for 16-bit scalars and for
+- [x] Arguments, returns and call results for 16-bit scalars and for
       `<4/8 x half|bfloat>` (`arm2llvm.cpp`: function entry, `doReturn`,
-      call lowering). Scalars done 2026-12-14: the existing code was
-      already width-generic, and `tests/arm-tv/{half,bfloat}` cover it.
+      call lowering). Done 2026-12-14: the existing code was already
+      width-generic, and `tests/arm-tv/{half,bfloat}` (`vec-*`) cover it.
   - Read the low 16 bits of Q *n*.
   - For a stack argument, load an i16 from its 8-byte slot.
   - For a call result, store only 16 bits and leave the rest of Q unknown.
@@ -103,7 +110,8 @@ What llc emits for some small samples:
       leaves the rest of the register unspecified.
 - [ ] `readFromVecOperand` and `getIndexedFPElement` take an FP-format
       argument for 16-bit lanes.
-- [ ] Inline asm: allow 16-bit FP with the `w` constraint.
+- [x] Inline asm: allow 16-bit FP with the `w` constraint (and `r`).
+      Done 2026-12-14 (`tests/arm-tv/inline-asm/{half,bfloat}-*`).
 - [ ] Decide how to model FPCR.FZ16, and FPCR.AH if any BF16 instruction
       depends on it. Probably assume the defaults, as is already done for
       rounding (RNE).
@@ -113,6 +121,7 @@ What llc emits for some small samples:
     and `armConvertRoundOdd` in `arm2llvm_float.cpp`, from the ASL with
     FPCR.DN/AH/AHP/FZ/FZ16 clear. Lifting to plain LLVM FP operations gave
     nondeterministic NaNs and false alarms (`tests/arm-tv/bfloat/fadd`).
+  - Vector FCVTL/FCVTN/FCVTXN use the same helpers (2026-12-14).
   - Still LLVM-style NaNs: the FMADD family (`FPMulAdd`: the addend is
     checked first, and 0 * inf + qNaN gives the default NaN), FRINT*,
     and all vector FP arithmetic.
@@ -124,23 +133,31 @@ What llc emits for some small samples:
       instruction.
 - [ ] Copy the `half` ABI tests (`half-gpr-*`, `nanbox-*-half*`) for
       `bfloat`.
-- [ ] Vector `bfloat`: allow it only where Zvfbfmin makes it legal, and
-      reject it with a clear error otherwise.
+- [x] Vector `bfloat`: allow it only where Zvfbfmin makes it legal, and
+      reject it with a clear error otherwise. Done 2026-12-14
+      (`tests/riscv-tv/bfloat/vec-*`).
 
 ## Phase 2: Instructions
 
 ### AArch64, default features (reachable as soon as Phase 1 is done)
 
-- [ ] `FCVTL`/`FCVTL2`/`FCVTN`/`FCVTN2` for `4h`/`8h` (vector `fpext` and
-      `fptrunc`; also listed as missing in GAPS 3.C)
-- [ ] `SHLL`/`SHLL2`, used to widen `bfloat`
+- [x] `FCVTL`/`FCVTL2`/`FCVTN`/`FCVTN2` for `4h`/`8h`, and for `2s`/`4s`,
+      which were missing too. Done 2026-12-14 (`lift_fcvt_vec`,
+      `tests/arm-tv/fp/fcvt-vec`). Only the single-instruction forms fit in
+      the lit time budget: a 4-lane `fpext <8 x half>` to memory, or a
+      two-step `fptrunc <4 x double> to <4 x half>`, times out at 60 s.
+- [x] `SHLL`/`SHLL2`, used to widen `bfloat`: already lifted
+      (`tests/arm-tv/bfloat/vec-fpext-v4`).
 - [x] `lift_fcvt_3` (`arm2llvm_float.cpp`), which is still a TODO. Removed
       2026-12-14: the H forms of FCVT now go through `lift_fcvt_4`.
 - [x] Scalar `FCVTXN` (round to odd), which llc uses for `fptrunc double to
       bfloat` and `sitofp to bfloat`. Done 2026-12-14. This needed an Alive2
       fix: `llvm.fptrunc.round` ignored its rounding mode
       (`tests/alive-tv/fp/fptrunc-round-towardzero*`).
-- [ ] Vector `FCVTXN`/`FCVTXN2`.
+- [x] Vector `FCVTXN`/`FCVTXN2`. Done 2026-12-14, in `lift_fcvt_vec`.
+      Verified by hand but too slow for lit: llc's
+      `fptrunc <2 x double> to <2 x bfloat>` takes over 60 s (passes with
+      `-smt-to=300000`), and an asm-input variant using `fcvtxn2` takes 52 s.
 - [ ] H-register loads, stores and lane moves, wherever probes show them
       missing
 

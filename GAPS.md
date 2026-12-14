@@ -108,12 +108,13 @@ by how much they matter for verifying code that `llc` actually emits.
 - **Pass-by-reference:** `byval` is rejected; `sret` on the source function is
   rejected (by Alive2's own IR translation).
 - **Varargs:** definitions and calls are rejected, as is `va_arg`.
-- **FP types:** `fp128` is rejected on both targets. AArch64 accepts scalar
-  `half` and `bfloat` but not vectors of them. RV64 accepts scalar `half`
-  (see 2.B) and scalar `bfloat`: at
+- **FP types:** `fp128` is rejected on both targets. AArch64 accepts `half`
+  and `bfloat`, scalar and in 8- and 16-byte vectors. RV64 accepts scalar
+  `half` (see 2.B) and scalar `bfloat`: at
   RVA23U64, llc promotes `bfloat` to f32 and calls `__truncsfbf2` or
   `__truncdfbf2` for `fptrunc`, which are modeled on compiler-rt. Vectors of
-  `bfloat` are still rejected on RV64.
+  `bfloat` are rejected on RV64 unless the function has Zvfbfmin (through
+  `"target-features"`): without it llc splits them into scalars.
 - **Vectors of pointers** are rejected on both targets, so `masked.gather` and
   `masked.scatter` can't be verified.
 - **Stack arguments:** incoming stack arguments capped at 32 slots (256 bytes,
@@ -285,7 +286,7 @@ tag ignores the offset, so a carry mismatch between `%hi(sym)` and
   - fixed vectors bigger than an LMUL=8 group at the current VLEN
     (`<64 x i32>` at VLEN=128)
   - element types other than `i1`, `i8`–`i64`, `half`, `float`, `double`
-    (e.g. `<4 x i7>`, `<2 x i128>`, `bfloat`)
+    (e.g. `<4 x i7>`, `<2 x i128>`), and `bfloat` without Zvfbfmin
   - RVV tuple types (`target("riscv.vector.tuple", …)`), which are what the
     segment load/store intrinsics use
 - **Half precision:** scalar `half` works (Zfhmin promotes to f32, and `+zfh`
@@ -410,11 +411,15 @@ Fixed (2026-12-13):
   rejected.
 - **Vector arguments:** only 8- and 16-byte vectors. `<3 x i32>`, `<2 x i8>`
   and any `<N x i1>` are rejected, so `masked.load` with a mask argument fails.
-- **FP types:** scalar `half` and `bfloat` work at default features, but
-  vectors of them are rejected. Scalar FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT,
-  FCVT, FCVTXN and FMIN/FMAX return exactly the NaN the Arm pseudocode does
-  (FPCR.DN/AH/FZ clear); the FMADD family, FRINT*, and vector FP arithmetic
-  still return LLVM's nondeterministic NaNs, which can cause false alarms.
+- **FP types:** `half` and `bfloat` work at default features, both scalar and
+  as 4- and 8-element vectors (arguments, returns, calls, loads, stores, lane
+  moves, and inline asm with `r` or `w`). Vector arithmetic on them is
+  promoted to f32 lanes, and 4 lanes is usually too slow for the solver.
+  Scalar FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT, FCVT, FCVTXN, vector
+  FCVTL/FCVTN/FCVTXN and FMIN/FMAX return exactly the NaN the Arm pseudocode
+  does (FPCR.DN/AH/FZ clear); the FMADD family, FRINT*, and vector FP
+  arithmetic still return LLVM's nondeterministic NaNs, which can cause false
+  alarms.
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
 - **Other platforms:** because of the hard-coded target (1.B), Darwin's ABI
@@ -438,8 +443,6 @@ Vector FP:
 - `FADDP` (vector and scalar pairwise; blocks `reduce.fadd`)
 - all vector `FRINT*`
 - vector `FCVTZS/FCVTZU/SCVTF/UCVTF`
-- `FCVTL/FCVTL2/FCVTN/FCVTN2/FCVTXN/FCVTXN2` (vector `fpext`/`fptrunc`;
-  scalar `FCVTXN` is lifted)
 - `FACGE/FACGT`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`
 
 Saturating and rounding integer SIMD:
@@ -589,7 +592,7 @@ so would approve too much.
 ## 4.D Vectors of pointers (both targets)
 
 Gather and scatter kernels are rejected ("only vectors of integers, half,
-float, and double are supported"). RV64 already lifts RVV indexed loads and
+bfloat, float, and double are supported"). RV64 already lifts RVV indexed loads and
 stores; only the IR-side type check blocks them. See also 1.B.
 
 ## 4.E AArch64 lifter gaps hit by vectorized code

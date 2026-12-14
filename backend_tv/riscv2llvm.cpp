@@ -590,7 +590,7 @@ vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
   }
   // CCAssigner tells us where the assembly was obliged to leave each
   // argument; see backend_tv/abi.h
-  CCAssigner CC(CCAssigner::Target::RISCV64, DL, fTy->getReturnType());
+  auto CC = newCC(fTy->getReturnType());
   vector<Value *> args;
   for (auto arg = fTy->param_begin(); arg != fTy->param_end(); ++arg) {
     Type *argTy = *arg;
@@ -752,7 +752,7 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   // a vector return value comes back in v8 (or v0, for a mask); check
   // that the model covers it before lifting anything
   auto retTy = FC.getFunctionType()->getReturnType();
-  auto retLoc = CCAssigner(CCAssigner::Target::RISCV64, DL, retTy).retLoc();
+  auto retLoc = newCC(retTy).retLoc();
   if (retTy->isVectorTy() && !canPlace(retLoc)) {
     *out << "\nERROR: Unsupported Function Return: a callee's vector "
             "return value would be returned at "
@@ -973,7 +973,7 @@ void riscv2llvm::doReturn(Value *returnAddress) {
   auto *retTyp = srcFn->getReturnType();
   // where the assembly was obliged to leave the result; see
   // backend_tv/abi.h
-  auto retLoc = CCAssigner(CCAssigner::Target::RISCV64, DL, retTyp).retLoc();
+  auto retLoc = newCC(retTyp).retLoc();
 
   if (retTyp->isVoidTy()) {
     createReturn(nullptr);
@@ -1088,8 +1088,9 @@ Value *riscv2llvm::readVectorRet(VectorType *ty, const ArgLoc &loc) {
       low.push_back(i);
     vec = createShuffleVector(vec, low);
   }
+  // the IR element type, since the width alone doesn't say half or bfloat
   if (ty->getElementType()->isFloatingPointTy())
-    vec = createBitCast(vec, getVecTy(EEW, n, /*isFP=*/true));
+    vec = createBitCast(vec, FixedVectorType::get(ty->getElementType(), n));
   return vectorFromElts(vec, ty);
 }
 
@@ -1109,7 +1110,7 @@ void riscv2llvm::platformInit() {
   // implement the callee side of the ABI: put each of the source
   // function's arguments where a caller would have left it. CCAssigner
   // works out where that is; see backend_tv/abi.h.
-  CCAssigner CC(CCAssigner::Target::RISCV64, DL, srcFn->getReturnType());
+  auto CC = newCC(srcFn->getReturnType());
 
   for (Function::arg_iterator arg = liftedFn->arg_begin(),
                               E = liftedFn->arg_end(),
@@ -1310,25 +1311,37 @@ Value *riscv2llvm::getPointerOperand() {
 
 // vectors can be passed and returned in RVV register groups (see
 // backend_tv/abi.h). RVA23U64 has vector f32 and f64 arithmetic (V) and
-// conversions to and from f16 (Zvfhmin), but no vector bfloat
-static void checkVectorElt(VectorType *ty, std::ostream *out) {
+// conversions to and from f16 (Zvfhmin), but no vector bfloat: without
+// Zvfbfmin, llc splits a fixed-length bfloat vector into scalars and
+// returns it through memory, and aborts on a scalable one
+void riscv2llvm::checkVectorElt(VectorType *ty) {
   auto *elt = ty->getElementType();
-  if (!elt->isIntegerTy() && !elt->isHalfTy() && !elt->isFloatTy() &&
-      !elt->isDoubleTy()) {
-    *out << "\nERROR: only vectors of integers, half, float, and double are "
-            "supported\n\n";
+  if (elt->isBFloatTy() && !hasZvfbfmin()) {
+    *out << "\nERROR: vectors of bfloat need Zvfbfmin, which RVA23U64 does "
+            "not include\n\n";
+    exit(-1);
+  }
+  if (!elt->isIntegerTy() && !elt->isHalfTy() && !elt->isBFloatTy() &&
+      !elt->isFloatTy() && !elt->isDoubleTy()) {
+    *out << "\nERROR: only vectors of integers, half, bfloat, float, and "
+            "double are supported\n\n";
     exit(-1);
   }
 }
 
 void riscv2llvm::checkArgSupport(Argument &arg) {
   if (auto *vTy = dyn_cast<VectorType>(arg.getType()))
-    checkVectorElt(vTy, out);
+    checkVectorElt(vTy);
+}
+
+void riscv2llvm::checkRetSupport(Type *ty) {
+  if (auto *vTy = dyn_cast<VectorType>(ty))
+    checkVectorElt(vTy);
 }
 
 void riscv2llvm::checkTypeSupport(Type *ty) {
   if (auto *vTy = dyn_cast<VectorType>(ty)) {
-    checkVectorElt(vTy, out);
+    checkVectorElt(vTy);
     return;
   }
   // RVA23U64 gives us Zfhmin (so f16 arithmetic is promoted to f32) but

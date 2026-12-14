@@ -327,6 +327,7 @@ public:
   void lift_fp_to_int(unsigned opcode);
   void lift_fcvt_4();
   void lift_fcvtxn();
+  void lift_fcvt_vec(unsigned opcode);
   llvm::Value *armConvertRoundOdd(llvm::Value *op, llvm::Type *dstTy);
   void lift_frint(unsigned opcode);
   void lift_int_to_fp(unsigned opcode);

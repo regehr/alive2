@@ -185,9 +185,17 @@ class riscv2llvm final : public mc2llvm {
   CCAssigner::Target ccTarget() const override {
     return CCAssigner::Target::RISCV64;
   }
+  bool ccRVVBF16() const override {
+    return hasZvfbfmin();
+  }
+  bool hasZvfbfmin() const {
+    return STI->checkFeatures("+zvfbfmin");
+  }
 
   void checkArgSupport(llvm::Argument &arg) override;
   void checkTypeSupport(llvm::Type *ty) override;
+  void checkVectorElt(llvm::VectorType *ty);
+  void checkRetSupport(llvm::Type *ty) override;
 
   // Returns bitWidth corresponding the registers
   unsigned getRegSize(unsigned Reg);
