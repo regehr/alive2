@@ -9,8 +9,9 @@ backend-tv.
 - **RV64:** scalar `half` works: Zfhmin, plus Zfh arithmetic with a
   `"target-features"` attribute. NaN-boxing (`updateFPReg`, `isNaNBoxed`)
   works at any width, the `F*_H` register views are wired up, and the
-  Zvfhmin conversions lift. Missing: all of `bfloat`, and vector `half`
-  arithmetic (Zvfh).
+  Zvfhmin conversions lift. Scalar `bfloat` at RVA23 (promoted to f32,
+  with the `__trunc{s,d}fbf2` libcalls) works as of 2026-12-14. Missing:
+  Zfbfmin, vector `bfloat`, and vector `half` arithmetic (Zvfh).
 - **AArch64:** both types are rejected up front (`checkTypeSupport`,
   `arm2llvm.cpp:~1540`). H registers already alias Q (`getRegSize`,
   `mapRegToBackingReg`), `readFromFPOperand` accepts 16 bits, and
@@ -33,7 +34,8 @@ What llc emits for some small samples:
 ## Phase 0: Shared infrastructure
 
 - [x] AArch64 per-function target features reach the asm parser.
-- [ ] **Telling `half` from `bfloat`.** `getFPType(bits)`,
+- [x] **Telling `half` from `bfloat`.** Done 2026-12-14 (`FPFormat` in
+      `mc2llvm.h`). `getFPType(bits)`,
       `getVecTy(..., isFP)`, `getZeroFPVec` and `getBitWidth` (`mc2llvm.h`)
       map a width to a type, so 16 always means `half`.
   - Add an explicit FP-format parameter that defaults to IEEE, so the
@@ -51,17 +53,26 @@ What llc emits for some small samples:
 
   On RV64, `bfloat` vectors without Zvfbfmin should stay rejected, because
   llc splits them into scalars and returns them through memory.
-- [ ] **ABI model.** `CCAssigner` (`abi.cpp`) should already handle 16-bit
-      FP types, but that is unverified.
+- [x] **ABI model.** `CCAssigner` (`abi.cpp`) handles scalar 16-bit FP
+      types; abi-difftest agrees with llc on both targets (2026-12-14). The
+      script doesn't generate vector types at all, so vector elements are
+      still unchecked.
   - Add `half` and `bfloat` to `FP_TYPES`, and to the vector element types,
     in `backend_tv/scripts/abi-difftest.py`.
   - Run it on both targets.
-- [ ] **Libcall model for `__truncsfbf2`.** RV64 at RVA23 calls it for every
-      `fptrunc` to `bfloat`.
-  - Synthesize a body (`fptrunc float to bfloat`), the same way
-    `createSinCos` in `mc2llvm.cpp` does.
-  - Check its NaN-boxing contract against llc's caller code, which ORs in
-    `0xffff0000` after the call.
+- [x] **Libcall model for `__truncsfbf2`.** Done 2026-12-14, along with
+      `__truncdfbf2` (`createBFloatTrunc`). No spec defines the helpers
+      (`riscv-rtabi.adoc` is a stub), so they follow compiler-rt bit for bit;
+      the result is NaN-boxed in `fa0` per the psABI. This exposed an LLVM
+      double-rounding bug in `sitofp i32 to bfloat`
+      (`tests/riscv-tv/bfloat/sitofp-i32-double-rounding.riscv.ll`). RV64
+      at RVA23 calls these helpers for every `fptrunc` to `bfloat`.
+  - The body is not a plain `fptrunc`: for NaN inputs it produces
+    compiler-rt's exact bits, including passing a `float` sNaN with zero
+    low bits through unquieted.
+  - The `or` with `0xffff0000` after the call is not a guard against the
+    callee: it is `splitValueIntoRegisterParts` boxing the caller's own
+    `bfloat` return value.
 - [ ] **Tests.**
   - New test directories for each format and target (for example
     `tests/arm-tv/fp16`, `tests/arm-tv/bf16`,

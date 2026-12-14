@@ -108,8 +108,11 @@ by how much they matter for verifying code that `llc` actually emits.
 - **Pass-by-reference:** `byval` is rejected; `sret` on the source function is
   rejected (by Alive2's own IR translation).
 - **Varargs:** definitions and calls are rejected, as is `va_arg`.
-- **FP types:** `bfloat` and `fp128` are rejected on both targets (RV64 does
-  accept `half`; see 2.B).
+- **FP types:** `fp128` is rejected on both targets, and `bfloat` and `half`
+  on AArch64. RV64 accepts scalar `half` (see 2.B) and scalar `bfloat`: at
+  RVA23U64, llc promotes `bfloat` to f32 and calls `__truncsfbf2` or
+  `__truncdfbf2` for `fptrunc`, which are modeled on compiler-rt. Vectors of
+  `bfloat` are still rejected on RV64.
 - **Vectors of pointers** are rejected on both targets, so `masked.gather` and
   `masked.scatter` can't be verified.
 - **Stack arguments:** incoming stack arguments capped at 32 slots (256 bytes,

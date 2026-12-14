@@ -59,6 +59,8 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
 
   if (auto *ty = synthesizedSinCosType(newGlobal))
     return createSinCos(newGlobal, ty);
+  if (auto *ty = synthesizedBFloatTruncType(newGlobal))
+    return createBFloatTrunc(newGlobal, ty);
 
   // is the global the address of a function?
   if (newGlobal == liftedFn->getName()) {
@@ -597,6 +599,19 @@ void mc2llvm::doDirectCall() {
     return;
   }
 
+  // the backend calls __truncsfbf2 or __truncdfbf2 in place of an fptrunc,
+  // so src has no call for findSourceCall() to find. the call site facts
+  // that doCall() reads come from a call that is never inserted: the C
+  // calling convention and no attributes, as for any libcall
+  if (synthesizedBFloatTruncType(calleeName)) {
+    auto *fn = cast<Function>(expr);
+    auto *site = CallInst::Create(
+        fn, {PoisonValue::get(fn->getFunctionType()->getParamType(0))});
+    doCall(FunctionCallee{fn}, site, calleeName);
+    site->deleteValue();
+    return;
+  }
+
   debug() << "lifting a direct call, callee is: '" << calleeName << "'\n";
   // expr is not necessarily a function: src can do `call void @g0()' where
   // @g0 is a global variable, which is a call through a constant pointer.
@@ -681,6 +696,72 @@ Function *mc2llvm::createSinCos(const string &name, Type *ty) {
   B.CreateAlignedStore(B.CreateUnaryIntrinsic(Intrinsic::cos, x), fn->getArg(2),
                        Align(1));
   B.CreateRetVoid();
+  return fn;
+}
+
+Type *mc2llvm::synthesizedBFloatTruncType(StringRef name) const {
+  if (srcFn->getParent()->getNamedValue(name))
+    return nullptr;
+  if (name == "__truncsfbf2")
+    return Type::getFloatTy(Ctx);
+  if (name == "__truncdfbf2")
+    return Type::getDoubleTy(Ctx);
+  return nullptr;
+}
+
+// bfloat __truncsfbf2(float x) and bfloat __truncdfbf2(double x). no ISA
+// or ABI document specifies these helpers -- the RISC-V run-time helper
+// ABI, riscv-rtabi.adoc, is an empty stub -- so they follow the LLVM
+// tree's own implementation, compiler-rt's fp_trunc_impl.inc:
+//
+// - a value that isn't a NaN is rounded to nearest, ties to even, whatever
+//   the dynamic rounding mode is, keeping subnormals: an fptrunc
+// - for float, whose exponent is as wide as bfloat's, a NaN whose low 16
+//   bits are zero is simply truncated, so a signaling NaN stays signaling
+// - any other NaN keeps its sign, gets the quiet bit, and keeps the top 6
+//   bits of the payload below the quiet bit
+//
+// where the result goes, NaN-boxed in fa0 on RV64, is the ABI's business,
+// and the call lowering handles it. it's always inlined, like sincos
+Function *mc2llvm::createBFloatTrunc(const string &name, Type *ty) {
+  auto *bfTy = Type::getBFloatTy(Ctx);
+  auto *i16Ty = getIntTy(16);
+  auto *fnTy = FunctionType::get(bfTy, {ty}, false);
+  auto *fn =
+      Function::Create(fnTy, GlobalValue::InternalLinkage, name, LiftedModule);
+  fn->addFnAttr(Attribute::AlwaysInline);
+  fn->setMemoryEffects(MemoryEffects::none());
+  auto *bb = BasicBlock::Create(Ctx, "", fn);
+  IRBuilder<> B(bb);
+  auto *x = fn->getArg(0);
+
+  unsigned srcBits = ty->getPrimitiveSizeInBits();
+  // trailing significand bits: 23 or 52, and bfloat's 7
+  unsigned srcFracBits = ty->getFltSemantics().precision - 1;
+  const unsigned dstFracBits = 7;
+  auto *srcIntTy = getIntTy(srcBits);
+  auto *bits = B.CreateBitCast(x, srcIntTy);
+
+  // sign | infinite exponent | quiet bit | top payload bits
+  auto *sign = B.CreateShl(
+      B.CreateTrunc(B.CreateLShr(bits, srcBits - 1), i16Ty), 15);
+  auto *payload =
+      B.CreateAnd(B.CreateTrunc(B.CreateLShr(bits, srcFracBits - dstFracBits),
+                                i16Ty),
+                  (1u << (dstFracBits - 1)) - 1);
+  Value *nanBits =
+      B.CreateOr(B.CreateOr(sign, payload), ConstantInt::get(i16Ty, 0x7fc0));
+  if (ty->isFloatTy()) {
+    auto *lowZero = B.CreateICmpEQ(
+        B.CreateAnd(bits, ConstantInt::get(srcIntTy, 0xffff)),
+        ConstantInt::get(srcIntTy, 0));
+    auto *truncated = B.CreateTrunc(B.CreateLShr(bits, 16), i16Ty);
+    nanBits = B.CreateSelect(lowZero, truncated, nanBits);
+  }
+
+  auto *isNaN = B.CreateFCmpUNO(x, x);
+  B.CreateRet(B.CreateSelect(isNaN, B.CreateBitCast(nanBits, bfTy),
+                             B.CreateFPTrunc(x, bfTy)));
   return fn;
 }
 

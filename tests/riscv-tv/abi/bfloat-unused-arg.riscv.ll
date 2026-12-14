@@ -1,5 +1,3 @@
-; CHECK: ERROR: only half, float, and double supported
-
 ; no instruction uses %x, but its type still has to be checked: this used
 ; to reach an assertion in getBitWidth()
 

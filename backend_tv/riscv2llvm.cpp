@@ -676,7 +676,7 @@ vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
         // of the same width: in a GPR, then on the stack. the integer
         // convention leaves the bits above the value unspecified (no
         // NaN-boxing), so the callee sees only the low bits
-        // checkCalleeArgSupport() allows only half, float, and double,
+        // checkTypeSupport() allows only half, bfloat, float, and double,
         // which fit in one GPR or stack slot
         auto bits = getBitWidth(argTy);
         assert(loc.kind == ArgLoc::Direct && loc.limbs.size() == 1 &&
@@ -1334,11 +1334,13 @@ void riscv2llvm::checkTypeSupport(Type *ty) {
     return;
   }
   // RVA23U64 gives us Zfhmin (so f16 arithmetic is promoted to f32) but
-  // neither Q nor bfloat, and those get turned into libcalls such as
-  // __addtf3 that we cannot lift; reject them up front instead
-  if (ty->isFloatingPointTy() &&
-      !(ty->isHalfTy() || ty->isFloatTy() || ty->isDoubleTy())) {
-    *out << "\nERROR: only half, float, and double supported (not bfloat, "
+  // not Q, and fp128 gets turned into libcalls such as __addtf3 that we
+  // cannot lift; reject it up front instead. scalar bfloat is promoted to
+  // f32 too, with integer ops for fpext and the __truncsfbf2 and
+  // __truncdfbf2 libcalls for fptrunc, which createFPRoundLibcall() models
+  if (ty->isFloatingPointTy() && !(ty->isHalfTy() || ty->isBFloatTy() ||
+                                   ty->isFloatTy() || ty->isDoubleTy())) {
+    *out << "\nERROR: only half, bfloat, float, and double supported (not "
             "fp128, etc.)\n\n";
     exit(-1);
   }

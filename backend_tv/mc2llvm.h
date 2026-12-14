@@ -32,6 +32,10 @@ namespace lifter {
 class MCFunction;
 class MCBasicBlock;
 
+// the encoding of a floating-point value. IEEE covers binary16/32/64/128,
+// which the width picks among; BFloat is bfloat16
+enum class FPFormat { IEEE, BFloat };
+
 /*
  * target-independent machinery for lifting machine code to LLVM IR: the
  * MC-layer plumbing, the assembly-to-MCFunction parse, lazy lifting of
@@ -269,10 +273,11 @@ public:
   }
 
   llvm::VectorType *getVecTy(unsigned eltSize, unsigned numElts,
-                             bool isFP = false) {
+                             bool isFP = false,
+                             FPFormat fmt = FPFormat::IEEE) {
     llvm::Type *eTy;
     if (isFP) {
-      eTy = getFPType(eltSize);
+      eTy = getFPType(eltSize, fmt);
     } else {
       eTy = getIntTy(eltSize);
     }
@@ -293,13 +298,12 @@ public:
         ec, llvm::ConstantInt::get(Ctx, llvm::APInt(eltSize, val, isSigned)));
   }
 
-  llvm::Constant *getZeroFPVec(unsigned numElts, unsigned eltSize) {
-    assert(eltSize == 32 || eltSize == 64);
+  llvm::Constant *getZeroFPVec(unsigned numElts, unsigned eltSize,
+                               FPFormat fmt = FPFormat::IEEE) {
+    assert(eltSize == 16 || eltSize == 32 || eltSize == 64);
     auto ec = llvm::ElementCount::getFixed(numElts);
-    auto &sem = (eltSize == 64) ? llvm::APFloat::IEEEdouble()
-                                : llvm::APFloat::IEEEsingle();
-    auto z = llvm::APFloat::getZero(sem);
-    return llvm::ConstantVector::getSplat(ec, llvm::ConstantFP::get(Ctx, z));
+    return llvm::ConstantVector::getSplat(
+        ec, llvm::ConstantFP::get(getFPType(eltSize, fmt), 0.0));
   }
 
   llvm::Constant *getZeroIntVec(unsigned numElts, unsigned eltSize) {
@@ -310,7 +314,16 @@ public:
     return llvm::Type::getIntNTy(Ctx, bits);
   }
 
-  llvm::Type *getFPType(unsigned bits) {
+  // FP formats are not determined by width alone: 16 bits is either IEEE
+  // binary16 (half) or bfloat16. only BF16 instructions and values whose
+  // IR type is bfloat ask for FPFormat::BFloat
+  llvm::Type *getFPType(unsigned bits, FPFormat fmt = FPFormat::IEEE) {
+    if (fmt == FPFormat::BFloat) {
+      if (bits == 16)
+        return llvm::Type::getBFloatTy(Ctx);
+      llvm::report_fatal_error("getFPType(): bfloat is 16 bits wide, not " +
+                               llvm::Twine(bits));
+    }
     if (bits == 16)
       return llvm::Type::getHalfTy(Ctx);
     else if (bits == 32)
@@ -974,7 +987,7 @@ public:
              vTy->getElementCount().getFixedValue();
     } else if (ty->isIntegerTy()) {
       return ty->getIntegerBitWidth();
-    } else if (ty->isHalfTy()) {
+    } else if (ty->isHalfTy() || ty->isBFloatTy()) {
       return 16;
     } else if (ty->isFloatTy()) {
       return 32;
@@ -1051,6 +1064,12 @@ public:
   // such a name, the FP type it works on; otherwise null
   llvm::Type *synthesizedSinCosType(llvm::StringRef name) const;
   llvm::Function *createSinCos(const std::string &name, llvm::Type *ty);
+  // the backend lowers fptrunc to bfloat, where no instruction does it, to
+  // a call to __truncsfbf2 (float) or __truncdfbf2 (double), which src
+  // doesn't declare. for such a name, the FP type it converts from;
+  // otherwise null
+  llvm::Type *synthesizedBFloatTruncType(llvm::StringRef name) const;
+  llvm::Function *createBFloatTrunc(const std::string &name, llvm::Type *ty);
   void splitSinCos(llvm::Function *fn);
   void liftInst(llvm::MCInst &I);
   void invalidateReg(unsigned Reg, unsigned Width);

@@ -52,7 +52,7 @@ INT_WIDTHS = [1, 7, 8, 16, 31, 32, 33, 63, 64, 65, 96, 127, 128, 129,
               160, 192, 255, 256, 320, 448, 512, 513, 576, 1024]
 
 
-FP_TYPES = ["float", "double"]
+FP_TYPES = ["half", "bfloat", "float", "double"]
 
 
 def rand_type(rng):
@@ -67,6 +67,8 @@ def rand_type(rng):
 def type_bits(ty):
     if ty == "ptr":
         return 64
+    if ty in ("half", "bfloat"):
+        return 16
     if ty == "float":
         return 32
     if ty == "double":
@@ -97,6 +99,9 @@ def limb_body(ty, name, j):
     if ty == "float":
         return ["  %b = bitcast float {} to i32".format(name),
                 "  %v = zext i32 %b to i64"]
+    if ty in ("half", "bfloat"):
+        return ["  %b = bitcast {} {} to i16".format(ty, name),
+                "  %v = zext i16 %b to i64"]
     w = type_bits(ty)
     if w < 64:
         return ["  %v = zext {} {} to i64".format(ty, name)]
@@ -246,12 +251,13 @@ def parse_probe(lines, gpr_base):
 
 
 def parse_ret(lines, gpr_base):
-    """Return registers off the RET instruction; empty when indirect."""
+    """Return registers off the RET instruction, as the locations
+    phys_to_loc gives; empty when indirect."""
     for line in lines:
         if "RET_ReallyLR" in line or "PseudoRET" in line:
-            regs = [norm_reg(r, gpr_base) for r in RET_IMPLICIT.findall(line)]
-            regs = [r for r in regs if r is not None]
-            return regs
+            locs = [phys_to_loc(r, gpr_base)
+                    for r in RET_IMPLICIT.findall(line)]
+            return [loc for loc in locs if loc is not None]
     return []
 
 
@@ -319,8 +325,8 @@ def check(rng, tgt, abi_dump, llc, tmp, counts):
     got = parse_ret(funcs.get("subject", []), gpr_base)
     if ret == "void":
         expect = []
-    elif want[0] == "DIRECT":
-        expect = [int(r[1:]) for r in want[1:]]
+    elif want[0] in ("DIRECT", "VECTOR"):
+        expect = [decode_loc(r) for r in want[1:]]
     else:
         expect = []  # indirect: nothing comes back in a return register
     counts["ret"] += 1
