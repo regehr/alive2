@@ -102,6 +102,11 @@ riscv2llvm::decodeCFAExpression(StringRef expr) {
 }
 
 Value *riscv2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
+  // a call site and its callee can disagree (e.g. signext at the call,
+  // zeroext on the declaration), in which case both flags arrive set.
+  // SelectionDAG gives sign extension precedence, so we do the same.
+  if (isSExt)
+    isZExt = false;
   auto argTy = V->getType();
 
   // no work needed
@@ -145,7 +150,11 @@ Value *riscv2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
 Value *riscv2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt,
                                    bool isZExt) {
   assert(ty->isIntegerTy());
-  assert(!(isSExt && isZExt));
+  // a call site and its callee can disagree (e.g. signext at the call,
+  // zeroext on the declaration), in which case both flags arrive set.
+  // SelectionDAG gives sign extension precedence, so we do the same.
+  if (isSExt)
+    isZExt = false;
   unsigned width = getBitWidth(ty);
   // the ABI location is a whole number of registers wide
   unsigned regWidth = alignTo(width, 64u);

@@ -13,7 +13,21 @@ void arm2llvm::lift_adrp() {
   lookupGlobal(decodeSymbolOperand(CurInst->getOperand(1).getExpr()).name);
 }
 
+// MOVZ/MOVN/MOVK can carry a relocation instead of an immediate, e.g.
+// "movk x0, #:prel_g3:global+4294967296" for tagged globals or the
+// :abs_gN: sequences of the large code model. we don't model these
+// relocations, so reject them rather than lifting garbage
+void arm2llvm::rejectSymbolicMovImm(int idx) {
+  if (CurInst->getOperand(idx).isExpr()) {
+    *out << "\nERROR: "
+         << (std::string)InstPrinter->getOpcodeName(CurInst->getOpcode())
+         << " with a relocation operand is not supported\n\n";
+    exit(-1);
+  }
+}
+
 void arm2llvm::lift_movk(unsigned opcode) {
+  rejectSymbolicMovImm(2);
   auto size = getOperandRegSize(0);
   auto dest = readFromOperand(1);
   auto lhs = readFromOperand(2, size);
@@ -39,6 +53,7 @@ void arm2llvm::lift_movk(unsigned opcode) {
 
 void arm2llvm::lift_movn() {
   assert(CurInst->getOperand(0).isReg());
+  rejectSymbolicMovImm(1);
   assert(CurInst->getOperand(1).isImm());
   assert(CurInst->getOperand(2).isImm());
 
@@ -51,6 +66,7 @@ void arm2llvm::lift_movn() {
 
 void arm2llvm::lift_movz() {
   assert(CurInst->getOperand(0).isReg());
+  rejectSymbolicMovImm(1);
   assert(CurInst->getOperand(1).isImm());
   auto op = readFromOperand(1, getOperandRegSize(0));
   updateOutputReg(regShift(op, getImm(2)));

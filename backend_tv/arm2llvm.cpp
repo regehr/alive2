@@ -99,7 +99,11 @@ bool arm2llvm::isSIMDandFPRegOperand(MCOperand &op) {
  * a stable ABI
  */
 Value *arm2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
-  assert(!(isSExt && isZExt));
+  // a call site and its callee can disagree (e.g. signext at the call,
+  // zeroext on the declaration), in which case both flags arrive set.
+  // SelectionDAG gives sign extension precedence, so we do the same.
+  if (isSExt)
+    isZExt = false;
   auto i8 = getIntTy(8);
   auto i32 = getIntTy(32);
   auto argTy = V->getType();
@@ -172,7 +176,11 @@ Value *arm2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
 
 Value *arm2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt, bool isZExt) {
   assert(ty->isIntegerTy());
-  assert(!(isSExt && isZExt));
+  // a call site and its callee can disagree (e.g. signext at the call,
+  // zeroext on the declaration), in which case both flags arrive set.
+  // SelectionDAG gives sign extension precedence, so we do the same.
+  if (isSExt)
+    isZExt = false;
   unsigned width = getBitWidth(ty);
   // the ABI location is a whole number of registers wide
   unsigned regWidth = alignTo(width, 64u);

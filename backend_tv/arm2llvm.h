@@ -277,6 +277,7 @@ public:
   void lift_ccmn();
   void lift_csinv_csneg(unsigned opcode);
   void lift_csinc();
+  void rejectSymbolicMovImm(int idx);
   void lift_movz();
   void lift_movn();
   void lift_movk(unsigned opcode);
