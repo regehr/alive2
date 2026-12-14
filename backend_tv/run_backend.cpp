@@ -46,15 +46,28 @@ struct CodegenDiagnosticHandler : DiagnosticHandler {
 };
 } // namespace
 
+string lifter::effectiveCPU(const Function &F, const char *DefaultCPU) {
+  if (F.hasFnAttribute("target-cpu"))
+    return F.getFnAttribute("target-cpu").getValueAsString().str();
+  return DefaultCPU;
+}
+
+string lifter::effectiveFeatures(const Function &F,
+                                 const char *DefaultFeatures) {
+  if (!F.hasFnAttribute("target-features"))
+    return DefaultFeatures;
+  string features =
+      F.getFnAttribute("target-features").getValueAsString().str();
+  if (DefaultFeatures[0] != '\0')
+    features += string(",") + DefaultFeatures;
+  return features;
+}
+
 void appendTargetFeatures(std::unique_ptr<llvm::Module> &MClone,
                           const char *DefaultFeatures) {
-  for (llvm::Function &F : *MClone) {
-    if (F.hasFnAttribute("target-features")) {
-      std::string current_features =
-          F.getFnAttribute("target-features").getValueAsString().str();
-      F.addFnAttr("target-features", current_features + "," + DefaultFeatures);
-    }
-  }
+  for (llvm::Function &F : *MClone)
+    if (F.hasFnAttribute("target-features"))
+      F.addFnAttr("target-features", effectiveFeatures(F, DefaultFeatures));
 }
 
 namespace {

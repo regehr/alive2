@@ -335,7 +335,8 @@ except for the items listed below.
 ### Beyond RVA23U64
 
 Per-function `"target-features"` do reach the assembler: RISC-V assembly
-carries `.option arch, +…` for each function, unlike AArch64 (see 3.A.1). So
+carries `.option arch, +…` for each function (and since 2026-12-14 the
+lifter also parses with the function's features, as on AArch64). So
 these fail later, at lifting, with "Unsupported instruction". Zbc
 (`CLMUL/CLMULH/CLMULR`) and Zbkb (`BREV8`, `PACK`, `PACKH`, `PACKW`) are
 lifted (2026-12-13); llc emits them from plain IR (`llvm.clmul`,
@@ -374,24 +375,19 @@ probing, save-restore, CFI, kcfi) are rejected with clear errors.
 
 ## 3.A Bugs and soundness holes
 
-1. **Per-function `"target-features"` never reach the MC asm parser.** llc
-   emits `crc32b`, `udot`, `cpyfp`, CSSC instructions, and then parsing fails
-   with "instruction requires: crc" (reported as "AsmParser failed"). No
-   extension can be tested, even with a
-   function attribute. (RV64 doesn't have this problem; see 2.D.)
-   ```llvm
-   define i32 @f(i32 %a, i8 %b) "target-features"="+crc" {
-     %e = zext i8 %b to i32
-     %r = call i32 @llvm.aarch64.crc32b(i32 %a, i32 %e)
-     ret i32 %r
-   }
-   ```
-
-2. **SP alignment isn't checked at SP-based loads and stores.** It is checked
+1. **SP alignment isn't checked at SP-based loads and stores.** It is checked
    at calls and returns, but a function that makes no call can misalign SP and
    access memory through it, which faults on Linux. The RV64 lifter already
    asserts 16-byte alignment every time SP is written; doing the same here
    would fix this.
+
+Fixed (2026-12-14):
+- **Per-function `"target-features"` and `"target-cpu"` now reach the MC
+  asm parser.** llc honored them, but the lifter parsed with the default
+  features only, so any instruction from an extension (`crc32b`, `udot`,
+  CSSC, FP16, …) failed with "AsmParser failed". The lifter now builds its
+  subtarget from the same CPU and features llc used, so these get as far as
+  lifting (`tests/arm-tv/unhandled/crc-target-{features,cpu}`).
 
 Fixed (2026-12-13):
 - **SVE/scalable types no longer abort the tool.** llc used to die (exit
@@ -472,7 +468,7 @@ Other:
 - PAC beyond `PACIASP`/`AUTIASP` (treated as no-ops): `RETAA/RETAB`,
   `BRAA`/`BLRAA`, general `PACIA`/`AUTIA`
 
-### Feature-gated (also blocked by 3.A.1)
+### Feature-gated (reachable with a `"target-features"` attribute)
 
 LSE (`CAS`/`SWP`/`LDADD`…), RCPC `LDAPR`, CRC32, CSSC (`ABS/CNT/CTZ/SMAX/UMIN`
 scalar), dotprod (`SDOT/UDOT/USDOT`), v8.1 `SQRDMLAH/SQRDMLSH`, FlagM

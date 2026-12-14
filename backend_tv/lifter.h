@@ -45,6 +45,19 @@ void addDebugInfo(llvm::Function *srcFn,
                   std::unordered_map<unsigned, llvm::Instruction *> &lineMap);
 
 /*
+ * the CPU and subtarget features that llc compiles F for, given the
+ * target-wide defaults. llc uses a function's "target-cpu" and
+ * "target-features" attributes in place of the target machine's (see
+ * AArch64TargetMachine::getSubtargetImpl), and generateAsm() appends the
+ * default features to the function's own, so that the defaults are never
+ * lost. the lifter has to parse the assembly with the same features, or it
+ * rejects any instruction from an extension the defaults don't include
+ */
+std::string effectiveCPU(const llvm::Function &F, const char *DefaultCPU);
+std::string effectiveFeatures(const llvm::Function &F,
+                              const char *DefaultFeatures);
+
+/*
  * lower LLVM IR to textual assembly. if FrameSizes is given, it receives
  * the stack frame size in bytes, as computed by the code generator, of
  * each function whose frame size is a compile-time constant
