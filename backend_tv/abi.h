@@ -2,8 +2,6 @@
 
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/DataLayout.h"
-#include "llvm/IR/DerivedTypes.h"
-#include "llvm/IR/Type.h"
 
 #include <cstdint>
 #include <string>

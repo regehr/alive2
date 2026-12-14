@@ -4,16 +4,11 @@
  * dispatches to these
  */
 
-#include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/FloatingPointMode.h"
-#include "llvm/IR/Value.h"
-
-#include <cassert>
-#include <cstdint>
 
 #define GET_INSTRINFO_ENUM
 #include "Target/RISCV/RISCVGenInstrInfo.inc"

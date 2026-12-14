@@ -1,17 +1,11 @@
 #include "backend_tv/riscv2llvm.h"
-#include "backend_tv/abi.h"
 
 #include "Target/RISCV/MCTargetDesc/RISCVMCAsmInfo.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/BinaryFormat/Dwarf.h"
-#include "llvm/BinaryFormat/ELF.h"
 #include "llvm/Support/LEB128.h"
 #include "util/config.h"
-
-#include <cmath>
-#include <cstdint>
-#include <vector>
 
 #define GET_INSTRINFO_ENUM
 #include "Target/RISCV/RISCVGenInstrInfo.inc"

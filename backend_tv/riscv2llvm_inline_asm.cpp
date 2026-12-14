@@ -8,14 +8,9 @@
  * vset{i}vli.
  */
 
-#include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
 
 #include "llvm/Support/MathExtras.h"
-
-#include <set>
-#include <string>
-#include <vector>
 
 #define GET_REGINFO_ENUM
 #include "Target/RISCV/RISCVGenRegisterInfo.inc"

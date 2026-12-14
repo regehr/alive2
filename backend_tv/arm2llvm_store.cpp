@@ -1,7 +1,5 @@
 #include "backend_tv/arm2llvm.h"
 
-#include <vector>
-
 using namespace lifter;
 using namespace llvm;
 using namespace std;

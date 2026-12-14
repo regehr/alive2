@@ -8,12 +8,7 @@
  * reference: src/unpriv/vector-common.adoc in the RISC-V ISA manual
  */
 
-#include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
-
-#include <cassert>
-#include <cstdint>
-#include <vector>
 
 #define GET_INSTRINFO_ENUM
 #include "Target/RISCV/RISCVGenInstrInfo.inc"

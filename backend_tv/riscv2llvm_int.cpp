@@ -4,17 +4,11 @@
  * dispatches to these
  */
 
-#include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
 
 #include "Target/RISCV/MCTargetDesc/RISCVMCAsmInfo.h"
 
 #include "llvm/BinaryFormat/ELF.h"
-#include "llvm/IR/Value.h"
-#include "llvm/MC/MCAsmInfo.h"
-
-#include <cassert>
-#include <cstdint>
 
 #define GET_INSTRINFO_ENUM
 #include "Target/RISCV/RISCVGenInstrInfo.inc"

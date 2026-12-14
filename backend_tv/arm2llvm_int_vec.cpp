@@ -2,8 +2,6 @@
 
 #include "Target/AArch64/MCTargetDesc/AArch64MCAsmInfo.h"
 
-#include <vector>
-
 using namespace lifter;
 using namespace llvm;
 using namespace std;

@@ -2,9 +2,6 @@
 
 #include "llvm/Support/MathExtras.h"
 
-#include <cassert>
-#include <string>
-
 using namespace llvm;
 
 namespace lifter {

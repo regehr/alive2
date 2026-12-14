@@ -12,17 +12,12 @@
  */
 
 #include "backend_tv/arm2llvm.h"
-#include "backend_tv/mc2llvm.h"
 
 #include "Target/AArch64/MCTargetDesc/AArch64AddressingModes.h"
 #include "Target/AArch64/MCTargetDesc/AArch64MCAsmInfo.h"
 
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MathExtras.h"
-
-#include <set>
-#include <string>
-#include <vector>
 
 using namespace std;
 using namespace lifter;

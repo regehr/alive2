@@ -8,12 +8,7 @@
  * - riscv2llvm_vector_fp.cpp: V floating point
  */
 
-#include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
-
-#include "llvm/IR/Value.h"
-
-#include <cassert>
 
 #define GET_INSTRINFO_ENUM
 #define GET_INSTRINFO_MC_HELPER_DECLS
