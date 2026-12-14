@@ -169,7 +169,8 @@ def main():
         if name not in RESULTS:
             parser.error(f"Unknown case {name!r}; choose from {', '.join(RESULTS)}")
 
-    base = [args.backend_tv, "-backend=riscv64", "-smt-to=10000"]
+    base = [args.backend_tv, "-mtriple=riscv64-unknown-linux-gnu",
+            "-mattr=+rva23u64", "-smt-to=10000"]
     with tempfile.TemporaryDirectory(prefix="riscv-soundness-") as temporary:
         directory = Path(temporary)
         for name in cases:

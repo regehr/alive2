@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llvm/ADT/StringMap.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instructions.h"
@@ -19,6 +20,7 @@
 #include "llvm/MC/MCTargetOptions.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/SourceMgr.h"
+#include "llvm/Target/TargetMachine.h"
 #include <cstdint>
 #include <set>
 #include <sstream>
@@ -49,9 +51,11 @@ enum class FPFormat { IEEE, BFloat };
  */
 class mc2llvm {
 public:
-  const char *DefaultCPU;
-  const char *DefaultFeatures;
-  llvm::Triple DefaultTT;
+  // the target machine the source was compiled with, set up the way llc
+  // does it (see backend-tv.cpp). it decides the triple, and through
+  // getSubtargetImpl(), the CPU and features the assembly is parsed with
+  llvm::TargetMachine &TM;
+  llvm::Triple TT;
   const llvm::Target *Targ{nullptr};
   llvm::SourceMgr SrcMgr;
   llvm::Module *LiftedModule{nullptr};
@@ -74,8 +78,9 @@ public:
   // general-purpose registers
   llvm::Value *initialSP{nullptr}, *initialReg[32]{nullptr};
   llvm::Function *assertDecl{nullptr};
-  // what llc compiled srcFn for, which the assembly is parsed with; see
-  // lifter::effectiveFeatures(). AArch64 assembly says nothing about the
+  // what llc compiled srcFn for, which the assembly is parsed with: the
+  // function's own "target-cpu" and "target-features" if it has them,
+  // otherwise the target machine's. AArch64 assembly says nothing about the
   // extensions it uses, unlike RISC-V's .option arch, so without these the
   // parser rejects, e.g., a crc32b from a function with "+crc". declared
   // before STI, which is built from them
@@ -131,20 +136,18 @@ public:
 
   mc2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
           std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
-          std::ostream *out, const llvm::Target *Targ, llvm::Triple DefaultTT,
-          const char *DefaultCPU, const char *DefaultFeatures)
-      : DefaultCPU{DefaultCPU}, DefaultFeatures{DefaultFeatures},
-        DefaultTT{DefaultTT}, Targ{Targ},
+          std::ostream *out, llvm::TargetMachine &TM)
+      : TM{TM}, TT{TM.getTargetTriple()}, Targ{&TM.getTarget()},
         LiftedModule{new llvm::Module("LiftedModule", srcFn->getContext())},
         Ctx{srcFn->getContext()}, srcFn{srcFn},
-        FnCPU{lifter::effectiveCPU(*srcFn, DefaultCPU)},
-        FnFeatures{lifter::effectiveFeatures(*srcFn, DefaultFeatures)},
-        STI{Targ->createMCSubtargetInfo(DefaultTT, FnCPU, FnFeatures)},
+        FnCPU{TM.getSubtargetImpl(*srcFn)->getCPU()},
+        FnFeatures{TM.getSubtargetImpl(*srcFn)->getFeatureString()},
+        STI{Targ->createMCSubtargetInfo(TT, FnCPU, FnFeatures)},
         DL{srcFn->getParent()->getDataLayout()},
-        MCII{Targ->createMCInstrInfo()}, MRI{Targ->createMCRegInfo(DefaultTT)},
+        MCII{Targ->createMCInstrInfo()}, MRI{Targ->createMCRegInfo(TT)},
         MCOptions{lifter::getMCTargetOptions()},
-        MAI{Targ->createMCAsmInfo(*MRI, DefaultTT, MCOptions)},
-        MCCtx{std::make_unique<llvm::MCContext>(DefaultTT, *MAI, *MRI, *STI,
+        MAI{Targ->createMCAsmInfo(*MRI, TT, MCOptions)},
+        MCCtx{std::make_unique<llvm::MCContext>(TT, *MAI, *MRI, *STI,
                                                 &SrcMgr)},
         MCE{Targ->createMCCodeEmitter(*MCII.get(), *MCCtx.get())},
         MB{std::move(MB)}, lineMap{lineMap}, out{out} {}

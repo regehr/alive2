@@ -20,10 +20,8 @@ MCRegister arm2llvm::framePointerReg() {
 
 arm2llvm::arm2llvm(Function *srcFn, unique_ptr<MemoryBuffer> MB,
                    unordered_map<unsigned, Instruction *> &lineMap,
-                   ostream *out, const Target *Targ, Triple DefaultTT,
-                   const char *DefaultCPU, const char *DefaultFeatures)
-    : mc2llvm(srcFn, std::move(MB), lineMap, out, Targ, DefaultTT, DefaultCPU,
-              DefaultFeatures) {}
+                   ostream *out, TargetMachine &TM)
+    : mc2llvm(srcFn, std::move(MB), lineMap, out, TM) {}
 
 // Implemented library pseudocode for signed satuaration from A64 ISA manual
 tuple<Value *, bool> arm2llvm::SignedSatQ(Value *i, unsigned bitWidth) {

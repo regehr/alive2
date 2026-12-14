@@ -81,17 +81,14 @@ void addDebugInfo(Function *srcFn,
 pair<Function *, Function *>
 liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
-         std::string optimize_tgt, std::ostream *out, const Target *Targ,
-         llvm::Triple DefaultTT, const char *DefaultCPU,
-         const char *DefaultFeatures, optional<uint64_t> frameBytes) {
-  string backend{Targ->getName()};
+         std::string optimize_tgt, std::ostream *out, TargetMachine &TM,
+         optional<uint64_t> frameBytes) {
+  auto arch = TM.getTargetTriple().getArch();
   unique_ptr<mc2llvm> lifter;
-  if (backend == "aarch64") {
-    lifter = make_unique<arm2llvm>(srcFn, std::move(MB), lineMap, out, Targ,
-                                   DefaultTT, DefaultCPU, DefaultFeatures);
-  } else if (backend == "riscv64") {
-    lifter = make_unique<riscv2llvm>(srcFn, std::move(MB), lineMap, out, Targ,
-                                     DefaultTT, DefaultCPU, DefaultFeatures);
+  if (arch == Triple::aarch64) {
+    lifter = make_unique<arm2llvm>(srcFn, std::move(MB), lineMap, out, TM);
+  } else if (arch == Triple::riscv64) {
+    lifter = make_unique<riscv2llvm>(srcFn, std::move(MB), lineMap, out, TM);
   } else {
     // backend-tv rejects any other backend before we get here
     llvm_unreachable("nonexistent backend");

@@ -12,6 +12,7 @@ namespace llvm {
 class Constant;
 class Function;
 class MCTargetOptions;
+class TargetMachine;
 class VectorType;
 namespace cl {
 class LibraryOptionsContext;
@@ -45,31 +46,20 @@ void addDebugInfo(llvm::Function *srcFn,
                   std::unordered_map<unsigned, llvm::Instruction *> &lineMap);
 
 /*
- * the CPU and subtarget features that llc compiles F for, given the
- * target-wide defaults. llc uses a function's "target-cpu" and
- * "target-features" attributes in place of the target machine's (see
- * AArch64TargetMachine::getSubtargetImpl), and generateAsm() appends the
- * default features to the function's own, so that the defaults are never
- * lost. the lifter has to parse the assembly with the same features, or it
- * rejects any instruction from an extension the defaults don't include
- */
-std::string effectiveCPU(const llvm::Function &F, const char *DefaultCPU);
-std::string effectiveFeatures(const llvm::Function &F,
-                              const char *DefaultFeatures);
-
-/*
- * lower LLVM IR to textual assembly. if FrameSizes is given, it receives
- * the stack frame size in bytes, as computed by the code generator, of
- * each function whose frame size is a compile-time constant
+ * lower LLVM IR to textual assembly with TM, as llc would. the module's
+ * triple, data layout, and function attributes must already have been
+ * resolved against the command line the way llc does it (see
+ * backend-tv.cpp). if FrameSizes is given, it receives the stack frame
+ * size in bytes, as computed by the code generator, of each function
+ * whose frame size is a compile-time constant
  */
 std::unique_ptr<llvm::MemoryBuffer>
-generateAsm(llvm::Module &, const llvm::Target *Targ, llvm::Triple DefaultTT,
-            const char *DefaultCPU, const char *DefaultFeatures,
+generateAsm(llvm::Module &, llvm::TargetMachine &TM,
             std::map<std::string, uint64_t> *FrameSizes = nullptr);
 
 /*
- * lift textual assembly to LLVM IR. the target arguments should be
- * the same as those used to generate assembly, and lineMap should
+ * lift textual assembly to LLVM IR. TM should be the target machine
+ * used to generate the assembly, and lineMap should
  * come from addDebugInfo(). it's fine to pass an empty
  * lineMap. return value is a source/target pair that is ready for an
  * Alive2 refinement check. the source function is returned because it
@@ -80,9 +70,7 @@ generateAsm(llvm::Module &, const llvm::Target *Targ, llvm::Triple DefaultTT,
 std::pair<llvm::Function *, llvm::Function *>
 liftFunc(llvm::Function *, std::unique_ptr<llvm::MemoryBuffer>,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
-         std::string optimize_tgt, std::ostream *out, const llvm::Target *Targ,
-         llvm::Triple DefaultTT, const char *DefaultCPU,
-         const char *DefaultFeatures,
+         std::string optimize_tgt, std::ostream *out, llvm::TargetMachine &TM,
          std::optional<uint64_t> frameBytes = std::nullopt);
 
 /*

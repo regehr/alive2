@@ -14,6 +14,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Bitcode/BitcodeReader.h"
+#include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
@@ -32,6 +33,8 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_os_ostream.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Target/TargetMachine.h"
+#include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/IPO/Internalize.h"
@@ -66,10 +69,50 @@ llvm::cl::opt<std::string>
                           "= first function in the module)"),
            llvm::cl::cat(alive_cmdargs));
 
+// the same as llc's -mtriple. the target is chosen exactly as llc chooses
+// it, and the rest of llc's target flags (-march, -mcpu, -mattr, -mtune,
+// and so on) are LLVM's own; see main()
 llvm::cl::opt<string>
-    opt_backend(LLVM_ARGS_PREFIX "backend",
-                llvm::cl::desc("Backend to validate (default=aarch64)"),
-                llvm::cl::cat(alive_cmdargs), llvm::cl::init("aarch64"));
+    opt_mtriple("mtriple", llvm::cl::desc("Override target triple for module"),
+                llvm::cl::cat(alive_cmdargs));
+
+// TEMPORARY, TO BE REMOVED: -backend=aarch64|riscv64 is kept only for
+// compatibility with scripts and habits from before backend-tv chose its
+// target the way llc does. it is shorthand for the llc flags giving the
+// target that backend-tv used to hard-code, and it is expanded into them
+// before the command line is parsed, so it behaves exactly as if they
+// had been given; in particular, if -mtriple is given too, whichever comes
+// later on the command line wins. to remove it, delete this function and
+// its use in main()
+vector<string> expandTemporaryBackendOption(int argc, char **argv) {
+  vector<string> args;
+  for (int i = 0; i < argc; ++i) {
+    string_view arg = argv[i];
+    optional<string> value;
+    for (string_view name : {"-backend", "--backend"}) {
+      if (arg == name && i + 1 < argc)
+        value = argv[++i];
+      else if (arg.size() > name.size() && arg.starts_with(name) &&
+               arg[name.size()] == '=')
+        value = string(arg.substr(name.size() + 1));
+      if (value)
+        break;
+    }
+    if (!value) {
+      args.emplace_back(arg);
+    } else if (*value == "aarch64") {
+      args.emplace_back("-mtriple=aarch64-unknown-linux-gnu");
+    } else if (*value == "riscv64") {
+      args.emplace_back("-mtriple=riscv64-unknown-linux-gnu");
+      args.emplace_back("-mattr=+rva23u64");
+    } else {
+      cerr << "ERROR: -backend must be aarch64 or riscv64, not '" << *value
+           << "'\n";
+      exit(-1);
+    }
+  }
+  return args;
+}
 
 llvm::cl::opt<string> opt_optimize_tgt(
     LLVM_ARGS_PREFIX "optimize-tgt",
@@ -171,10 +214,9 @@ void printAsm(llvm::StringRef Asm) {
 }
 
 llvm::ExitOnError ExitOnErr;
-llvm::Triple DefaultTT;
-const char *DefaultDL;
-const char *DefaultCPU;
-const char *DefaultFeatures;
+// the target machine that the source is compiled with, and the lifter
+// models; set up in main()
+unique_ptr<llvm::TargetMachine> TM;
 
 // Given an intToPtr instruction, checks for a round trip
 // from a ptrToInt instruction, then replaces with a single GEP instruction.
@@ -276,7 +318,8 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
       // appear inside an aggregate, such as a struct that is just loaded
       // and stored. With -asm-input there is no codegen to protect.
       if (auto *SVT = llvm::dyn_cast<llvm::ScalableVectorType>(T);
-          SVT && opt_backend == "riscv64" && opt_asm_input == "") {
+          SVT && TM->getTargetTriple().getArch() == llvm::Triple::riscv64 &&
+          opt_asm_input == "") {
         auto *Elt = SVT->getElementType();
         if (auto *IT = llvm::dyn_cast<llvm::IntegerType>(Elt)) {
           unsigned W = IT->getBitWidth();
@@ -315,7 +358,8 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
     // scalable arguments get through codegen; the calling convention model
     // rejects them with a more specific message, so only the body is
     // checked here. With -asm-input there is no codegen to protect.
-    if (opt_backend == "aarch64" && opt_asm_input == "") {
+    if (TM->getTargetTriple().getArch() == llvm::Triple::aarch64 &&
+        opt_asm_input == "") {
       for (auto &I : llvm::instructions(*srcFn)) {
         bool bad = I.getType()->isScalableTy();
         for (auto &Op : I.operands())
@@ -499,14 +543,6 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
     MPM.run(*srcModule, MAM);
   }
 
-  string Error;
-  const auto *Targ = llvm::TargetRegistry::lookupTarget(DefaultTT, Error);
-  if (!Targ) {
-    *out << "Can't lookup target\n";
-    *out << Error;
-    exit(-1);
-  }
-
   unique_ptr<llvm::MemoryBuffer> AsmBuffer;
   // stack frame size from the code generator; not available when the
   // assembly comes from a file
@@ -516,8 +552,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   lifter::addDebugInfo(srcFn, lineMap);
   if (opt_asm_input == "") {
     std::map<std::string, uint64_t> frameSizes;
-    AsmBuffer = lifter::generateAsm(*srcModule, Targ, DefaultTT, DefaultCPU,
-                                    DefaultFeatures, &frameSizes);
+    AsmBuffer = lifter::generateAsm(*srcModule, *TM, &frameSizes);
     if (auto it = frameSizes.find(srcFn->getName().str());
         it != frameSizes.end())
       frameBytes = it->second;
@@ -543,8 +578,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
 
   auto [F1, F2] =
       lifter::liftFunc(srcFn, std::move(AsmBuffer), lineMap, opt_optimize_tgt,
-                       out, Targ, DefaultTT, DefaultCPU, DefaultFeatures,
-                       frameBytes);
+                       out, *TM, frameBytes);
 
   if (run_replace_ptrtoint) {
     tryReplacePtrtoInt(F2);
@@ -582,9 +616,19 @@ version )EOF";
   Usage += alive_version;
 
   llvm::cl::HideUnrelatedOptions(alive_cmdargs);
+  // TEMPORARY, TO BE REMOVED along with expandTemporaryBackendOption()
+  static const vector<string> args = expandTemporaryBackendOption(argc, argv);
+  vector<const char *> argPtrs;
+  for (auto &arg : args)
+    argPtrs.push_back(arg.c_str());
+
+  // llc's codegen flags, which include the MC ones
   llvm::cl::parseCommandLineOptions(lifter::libraryOptions(),
-                                    llvm::mc::getToolOptions(),
-                                    llvm::ArrayRef(argv, argc), Usage);
+                                    llvm::codegen::getToolOptions(), argPtrs,
+                                    Usage);
+  // LLVM reads some of those flags through the context, such as when
+  // codegen::setFunctionAttributes() puts them on the functions
+  Context.setLibraryOptions(lifter::libraryOptions());
 
   auto srcModule = openInputFile(Context, opt_file);
   if (!srcModule.get()) {
@@ -639,50 +683,65 @@ version )EOF";
   // --disable-poison-input.
   config::disable_poison_input = true;
 
-  // FIXME: we should avoid hard-coding these
-  //
-  // NB: backend_tv/scripts/abi-difftest.py keeps its own copy of the
-  // triple, data layout, and features below, because it has to drive llc
-  // with the same target configuration that we lift against. if you
-  // change any of them here, change the TARGETS table there to match --
-  // otherwise the calling-convention difftest silently compares our model
-  // against a different ABI. plain riscv64 with no features, for example,
-  // has no D extension and so passes doubles in GPRs under soft-float
-  // lp64, which looks like a pile of model bugs that are not real.
-  if (opt_backend == "aarch64") {
-    DefaultTT = llvm::Triple("aarch64-unknown-linux-gnu");
-    DefaultDL = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
-    DefaultCPU = "generic";
-    DefaultFeatures = "";
-    LLVMInitializeAArch64TargetInfo();
-    LLVMInitializeAArch64Target();
-    LLVMInitializeAArch64TargetMC();
-    LLVMInitializeAArch64AsmParser();
-    LLVMInitializeAArch64AsmPrinter();
-  } else if (opt_backend == "riscv64") {
-    DefaultTT = llvm::Triple("riscv64-unknown-linux-gnu");
-    DefaultDL = "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128";
-    DefaultCPU = "generic";
-    // the RVA23U64 profile, rather than fine-grained flags, so we track
-    // what real application processors implement. this is RVA22U64
-    // (RV64IMAFDC + B + Zfhmin + Zicbo* + the Zicc*/Za64rs/Zic64b/Zkt
-    // architectural guarantees) plus V, Zicond, Zfa, Zcb, Zvbb, Zvfhmin,
-    // Zvkt, Zimop, Zcmop, Zihintntl, Zawrs and Supm. note that no RVA
-    // profile includes Q, and that RVA23 mandates only Zfhmin, so f16
-    // arithmetic is promoted to f32.
-    DefaultFeatures = "+rva23u64";
-    LLVMInitializeRISCVTargetInfo();
-    LLVMInitializeRISCVTarget();
-    LLVMInitializeRISCVTargetMC();
-    LLVMInitializeRISCVAsmParser();
-    LLVMInitializeRISCVAsmPrinter();
-  } else {
-    *out << "ERROR: Only aarch64 or riscv64 are supported\n";
+  // choose the target and set up the module exactly as llc does; see
+  // compileModule() in llvm/tools/llc/llc.cpp. only the choice of triple
+  // lives in llc itself, everything else is LLVM library code:
+  //  - -mtriple overrides the module's triple, and with neither, the
+  //    default triple is used
+  //  - -march picks the backend by name and overrides the triple's
+  //    architecture
+  //  - the data layout comes from the triple (and the ABI); the module's
+  //    own data layout is ignored
+  //  - -mcpu and -mtune apply to functions without their own "target-cpu"
+  //    and "tune-cpu"; -mattr is appended to each function's
+  //    "target-features", so on a conflict the command line wins
+  LLVMInitializeAArch64TargetInfo();
+  LLVMInitializeAArch64Target();
+  LLVMInitializeAArch64TargetMC();
+  LLVMInitializeAArch64AsmParser();
+  LLVMInitializeAArch64AsmPrinter();
+  LLVMInitializeRISCVTargetInfo();
+  LLVMInitializeRISCVTarget();
+  LLVMInitializeRISCVTargetMC();
+  LLVMInitializeRISCVAsmParser();
+  LLVMInitializeRISCVAsmPrinter();
+
+  llvm::Triple TheTriple = srcModule->getTargetTriple();
+  if (!opt_mtriple.empty())
+    TheTriple = llvm::Triple(llvm::Triple::normalize(opt_mtriple));
+  if (TheTriple.getTriple().empty())
+    TheTriple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
+
+  auto &LibOpts = lifter::libraryOptions();
+  auto ETM = llvm::codegen::createTargetMachineForTriple(LibOpts, TheTriple);
+  if (!ETM) {
+    *out << "ERROR: " << llvm::toString(ETM.takeError()) << "\n";
+    exit(-1);
+  }
+  TM = std::move(*ETM);
+
+  // -march may have changed the architecture
+  const llvm::Triple &TT = TM->getTargetTriple();
+  if (TT.getArch() != llvm::Triple::aarch64 &&
+      TT.getArch() != llvm::Triple::riscv64) {
+    *out << "ERROR: Only aarch64 and riscv64 are supported, not '" << TT.str()
+         << "'\n";
     exit(-1);
   }
 
-  srcModule.get()->setTargetTriple(DefaultTT);
-  srcModule.get()->setDataLayout(DefaultDL);
+  srcModule->setTargetTriple(TT);
+  srcModule->setDataLayout(TM->createDataLayout());
+
+  if (!llvm::codegen::getExplicitCodeModel(LibOpts))
+    if (auto CM = srcModule->getCodeModel())
+      TM->setCodeModel(*CM);
+  if (auto LDT = llvm::codegen::getExplicitLargeDataThreshold(LibOpts))
+    TM->setLargeDataThreshold(*LDT);
+
+  llvm::codegen::setFunctionAttributes(
+      *srcModule, llvm::codegen::getCPUStr(LibOpts),
+      llvm::codegen::getFeaturesStr(LibOpts),
+      llvm::codegen::getTuneCPUStr(LibOpts));
 
   auto &DL = srcModule.get()->getDataLayout();
   llvm::Triple targetTriple(srcModule.get()->getTargetTriple());

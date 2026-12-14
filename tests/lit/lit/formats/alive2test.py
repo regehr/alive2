@@ -64,6 +64,16 @@ def readFile(path):
   fd = open(path, 'r')
   return fd.read()
 
+# backend-tv picks its target the way llc does: -mtriple overrides the
+# module's triple, and the other llc flags (-mcpu, -mattr, ...) work as they
+# do in llc. like llc's own tests, we give the target explicitly, so that
+# a test's triple (some are from macOS, for example) doesn't matter. for
+# RISC-V, the RVA23U64 profile tracks what real application processors
+# implement.
+AARCH64_TARGET = ['-mtriple=aarch64-unknown-linux-gnu']
+RISCV64_TARGET = ['-mtriple=riscv64-unknown-linux-gnu', '-mattr=+rva23u64']
+
+
 class Alive2TestCase(lit.Test.Test):
   def __init__(self, suite, path_in_suite, config, use_aslp, file_path = None):
     super().__init__(suite, path_in_suite, config, file_path)
@@ -134,22 +144,22 @@ class Alive2Test(TestFormat):
         return lit.Test.UNSUPPORTED, ''
 
     if alive_tv_4:
-      cmd = ['./backend-tv', '-smt-to=60000', '-always-verify']
+      cmd = ['./backend-tv', '-smt-to=60000', '-always-verify'] + AARCH64_TARGET
       if not has_exe('backend-tv'):
         return lit.Test.UNSUPPORTED, ''
 
     if alive_tv_5:
-      cmd = ['./backend-tv', '-smt-to=60000', '-always-verify']
+      cmd = ['./backend-tv', '-smt-to=60000', '-always-verify'] + AARCH64_TARGET
       if not has_exe('backend-tv'):
         return lit.Test.UNSUPPORTED, ''
 
     if alive_tv_6:
-      cmd = ['./backend-tv', '-smt-to=60000', '-always-verify', '-backend=riscv64']
+      cmd = ['./backend-tv', '-smt-to=60000', '-always-verify'] + RISCV64_TARGET
       if not has_exe('backend-tv'):
         return lit.Test.UNSUPPORTED, ''
 
     if alive_tv_7:
-      cmd = ['./backend-tv', '-smt-to=60000', '-always-verify', '-backend=riscv64']
+      cmd = ['./backend-tv', '-smt-to=60000', '-always-verify'] + RISCV64_TARGET
       if not has_exe('backend-tv'):
         return lit.Test.UNSUPPORTED, ''
 

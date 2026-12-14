@@ -46,30 +46,6 @@ struct CodegenDiagnosticHandler : DiagnosticHandler {
 };
 } // namespace
 
-string lifter::effectiveCPU(const Function &F, const char *DefaultCPU) {
-  if (F.hasFnAttribute("target-cpu"))
-    return F.getFnAttribute("target-cpu").getValueAsString().str();
-  return DefaultCPU;
-}
-
-string lifter::effectiveFeatures(const Function &F,
-                                 const char *DefaultFeatures) {
-  if (!F.hasFnAttribute("target-features"))
-    return DefaultFeatures;
-  string features =
-      F.getFnAttribute("target-features").getValueAsString().str();
-  if (DefaultFeatures[0] != '\0')
-    features += string(",") + DefaultFeatures;
-  return features;
-}
-
-void appendTargetFeatures(std::unique_ptr<llvm::Module> &MClone,
-                          const char *DefaultFeatures) {
-  for (llvm::Function &F : *MClone)
-    if (F.hasFnAttribute("target-features"))
-      F.addFnAttr("target-features", effectiveFeatures(F, DefaultFeatures));
-}
-
 namespace {
 
 /*
@@ -120,21 +96,11 @@ char RecordFrameSize::ID = 0;
 } // namespace
 
 unique_ptr<MemoryBuffer>
-lifter::generateAsm(Module &M, const Target *Targ, Triple DefaultTT,
-                    const char *DefaultCPU, const char *DefaultFeatures,
+lifter::generateAsm(Module &M, TargetMachine &TM,
                     map<string, uint64_t> *FrameSizes) {
-  assert(DefaultFeatures && "[generateAsm] DefaultFeatures must be set");
-  TargetOptions Opt;
-  // TargetOptions::FloatABIType is gone; the float ABI now comes from the
-  // triple, and Triple::getDefaultFloatABI() is Hard for both aarch64-linux
-  // and riscv64-linux, so this matches the previous behavior
-  auto RM = optional<Reloc::Model>();
-  unique_ptr<TargetMachine> TM(Targ->createTargetMachine(
-      DefaultTT, DefaultCPU, DefaultFeatures, Opt, RM));
-
   // we should never allow machine outlining
-  TM->setMachineOutliner(false);
-  TM->setSupportsDefaultOutlining(false);
+  TM.setMachineOutliner(false);
+  TM.setSupportsDefaultOutlining(false);
 
   Asm = "";
   raw_svector_ostream os(Asm);
@@ -151,7 +117,7 @@ lifter::generateAsm(Module &M, const Target *Targ, Triple DefaultTT,
       });
 
   legacy::PassManager pass;
-  if (TM->addPassesToEmitFile(pass, os, nullptr, CodeGenFileType::AssemblyFile,
+  if (TM.addPassesToEmitFile(pass, os, nullptr, CodeGenFileType::AssemblyFile,
                               false)) {
     cerr << "\nERROR: Failed to add pass to generate assembly\n\n";
     exit(-1);
@@ -161,10 +127,6 @@ lifter::generateAsm(Module &M, const Target *Targ, Triple DefaultTT,
    * these changes are non-trivial refinements
    */
   auto MClone = CloneModule(M);
-  MClone->setDataLayout(TM->createDataLayout());
-
-  if (DefaultFeatures[0] != '\0')
-    appendTargetFeatures(MClone, DefaultFeatures);
 
   auto &Ctx = MClone->getContext();
   auto oldHandler = Ctx.getDiagnosticHandler();

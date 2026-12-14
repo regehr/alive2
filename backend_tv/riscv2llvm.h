@@ -443,9 +443,7 @@ class riscv2llvm final : public mc2llvm {
 public:
   riscv2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
              std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
-             std::ostream *out, const llvm::Target *Targ,
-             llvm::Triple DefaultTT, const char *DefaultCPU,
-             const char *DefaultFeatures);
+             std::ostream *out, llvm::TargetMachine &TM);
 };
 
 } // end namespace lifter

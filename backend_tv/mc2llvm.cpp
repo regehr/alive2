@@ -995,7 +995,7 @@ void mc2llvm::parseAssembly() {
   SrcMgr.AddNewSourceBuffer(std::move(MB), llvm::SMLoc());
 
   InstPrinter =
-      Targ->createMCInstPrinter(DefaultTT, 0, *MAI.get(), *MCII.get(), *MRI);
+      Targ->createMCInstPrinter(TT, 0, *MAI.get(), *MCII.get(), *MRI);
   InstPrinter->setPrintImmHex(true);
 
   // the target's analysis, not the generic one: RISC-V only knows that

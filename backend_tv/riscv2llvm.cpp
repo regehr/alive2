@@ -26,10 +26,8 @@ static bool isCalleeSavedReg(unsigned reg) {
 riscv2llvm::riscv2llvm(
     Function *srcFn, unique_ptr<MemoryBuffer> MB,
     std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
-    std::ostream *out, const llvm::Target *Targ, llvm::Triple DefaultTT,
-    const char *DefaultCPU, const char *DefaultFeatures)
-    : mc2llvm(srcFn, std::move(MB), lineMap, out, Targ, DefaultTT, DefaultCPU,
-              DefaultFeatures) {}
+    std::ostream *out, llvm::TargetMachine &TM)
+    : mc2llvm(srcFn, std::move(MB), lineMap, out, TM) {}
 
 unsigned riscv2llvm::branchInst() {
   return RISCV::C_J;

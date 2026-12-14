@@ -51,14 +51,17 @@ REPO = Path(__file__).resolve().parents[2]
 # function name is either a bare identifier or a quoted string.
 DEFINE_RE = re.compile(
     r'^\s*define\b[^@]*@("(?:[^"\\]|\\.)*"|[-a-zA-Z$._0-9]+)\s*\(', re.M)
-# Per-architecture settings: the backend-tv -backend value, the CodeGen
+# Per-architecture settings: the llc-style target flags for backend-tv, the CodeGen
 # test directory and suite name, and a regex for the RUN-line text that
 # marks a test as targeting this architecture (used both to select CodeGen
 # tests and to prefer that RUN line's sed command).
 ARCHES = {
-    'riscv64': {'backend': 'riscv64', 'codegen_dir': 'RISCV',
+    'riscv64': {'target': ['-mtriple=riscv64-unknown-linux-gnu',
+                           '-mattr=+rva23u64'],
+                'codegen_dir': 'RISCV',
                 'suite': 'CodeGen-RISCV', 'run_kw': r'riscv64'},
-    'aarch64': {'backend': 'aarch64', 'codegen_dir': 'AArch64',
+    'aarch64': {'target': ['-mtriple=aarch64-unknown-linux-gnu'],
+                'codegen_dir': 'AArch64',
                 'suite': 'CodeGen-AArch64', 'run_kw': r'aarch64|arm64'},
 }
 SUITES = ('transforms', 'codegen')
@@ -225,7 +228,7 @@ def classify(rc, output, timed_out):
 
 def run_one(job, args):
     suite, rel, path, inp, idx, fn, log = job
-    cmd = [str(args.backend_tv), f'-backend={ARCHES[args.arch]["backend"]}',
+    cmd = [str(args.backend_tv), *ARCHES[args.arch]['target'],
            '-always-verify', '--terse',
            f'--fn={fn}', *args.extra, str(inp)]
 
