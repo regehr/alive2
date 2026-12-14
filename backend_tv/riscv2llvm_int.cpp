@@ -609,6 +609,10 @@ void riscv2llvm::liftIntUnary(unsigned opcode) {
   case RISCV::REV8_RV64:
     res = createBSwap(a);
     break;
+  case RISCV::BREV8:
+    // reverse the bits within each byte, leaving the bytes in place
+    res = createBSwap(createBitReverse(a));
+    break;
   case RISCV::SEXT_B:
     res = createTrunc(a, getIntTy(8));
     break;
@@ -667,6 +671,58 @@ void riscv2llvm::liftLogicNot(unsigned opcode) {
     assert(false);
   }
   updateOutputReg(res);
+}
+
+/*
+ * Zbkb and Zbc instructions
+ */
+
+// pack, packh, packw: concatenate the low halves (or low bytes, for packh)
+// of rs1 and rs2, with rs1 in the low part
+void riscv2llvm::liftPack(unsigned opcode) {
+  unsigned half{0}, width{0};
+  switch (opcode) {
+  case RISCV::PACK:
+    half = 32;
+    width = 64;
+    break;
+  case RISCV::PACKH:
+    half = 8;
+    width = 64;
+    break;
+  case RISCV::PACKW:
+    half = 16;
+    width = 32;
+    break;
+  default:
+    assert(false);
+  }
+  auto a = readFromRegOperand(1);
+  auto b = readFromRegOperand(2);
+  auto halfTy = getIntTy(half);
+  auto ty = getIntTy(width);
+  auto lo = createZExt(createTrunc(a, halfTy), ty);
+  auto hi = createZExt(createTrunc(b, halfTy), ty);
+  auto res = createOr(lo, createRawShl(hi, getUnsignedIntConst(half, width)));
+  // packh zero-extends its 16-bit result (done above, since width is 64);
+  // packw sign-extends its 32-bit result
+  updateOutputReg(res, /*SExt=*/true);
+}
+
+// clmul returns the low 64 bits of the 128-bit carry-less product, clmulh
+// bits 127:64, and clmulr bits 126:63
+void riscv2llvm::liftClmul(unsigned opcode) {
+  auto a = readFromRegOperand(1);
+  auto b = readFromRegOperand(2);
+  if (opcode == RISCV::CLMUL) {
+    updateOutputReg(createClmul(a, b));
+    return;
+  }
+  auto i128 = getIntTy(128);
+  auto prod = createClmul(createZExt(a, i128), createZExt(b, i128));
+  unsigned shamt = opcode == RISCV::CLMULH ? 64 : 63;
+  auto shifted = createRawLShr(prod, getUnsignedIntConst(shamt, 128));
+  updateOutputReg(createTrunc(shifted, getIntTy(64)));
 }
 
 // sh{1,2,3}add and their .uw forms

@@ -130,6 +130,8 @@ class riscv2llvm final : public mc2llvm {
   void liftMinMax(unsigned opcode);
   void liftLogicNot(unsigned opcode);
   void liftShAdd(unsigned shamt, bool isUW);
+  void liftPack(unsigned opcode);
+  void liftClmul(unsigned opcode);
 
   // scalar floating-point instructions (riscv2llvm_float.cpp)
   llvm::Value *liftRoundingToInt(llvm::Value *src, int64_t mode);

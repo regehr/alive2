@@ -561,6 +561,12 @@ public:
     return llvm::CallInst::Create(decl, {v}, nextName(), LLVMBB);
   }
 
+  llvm::CallInst *createClmul(llvm::Value *a, llvm::Value *b) {
+    auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
+        LiftedModule, llvm::Intrinsic::clmul, a->getType());
+    return llvm::CallInst::Create(decl, {a, b}, nextName(), LLVMBB);
+  }
+
   llvm::CallInst *createAbs(llvm::Value *v) {
     auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::abs, v->getType());
