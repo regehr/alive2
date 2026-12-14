@@ -380,8 +380,12 @@ public:
       FunctionEnded = true;
   }
 
-  // FIXME -- we probably need a proper recursive descent parser for
-  // MCExprs here
+  // only a bare symbol and a single level of symbol+constant or
+  // symbol-constant are modeled; anything else is rejected. Forms that
+  // still reduce to symbol+offset -- commuted (8+g), nested (g+4+4), or
+  // a .set symbol (emitAssignment records nothing) -- would need a
+  // recursive walk over the MCExpr, but codegen emits only the flat
+  // form, so they arise only in hand-written --asm-input
   virtual void emitValueImpl(const llvm::MCExpr *Value, unsigned Size,
                              llvm::SMLoc Loc = llvm::SMLoc()) override;
 
