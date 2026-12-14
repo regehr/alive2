@@ -1,0 +1,170 @@
+# 16-bit floating point (`half` and `bfloat`) in backend-tv
+
+Goal: `half` and `bfloat` on both AArch64 and RV64, scalar and vector.
+Alive2 itself already supports both types, so all of the work is in
+backend-tv.
+
+## Where things stand
+
+- **RV64:** scalar `half` works: Zfhmin, plus Zfh arithmetic with a
+  `"target-features"` attribute. NaN-boxing (`updateFPReg`, `isNaNBoxed`)
+  works at any width, the `F*_H` register views are wired up, and the
+  Zvfhmin conversions lift. Missing: all of `bfloat`, and vector `half`
+  arithmetic (Zvfh).
+- **AArch64:** both types are rejected up front (`checkTypeSupport`,
+  `arm2llvm.cpp:~1540`). H registers already alias Q (`getRegSize`,
+  `mapRegToBackingReg`), `readFromFPOperand` accepts 16 bits, and
+  `FCVT{S,D}H`, `FCVTH{S,D}`, `FCVTZ*H` and `FMOV*H` have handlers that IR
+  can't reach yet.
+- **Done (2026-12-14):** per-function `"target-cpu"`/`"target-features"`
+  now reach the MC asm parser (the old GAPS 3.A.1), so `+fullfp16` and
+  `+bf16` code parses on AArch64.
+
+What llc emits for some small samples:
+
+| | AArch64 generic | AArch64 +fullfp16,+bf16 | RV64 rva23u64 | RV64 +zfh,+zfbfmin,+zvfh,+zvfbfmin |
+|---|---|---|---|---|
+| `half` scalar | `fcvt` to f32, then back | `fadd h0,h0,h1` | `fcvt.s.h` to f32 | `fadd.h` |
+| `bfloat` ext | `shll v.4s, v.4h, #16` | same | `fmv.x.w`/`slli`/`fmv.w.x` | `fcvt.s.bf16` |
+| `bfloat` trunc | rounding done with integer ops | `bfcvt` | `call __truncsfbf2` | `fcvt.bf16.s` |
+| `<4 x half>` | `fcvtl`/`fcvtn` | `fadd v.4h` | `vfwcvt`/`vfncvt` | `vfadd` at e16 |
+| `<4 x bfloat>` | `shll`, then `addhn` to round | `bfcvtn` | split into scalars, returned through memory | `vfwcvtbf16`/`vfncvtbf16` |
+
+## Phase 0: Shared infrastructure
+
+- [x] AArch64 per-function target features reach the asm parser.
+- [ ] **Telling `half` from `bfloat`.** `getFPType(bits)`,
+      `getVecTy(..., isFP)`, `getZeroFPVec` and `getBitWidth` (`mc2llvm.h`)
+      map a width to a type, so 16 always means `half`.
+  - Add an explicit FP-format parameter that defaults to IEEE, so the
+    existing ~25 call sites keep working.
+  - Add `isBFloatTy` to `getBitWidth`, and allow 16 in `getZeroFPVec`.
+  - Only BF16 instructions and ABI-typed values need to ask for `bfloat`
+    explicitly.
+- [ ] **Type gating.** Relax these checks step by step, as each piece
+      starts working:
+  - `arm2llvm::checkTypeSupport`
+  - `arm2llvm::checkShortVectorTy` (add `half`/`bfloat` elements)
+  - the AArch64 inline-asm type checks (`arm2llvm_inline_asm.cpp:~252-263`)
+  - `riscv2llvm::checkTypeSupport` and `checkVectorElt`
+  - `badType` in `tools/backend-tv.cpp:~286`
+
+  On RV64, `bfloat` vectors without Zvfbfmin should stay rejected, because
+  llc splits them into scalars and returns them through memory.
+- [ ] **ABI model.** `CCAssigner` (`abi.cpp`) should already handle 16-bit
+      FP types, but that is unverified.
+  - Add `half` and `bfloat` to `FP_TYPES`, and to the vector element types,
+    in `backend_tv/scripts/abi-difftest.py`.
+  - Run it on both targets.
+- [ ] **Libcall model for `__truncsfbf2`.** RV64 at RVA23 calls it for every
+      `fptrunc` to `bfloat`.
+  - Synthesize a body (`fptrunc float to bfloat`), the same way
+    `createSinCos` in `mc2llvm.cpp` does.
+  - Check its NaN-boxing contract against llc's caller code, which ORs in
+    `0xffff0000` after the call.
+- [ ] **Tests.**
+  - New test directories for each format and target (for example
+    `tests/arm-tv/fp16`, `tests/arm-tv/bf16`,
+    `tests/riscv-tv/extensions/zfbfmin`).
+  - Flip the tests that currently expect rejection:
+    `arm-tv/abi/arg-half-unsupported`,
+    `arm-tv/unhandled/{half,bfloat}-unused-arg`,
+    `arm-tv/unhandled/FMOVSWr-1.aarch64.aarch64.ll`,
+    `riscv-tv/abi/bfloat-unused-arg`.
+  - Rewrite the placeholder asm tests `arm-tv/instructions/FCVTHSr-1`,
+    `FCVTHDr-1`, `FCVTDHr-1` and `FCVTZUUWHr-1` to use real `half`.
+
+## Phase 1: Core changes
+
+### AArch64
+
+- [ ] Arguments, returns and call results for 16-bit scalars and for
+      `<4/8 x half|bfloat>` (`arm2llvm.cpp`: function entry, `doReturn`,
+      call lowering).
+  - Read the low 16 bits of Q *n*.
+  - For a stack argument, load an i16 from its 8-byte slot.
+  - For a call result, store only 16 bits and leave the rest of Q unknown.
+- [ ] Confirm that `enforceSExtZExt` is a no-op for 16-bit FP values.
+- [ ] `readFromVecOperand` and `getIndexedFPElement` take an FP-format
+      argument for 16-bit lanes.
+- [ ] Inline asm: allow 16-bit FP with the `w` constraint.
+- [ ] Decide how to model FPCR.FZ16, and FPCR.AH if any BF16 instruction
+      depends on it. Probably assume the defaults, as is already done for
+      rounding (RNE).
+- [ ] Check the AArch64 NaN-propagation and default-NaN handling at 16 bits.
+
+### RV64
+
+- [ ] `bfloat` scalars use the `F*_H` register views and the existing
+      NaN-boxing. Only the FP type a read produces depends on the
+      instruction.
+- [ ] Copy the `half` ABI tests (`half-gpr-*`, `nanbox-*-half*`) for
+      `bfloat`.
+- [ ] Vector `bfloat`: allow it only where Zvfbfmin makes it legal, and
+      reject it with a clear error otherwise.
+
+## Phase 2: Instructions
+
+### AArch64, default features (reachable as soon as Phase 1 is done)
+
+- [ ] `FCVTL`/`FCVTL2`/`FCVTN`/`FCVTN2` for `4h`/`8h` (vector `fpext` and
+      `fptrunc`; also listed as missing in GAPS 3.C)
+- [ ] `SHLL`/`SHLL2`, used to widen `bfloat`
+- [ ] `lift_fcvt_3` (`arm2llvm_float.cpp`), which is still a TODO
+- [ ] H-register loads, stores and lane moves, wherever probes show them
+      missing
+
+### AArch64 `+fullfp16`
+
+- [ ] H forms of the scalar FP instructions. Most lifters already work at
+      any width, so this is mostly adding `...Hrr`/`...Hr` cases:
+  - arithmetic: `FADD`, `FSUB`, `FMUL`, `FDIV`, `FMADD`/`FMSUB`, `FNM*`,
+    `FABS`, `FNEG`, `FSQRT`
+  - compare and select: `FCMP`, `FCCMP`, `FCSEL`
+  - min/max and rounding: `FMIN*`, `FMAX*`, `FRINT*`
+  - conversions and moves: `SCVTF`, `UCVTF`, `FCVTAS` and friends,
+    `FMOVHi`
+- [ ] `v4f16`/`v8f16` vector forms, then the by-element and across-vector
+      forms (`FMAXNMV` and friends)
+
+### AArch64 `+bf16`
+
+- [ ] `BFCVT`, `BFCVTN`/`BFCVTN2`. Check the rounding, denormal and NaN
+      rules against the ASL spec.
+- [ ] `BFMLALB`/`BFMLALT`, `BFDOT`, `BFMMLA`. These are lower priority,
+      since only intrinsics reach them.
+
+### RV64
+
+- [ ] Zfbfmin: `FCVT.BF16.S`, `FCVT.S.BF16`
+- [ ] Zvfbfmin: `VFWCVTBF16.F.F.V`, `VFNCVTBF16.F.F.W`
+- [ ] Zvfbfwma: `VFWMACCBF16` (`.vv`/`.vf`)
+- [ ] Zvfh: remove the SEW=16 `vectorError` gate
+      (`riscv2llvm_vector_fp.cpp:~52`), then check each vector FP lifter at
+      e16.
+- [ ] Audit the Zfa `.h` forms (`fli.h`, `fround.h`, `froundnx.h`,
+      `fminm.h`/`fmaxm.h`, `fleq.h`/`fltq.h`).
+
+## Risks
+
+- **Solver time.** GAPS already records that RV64 `half` arithmetic takes
+  30–300 s, so expect timeouts. Keep the tests small.
+- **NaN rules differ between the targets.** RV64 produces canonical NaNs;
+  AArch64 propagates NaNs and has a default-NaN mode. Both apply to 16-bit
+  lanes, and BF16 has quirks of its own.
+- **ASLp is off in this build.** The ASLp path is not covered by this plan.
+
+## Documentation
+
+- [ ] Update GAPS.md as each item lands: 1.B (FP types), 2.B (half
+      precision), 2.D (BF16 extensions), 3.B (FP types), 3.C (FP16 and
+      BF16).
+
+## Suggested order
+
+1. The `getFPType` format refactor and the abi-difftest additions.
+2. `half`/`bfloat` scalars on AArch64 at default features, plus `SHLL` and
+   `FCVTL`/`FCVTN`.
+3. `__truncsfbf2` and Zfbfmin on RV64.
+4. AArch64 `+fullfp16` scalar instructions, then the vector forms.
+5. AArch64 `+bf16`, then RV64 Zvfh, Zvfbfmin and Zvfbfwma.

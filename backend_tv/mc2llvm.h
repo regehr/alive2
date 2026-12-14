@@ -70,6 +70,12 @@ public:
   // general-purpose registers
   llvm::Value *initialSP{nullptr}, *initialReg[32]{nullptr};
   llvm::Function *assertDecl{nullptr};
+  // what llc compiled srcFn for, which the assembly is parsed with; see
+  // lifter::effectiveFeatures(). AArch64 assembly says nothing about the
+  // extensions it uses, unlike RISC-V's .option arch, so without these the
+  // parser rejects, e.g., a crc32b from a function with "+crc". declared
+  // before STI, which is built from them
+  std::string FnCPU, FnFeatures;
   std::unique_ptr<llvm::MCSubtargetInfo> STI;
   std::unique_ptr<llvm::MCInstrAnalysis> IA;
   const llvm::DataLayout &DL;
@@ -127,8 +133,9 @@ public:
         DefaultTT{DefaultTT}, Targ{Targ},
         LiftedModule{new llvm::Module("LiftedModule", srcFn->getContext())},
         Ctx{srcFn->getContext()}, srcFn{srcFn},
-        STI{Targ->createMCSubtargetInfo(DefaultTT, DefaultCPU,
-                                        DefaultFeatures)},
+        FnCPU{lifter::effectiveCPU(*srcFn, DefaultCPU)},
+        FnFeatures{lifter::effectiveFeatures(*srcFn, DefaultFeatures)},
+        STI{Targ->createMCSubtargetInfo(DefaultTT, FnCPU, FnFeatures)},
         DL{srcFn->getParent()->getDataLayout()},
         MCII{Targ->createMCInstrInfo()}, MRI{Targ->createMCRegInfo(DefaultTT)},
         MCOptions{lifter::getMCTargetOptions()},
