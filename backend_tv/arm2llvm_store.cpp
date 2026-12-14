@@ -54,7 +54,7 @@ void arm2llvm::lift_stp_2(unsigned opcode) {
   }
   auto loaded1 = readFromOperand(1);
   auto loaded2 = readFromOperand(2);
-  unsigned size = pow(2, scale);
+  unsigned size = 1u << scale;
 
   // Start offset as 7-bit signed integer
   assert(imm <= 63 && imm >= -64);

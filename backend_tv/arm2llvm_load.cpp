@@ -47,7 +47,7 @@ void arm2llvm::lift_ldp_2(unsigned opcode) {
     sExt = false;
     break;
   }
-  unsigned size = pow(2, scale);
+  unsigned size = 1u << scale;
   auto &op0 = CurInst->getOperand(0);
   auto &op1 = CurInst->getOperand(1);
   auto &op2 = CurInst->getOperand(2);
