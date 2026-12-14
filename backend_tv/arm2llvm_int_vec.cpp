@@ -827,6 +827,19 @@ void arm2llvm::lift_vec_binop(unsigned opcode) {
     ext = extKind::ZExt;
     op = [&](Value *a, Value *b) { return createMul(a, b); };
     break;
+  case AArch64::PMULLv16i8:
+    // PMULL2
+    a = createRawLShr(a, getUnsignedIntConst(64, 128));
+    b = createRawLShr(b, getUnsignedIntConst(64, 128));
+  case AArch64::PMULLv8i8:
+    // the carry-less product of two 8-bit polynomials fits in 16 bits
+    ext = extKind::ZExt;
+    op = [&](Value *a, Value *b) { return createClmul(a, b); };
+    break;
+  case AArch64::PMULv8i8:
+  case AArch64::PMULv16i8:
+    op = [&](Value *a, Value *b) { return createClmul(a, b); };
+    break;
   case AArch64::SMULLv16i8_v8i16:
   case AArch64::SMULLv4i32_v2i64:
   case AArch64::SMULLv8i16_v4i32:
@@ -1201,6 +1214,7 @@ void arm2llvm::lift_vec_binop(unsigned opcode) {
     break;
   case AArch64::ORNv8i8:
   case AArch64::UMULLv8i8_v8i16:
+  case AArch64::PMULLv8i8:
   case AArch64::SMINv8i8:
   case AArch64::SMAXv8i8:
   case AArch64::UMINv8i8:
@@ -1211,6 +1225,7 @@ void arm2llvm::lift_vec_binop(unsigned opcode) {
   case AArch64::UMAXPv8i8:
   case AArch64::SMULLv8i8_v8i16:
   case AArch64::MULv8i8:
+  case AArch64::PMULv8i8:
   case AArch64::SSHLLv8i8_shift:
   case AArch64::SSHRv8i8_shift:
   case AArch64::SHLv8i8_shift:
@@ -1270,6 +1285,7 @@ void arm2llvm::lift_vec_binop(unsigned opcode) {
     break;
   case AArch64::ORNv16i8:
   case AArch64::UMULLv16i8_v8i16:
+  case AArch64::PMULLv16i8:
   case AArch64::SMINv16i8:
   case AArch64::SMAXv16i8:
   case AArch64::UMINv16i8:
@@ -1281,6 +1297,7 @@ void arm2llvm::lift_vec_binop(unsigned opcode) {
   case AArch64::SMULLv16i8_v8i16:
   case AArch64::USHRv16i8_shift:
   case AArch64::MULv16i8:
+  case AArch64::PMULv16i8:
   case AArch64::SSHLLv16i8_shift:
   case AArch64::ADDv16i8:
   case AArch64::SUBv16i8:
@@ -1524,15 +1541,23 @@ void arm2llvm::lift_tbl(unsigned opcode) {
   int lanes;
   switch (opcode) {
   case AArch64::TBLv8i8One:
+  case AArch64::TBXv8i8One:
   case AArch64::TBLv8i8Two:
+  case AArch64::TBXv8i8Two:
   case AArch64::TBLv8i8Three:
+  case AArch64::TBXv8i8Three:
   case AArch64::TBLv8i8Four:
+  case AArch64::TBXv8i8Four:
     lanes = 8;
     break;
   case AArch64::TBLv16i8One:
+  case AArch64::TBXv16i8One:
   case AArch64::TBLv16i8Two:
+  case AArch64::TBXv16i8Two:
   case AArch64::TBLv16i8Three:
+  case AArch64::TBXv16i8Three:
   case AArch64::TBLv16i8Four:
+  case AArch64::TBXv16i8Four:
     lanes = 16;
     break;
   default:
@@ -1541,27 +1566,54 @@ void arm2llvm::lift_tbl(unsigned opcode) {
   int nregs;
   switch (opcode) {
   case AArch64::TBLv8i8One:
+  case AArch64::TBXv8i8One:
   case AArch64::TBLv16i8One:
+  case AArch64::TBXv16i8One:
     nregs = 1;
     break;
   case AArch64::TBLv8i8Two:
+  case AArch64::TBXv8i8Two:
   case AArch64::TBLv16i8Two:
+  case AArch64::TBXv16i8Two:
     nregs = 2;
     break;
   case AArch64::TBLv8i8Three:
+  case AArch64::TBXv8i8Three:
   case AArch64::TBLv16i8Three:
+  case AArch64::TBXv16i8Three:
     nregs = 3;
     break;
   case AArch64::TBLv8i8Four:
+  case AArch64::TBXv8i8Four:
   case AArch64::TBLv16i8Four:
+  case AArch64::TBXv16i8Four:
     nregs = 4;
     break;
   default:
     assert(false);
   }
+  // TBX has the destination as a tied input in operand 1, which shifts the
+  // table and index operands by one; out-of-range indices keep the
+  // corresponding destination byte instead of producing zero
+  bool isTBX = false;
+  switch (opcode) {
+  case AArch64::TBXv8i8One:
+  case AArch64::TBXv8i8Two:
+  case AArch64::TBXv8i8Three:
+  case AArch64::TBXv8i8Four:
+  case AArch64::TBXv16i8One:
+  case AArch64::TBXv16i8Two:
+  case AArch64::TBXv16i8Three:
+  case AArch64::TBXv16i8Four:
+    isTBX = true;
+    break;
+  default:
+    break;
+  }
+  int listOp = isTBX ? 2 : 1;
   auto vTy = getVecTy(8, lanes);
   auto fullTy = getVecTy(8, 16);
-  auto baseReg = decodeRegSet(CurInst->getOperand(1).getReg());
+  auto baseReg = decodeRegSet(CurInst->getOperand(listOp).getReg());
   vector<Value *> regs;
   for (int i = 0; i < nregs; ++i) {
     regs.push_back(createBitCast(readFromRegOld(baseReg), fullTy));
@@ -1569,11 +1621,13 @@ void arm2llvm::lift_tbl(unsigned opcode) {
     if (baseReg > AArch64::Q31)
       baseReg = AArch64::Q0;
   }
-  auto src = createBitCast(readFromOperand(2), vTy);
+  auto src = createBitCast(readFromOperand(listOp + 1), vTy);
+  Value *dest = isTBX ? createBitCast(readFromOperand(1), vTy) : nullptr;
   Value *res = getUndefVec(lanes, 8);
   for (int i = 0; i < lanes; ++i) {
     auto idx = createExtractElement(src, i);
-    auto entry = tblHelper(regs, idx);
+    auto entry =
+        tblHelper(regs, idx, isTBX ? createExtractElement(dest, i) : nullptr);
     res = createInsertElement(res, entry, i);
   }
   updateOutputReg(res);

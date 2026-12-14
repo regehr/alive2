@@ -256,19 +256,20 @@ unsigned arm2llvm::decodeRegSet(unsigned r) {
   llvm_unreachable("decodeRegSet: not a D or Q register list");
 }
 
-Value *arm2llvm::tblHelper2(vector<Value *> &tbl, Value *idx, unsigned i) {
+Value *arm2llvm::tblHelper2(vector<Value *> &tbl, Value *idx, unsigned i,
+                            Value *dflt) {
   if (i == tbl.size())
-    return getUnsignedIntConst(0, 8);
+    return dflt ? dflt : getUnsignedIntConst(0, 8);
   auto cond = createICmp(ICmpInst::Predicate::ICMP_ULT, idx,
                          getUnsignedIntConst((i + 1) * 16, 8));
   auto adjIdx = createSub(idx, getUnsignedIntConst(i * 16, 8));
   auto t = createExtractElement(tbl.at(i), adjIdx);
-  auto f = tblHelper2(tbl, idx, i + 1);
+  auto f = tblHelper2(tbl, idx, i + 1, dflt);
   return createSelect(cond, t, f);
 }
 
-Value *arm2llvm::tblHelper(vector<Value *> &tbl, Value *idx) {
-  return tblHelper2(tbl, idx, 0);
+Value *arm2llvm::tblHelper(vector<Value *> &tbl, Value *idx, Value *dflt) {
+  return tblHelper2(tbl, idx, 0, dflt);
 }
 
 tuple<Value *, int> arm2llvm::getParamsLoadImmed() {

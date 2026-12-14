@@ -48,9 +48,11 @@ public:
   unsigned decodeRegSet(unsigned r);
 
   llvm::Value *tblHelper2(std::vector<llvm::Value *> &tbl, llvm::Value *idx,
-                          unsigned i);
+                          unsigned i, llvm::Value *dflt);
 
-  llvm::Value *tblHelper(std::vector<llvm::Value *> &tbl, llvm::Value *idx);
+  // dflt is the result for an out-of-range index; nullptr means zero (TBL)
+  llvm::Value *tblHelper(std::vector<llvm::Value *> &tbl, llvm::Value *idx,
+                         llvm::Value *dflt = nullptr);
 
   std::tuple<llvm::Value *, int> getParamsLoadImmed();
 

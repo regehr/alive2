@@ -1322,6 +1322,14 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::TBLv16i8Two:
   case AArch64::TBLv16i8Three:
   case AArch64::TBLv16i8Four:
+  case AArch64::TBXv8i8One:
+  case AArch64::TBXv8i8Two:
+  case AArch64::TBXv8i8Three:
+  case AArch64::TBXv8i8Four:
+  case AArch64::TBXv16i8One:
+  case AArch64::TBXv16i8Two:
+  case AArch64::TBXv16i8Three:
+  case AArch64::TBXv16i8Four:
     lift_tbl(opcode);
     break;
 
@@ -1418,8 +1426,10 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::USHRv2i64_shift:
   case AArch64::MULv2i32:
   case AArch64::MULv8i8:
+  case AArch64::PMULv8i8:
   case AArch64::MULv4i16:
   case AArch64::MULv16i8:
+  case AArch64::PMULv16i8:
   case AArch64::MULv8i16:
   case AArch64::MULv4i32:
   case AArch64::SSHRv8i8_shift:
@@ -1520,8 +1530,10 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::ORRv4i32:
   case AArch64::UMULLv2i32_v2i64:
   case AArch64::UMULLv8i8_v8i16:
+  case AArch64::PMULLv8i8:
   case AArch64::UMULLv4i16_v4i32:
   case AArch64::UMULLv16i8_v8i16:
+  case AArch64::PMULLv16i8:
   case AArch64::UMULLv8i16_v4i32:
   case AArch64::UMULLv4i32_v2i64:
   case AArch64::USHLv1i64:
