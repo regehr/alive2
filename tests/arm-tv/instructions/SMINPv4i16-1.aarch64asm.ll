@@ -1,5 +1,3 @@
-; XFAIL: Value mismatch
-; BUG: the lifter takes the pairs from Vm before Vn
 ; pairwise minimum over the concatenation of the two sources
 define <4 x i16> @f(<4 x i16> %a, <4 x i16> %b) {
   %e = shufflevector <4 x i16> %a, <4 x i16> %b, <4 x i32> <i32 0, i32 2, i32 4, i32 6>

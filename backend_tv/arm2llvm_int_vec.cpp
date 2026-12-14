@@ -1256,8 +1256,10 @@ void arm2llvm::lift_vec_binop(unsigned opcode) {
     auto vector_a = createBitCast(a, getVecTy(eltSize, numElts));
     auto vector_b = createBitCast(b, getVecTy(eltSize, numElts));
 
-    auto new_a = createShuffleVector(vector_b, vector_a, mask1);
-    auto new_b = createShuffleVector(vector_b, vector_a, mask2);
+    // pairwise ops work on the concatenation Vm:Vn, with Vn (operand 1,
+    // here a) supplying the low half of the result
+    auto new_a = createShuffleVector(vector_a, vector_b, mask1);
+    auto new_b = createShuffleVector(vector_a, vector_b, mask2);
 
     a = createBitCast(new_a, getIntTy(eltSize * numElts));
     b = createBitCast(new_b, getIntTy(eltSize * numElts));
