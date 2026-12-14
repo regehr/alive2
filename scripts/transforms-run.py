@@ -12,9 +12,12 @@ This runs the equivalent of
 
 and writes, into the output directory:
 
-  results.json  lit's raw JSON results
-  lit.log       lit's console output
-  run.json      how the run was configured: commits, flags, timing, host
+  results.json   lit's raw JSON results
+  lit.log        lit's console output
+  run.json       how the run was configured: commits, flags, timing, host
+  alive2-reports/
+                 Alive2's reports for the tests that didn't pass, copied
+                 out of the Alive2 build's shared report directory
 
 Turn the output directory into a report with transforms-report.py.
 
@@ -26,6 +29,14 @@ Paths are discovered where possible:
     CMakeCache.txt.
 Any of these can be overridden on the command line.  The output directory is
 always required.
+
+Flags for the Alive2 plugin and for lit are each given as one string, split
+like a shell command line.  Attach the string with "=", since it starts with
+a dash:
+
+  scripts/transforms-run.py -o out/ \
+      --tv-args="-tv-disable-undef-input -tv-smt-to=20000" \
+      --lit-args="--timeout=600"
 
 lit runs under the same Python interpreter as this script.  Some Python
 versions hang in lit, so the script pins Python 3.12 through its uv header;
@@ -39,6 +50,9 @@ import datetime
 import json
 import os
 import platform
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -64,12 +78,19 @@ def read_cmake_cache(build_dir, var):
 
 
 def git_commit(path):
-    """Return {'hash', 'date'} for the git checkout containing path, or None."""
+    """Return {'hash', 'date', 'dirty'} for the git checkout containing path,
+    or None.  'dirty' is true when tracked files have uncommitted changes."""
+    def git(*cmd):
+        return subprocess.run(["git", "-C", str(path), *cmd],
+                              capture_output=True, text=True,
+                              check=True).stdout
     try:
-        out = subprocess.run(
-            ["git", "-C", str(path), "log", "-1", "--format=%H %cs"],
-            capture_output=True, text=True, check=True).stdout.split()
-        return {"hash": out[0], "date": out[1]} if len(out) == 2 else None
+        out = git("log", "-1", "--format=%H %cs").split()
+        if len(out) != 2:
+            return None
+        dirty = bool(git("status", "--porcelain", "--untracked-files=no")
+                     .strip())
+        return {"hash": out[0], "date": out[1], "dirty": dirty}
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -83,6 +104,10 @@ def discover(args):
     if not opt_alive.is_file():
         die(f"{opt_alive} not found; pass --alive2-build")
     args.opt_alive = opt_alive
+
+    # The Alive2 source tree the build came from; it need not be this repo.
+    src = read_cmake_cache(args.alive2_build, "CMAKE_HOME_DIRECTORY")
+    args.alive2_src = Path(src) if src else REPO_ROOT
 
     if args.llvm_build is None:
         llvm_dir = read_cmake_cache(args.alive2_build, "LLVM_DIR")
@@ -117,7 +142,10 @@ def discover(args):
 def run_lit(args):
     """Run lit, teeing its output to lit.log.  Returns (cmd, elapsed)."""
     results_json = args.output / "results.json"
-    opt = " ".join([str(args.opt_alive)] + args.tv_args)
+    # Remove results left by an earlier run into the same directory, so a
+    # failed run can't be mistaken for a successful one.
+    results_json.unlink(missing_ok=True)
+    opt = shlex.join([str(args.opt_alive)] + args.tv_args)
     cmd = [sys.executable, str(args.llvm_lit), "-s",
            f"-Dopt={opt}", "-o", str(results_json)]
     if args.jobs:
@@ -129,19 +157,46 @@ def run_lit(args):
     start = time.monotonic()
     with open(args.output / "lit.log", "w") as log:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
+                                stderr=subprocess.STDOUT, text=True,
+                                errors="replace")
         for line in proc.stdout:
             sys.stdout.write(line)
             log.write(line)
         proc.wait()
     elapsed = time.monotonic() - start
 
-    # lit exits 1 when tests fail; that's an expected outcome here.  Only a
-    # missing results file means lit itself didn't work.
-    if not results_json.is_file():
-        die(f"lit exited with status {proc.returncode} and wrote no results; "
+    # lit exits 1 when tests fail; that's an expected outcome here.  Any
+    # other nonzero status, or a missing results file, means lit itself
+    # didn't work.
+    if proc.returncode not in (0, 1) or not results_json.is_file():
+        wrote = ("wrote results" if results_json.is_file()
+                 else "wrote no results")
+        die(f"lit exited with status {proc.returncode} and {wrote}; "
             f"see {args.output / 'lit.log'}")
     return cmd, elapsed
+
+
+def save_reports(args):
+    """Copy the Alive2 reports of tests that didn't pass into the output
+    directory.  The Alive2 build writes every run's reports into one shared
+    directory, so they would otherwise be lost or mixed up with later runs.
+    Returns the number of reports copied."""
+    with open(args.output / "results.json") as f:
+        results = json.load(f)
+    dest = args.output / "alive2-reports"
+    shutil.rmtree(dest, ignore_errors=True)
+    copied = 0
+    for test in results.get("tests", []):
+        if test.get("code") in ("PASS", "XFAIL", "UNSUPPORTED"):
+            continue
+        for path in re.findall(r'Report written to "([^"]+)"',
+                               test.get("output", "")):
+            src = Path(path)
+            if src.is_file():
+                dest.mkdir(exist_ok=True)
+                shutil.copy2(src, dest / src.name)
+                copied += 1
+    return copied
 
 
 def main():
@@ -163,40 +218,48 @@ def main():
                         "from LLVM's CMakeCache.txt)")
     p.add_argument("-j", "--jobs", type=int,
                    help="number of lit workers (default: lit's)")
-    p.add_argument("--tv-arg", dest="tv_args", action="append",
-                   default=None, metavar="ARG",
-                   help="flag for the Alive2 plugin; repeatable (default: "
-                        "-tv-disable-undef-input)")
-    p.add_argument("--lit-arg", dest="lit_args", action="append",
-                   default=[], metavar="ARG",
-                   help="extra argument for lit; repeatable")
+    p.add_argument("--tv-args", default="-tv-disable-undef-input",
+                   metavar="FLAGS",
+                   help="flags for the Alive2 plugin, as one shell-style "
+                        "string; write --tv-args=FLAGS (default: "
+                        "%(default)s)")
+    p.add_argument("--lit-args", default="", metavar="ARGS",
+                   help="extra arguments for lit, as one shell-style "
+                        "string; write --lit-args=ARGS")
     p.add_argument("tests", nargs="*", type=Path,
                    help="test files or directories (default: "
                         "<llvm-src>/test/Transforms)")
     args = p.parse_args()
-    if args.tv_args is None:
-        args.tv_args = ["-tv-disable-undef-input"]
+    args.tv_args = shlex.split(args.tv_args)
+    args.lit_args = shlex.split(args.lit_args)
 
     discover(args)
     args.output.mkdir(parents=True, exist_ok=True)
     started = datetime.datetime.now().astimezone()
 
     cmd, elapsed = run_lit(args)
+    copied = save_reports(args)
+    print(f"saved {copied} Alive2 reports")
 
     # Record everything the report needs that can't be recovered later.
     # Commits are captured now because the checkouts may move on.
+    # Test paths are shown relative to the llvm-project checkout, e.g.
+    # llvm/test/Transforms/InstCombine.
+    project = args.llvm_src.parent
+
     def rel_test(t):
-        return (os.path.relpath(t, args.llvm_src)
-                if t.is_relative_to(args.llvm_src) else str(t))
+        return (os.path.relpath(t, project)
+                if t.is_relative_to(project) else str(t))
 
     run = {
         "started": started.isoformat(timespec="seconds"),
         "elapsed_seconds": round(elapsed, 1),
-        "alive2_commit": git_commit(REPO_ROOT),
+        "alive2_commit": git_commit(args.alive2_src),
         "llvm_commit": git_commit(args.llvm_src),
         "llvm_assertions":
             read_cmake_cache(args.llvm_build, "LLVM_ENABLE_ASSERTIONS"),
         "tv_args": args.tv_args,
+        "llvm_src": str(args.llvm_src),
         "tests": [rel_test(t) for t in args.tests],
         "host": {"system": platform.system(), "machine": platform.machine(),
                  "cpus": os.cpu_count()},

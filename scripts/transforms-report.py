@@ -1,21 +1,25 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.9"
-# dependencies = ["markdown"]
+# dependencies = ["pygments"]
 # ///
-"""Turn the results of transforms-run.py into a Markdown and HTML report.
+"""Turn the results of transforms-run.py into an HTML and Markdown report.
 
-Reads results.json and run.json from the results directory and writes:
+Reads results.json and run.json from the results directory, plus the Alive2
+reports that transforms-run.py saved into alive2-reports/, and writes:
 
-  report.md     a Markdown summary of the results
-  index.html    the same summary, rendered to HTML
+  index.html    the report, with syntax-colored LLVM IR
+  report.md     the same report as Markdown
 
 The report goes into the results directory unless -o names another one.
 
   scripts/transforms-report.py out/
 
-Markdown is rendered with pandoc if it is on PATH, otherwise with the Python
-"markdown" package.
+For each failing test the report shows Alive2's verdict, including its
+counterexample, and the LLVM IR involved: the function as it appears in the
+test file, and the source and target of the transformation that Alive2
+rejected.  Tests where opt crashed show the crash message instead, and the function
+opt was working on when it is known.
 """
 
 import argparse
@@ -23,10 +27,13 @@ import collections
 import datetime
 import html
 import json
-import shutil
-import subprocess
+import re
 import sys
 from pathlib import Path
+
+from pygments import highlight
+from pygments.formatters import HtmlFormatter
+from pygments.lexers import LlvmLexer
 
 TITLE = "Alive2 on LLVM's Transforms tests"
 
@@ -41,11 +48,24 @@ RESULT_CODES = [
     ("XPASS", "Unexpectedly passed"),
     ("UNSUPPORTED", "Unsupported"),
     ("FLAKYPASS", "Passed with retry"),
-    ("FIXED", "Passed after update"),
 ]
 
 # Shown even when zero, so a clean run says so explicitly.
 ALWAYS_SHOWN = {"PASS", "FAIL", "TIMEOUT"}
+
+# lit codes that count as a problem worth showing in detail.
+PROBLEM_CODES = {"FAIL", "TIMEOUT", "UNRESOLVED", "XPASS"}
+
+# Kinds of failure, in display order.
+KIND_UNSOUND = "Alive2 rejected a transformation"
+KIND_CRASH = "opt crashed"
+KIND_TIMEOUT = "Timed out"
+KIND_OTHER = "Other failure"
+KINDS = [KIND_UNSOUND, KIND_CRASH, KIND_TIMEOUT, KIND_OTHER]
+
+SEPARATOR = "-" * 40
+ABORT_LINE = "Alive2: Transform doesn't verify; aborting!"
+REPORT_RE = re.compile(r'Report written to "([^"]+)"')
 
 
 def die(msg):
@@ -73,100 +93,513 @@ def format_duration(seconds):
 def format_commit(commit):
     if not commit:
         return "unknown"
-    return f"{commit['hash'][:12]} ({commit['date']})"
+    dirty = ", uncommitted changes" if commit.get("dirty") else ""
+    return f"{commit['hash'][:12]} ({commit['date']}{dirty})"
 
+
+# --- Working out what went wrong -------------------------------------------
+
+class Failure:
+    """One test that didn't pass, and what we could learn about why."""
+
+    def __init__(self, test, rel_path):
+        self.name = rel_path          # e.g. Transforms/InstCombine/foo.ll
+        self.code = test["code"]
+        self.output = test.get("output", "")
+        self.kind = KIND_OTHER
+        self.error = ""               # one-line summary, e.g. Value mismatch
+        self.pass_name = None
+        self.function = None
+        self.src_ir = None            # Alive2's printing of the source...
+        self.tgt_ir = None            # ...and the target
+        self.verdict = None           # Alive2's verdict and counterexample
+        self.test_ir = None           # the function from the test file
+        self.crash = None             # crash message from opt
+        self.report_name = None
+
+    @property
+    def anchor(self):
+        return "t-" + re.sub(r"[^A-Za-z0-9]+", "-", self.name).strip("-")
+
+
+def split_test_name(name):
+    """'LLVM :: Transforms/X/y.ll' -> 'Transforms/X/y.ll'."""
+    return name.split(" :: ", 1)[1] if " :: " in name else name
+
+
+def find_report(path_str, results_dir):
+    """Locate an Alive2 report, preferring the copy transforms-run.py saved
+    (the report directory in the Alive2 build is shared between runs)."""
+    saved = results_dir / "alive2-reports" / Path(path_str).name
+    if saved.is_file():
+        return saved
+    p = Path(path_str)
+    return p if p.is_file() else None
+
+
+def parse_rejection(report_text):
+    """Find the transformation Alive2 rejected in a report.
+
+    A report is a sequence of transformations, each introduced by a line of
+    dashes, holding the source function, "=>", the target function, then the
+    verdict.  With -tv-exit-on-error, opt stops after the first unsound one
+    and prints ABORT_LINE.  Returns a dict, or None if nothing was rejected.
+    """
+    lines = report_text.splitlines()
+    try:
+        abort = max(i for i, l in enumerate(lines) if l == ABORT_LINE)
+    except ValueError:
+        return None
+    verdict_at = None
+    for i in range(abort, -1, -1):
+        if lines[i].startswith("Transformation doesn't verify!"):
+            verdict_at = i
+            break
+    if verdict_at is None:
+        return None
+    start = 0
+    for i in range(verdict_at, -1, -1):
+        if lines[i] == SEPARATOR:
+            start = i + 1
+            break
+
+    ir = lines[start:verdict_at]
+    if "=>" in ir:
+        k = ir.index("=>")
+        src, tgt = ir[:k], ir[k + 1:]
+    else:
+        src, tgt = ir, []
+
+    # The verdict runs until the "Pass:" line that follows it.
+    end = abort
+    pass_name = None
+    for i in range(verdict_at, abort):
+        if lines[i].startswith("Pass: "):
+            end = i
+            pass_name = lines[i][len("Pass: "):].strip()
+            break
+    verdict = "\n".join(lines[verdict_at:end]).rstrip()
+    error = next((l[len("ERROR: "):] for l in lines[verdict_at:end]
+                  if l.startswith("ERROR: ")), "")
+
+    function = None
+    for l in src:
+        m = re.match(r'define .*?@("[^"]+"|[^\s(]+)\(', l)
+        if m:
+            function = m.group(1)
+            break
+
+    return {"src": "\n".join(src).strip("\n"),
+            "tgt": "\n".join(tgt).strip("\n"),
+            "verdict": verdict, "error": error, "pass": pass_name,
+            "function": function}
+
+
+def extract_crash(output):
+    """Pull the interesting part of a crash out of lit's output: the lines
+    of opt's stderr before the stack trace, plus what it was running."""
+    raw = output.splitlines()
+    try:
+        dump = next(i for i, l in enumerate(raw) if l == "# | Stack dump:")
+    except StopIteration:
+        return None
+    # lit draws a box around each command's stderr; the crash message is
+    # what the box holds before the stack dump.
+    start = dump
+    while start > 0 and raw[start - 1].startswith("# | "):
+        start -= 1
+    lines = [l[4:] if l.startswith("# | ") else l for l in raw]
+    msg = [l for l in lines[start:dump] if not l.startswith("PLEASE")]
+    context = []
+    for l in lines[dump + 1:]:
+        if re.match(r"\d+\.\t", l):
+            if not l.startswith("0.\tProgram arguments"):
+                context.append(l.split("\t", 1)[1])
+        else:
+            break
+    return "\n".join(msg + context).strip()
+
+
+def find_test_file(rel_path, run, output):
+    """The absolute path of a test, from run.json or from lit's output."""
+    if run.get("llvm_src"):
+        p = Path(run["llvm_src"]) / "test" / rel_path
+        if p.is_file():
+            return p
+    suffix = "/test/" + rel_path
+    for tok in output.split():
+        if tok.endswith(suffix) and Path(tok).is_file():
+            return Path(tok)
+    return None
+
+
+def extract_function(text, name):
+    """The definition of function `name` in an .ll file, with comment-only
+    lines (such as FileCheck lines) dropped."""
+    lines = text.splitlines()
+    pat = re.compile(r"define\b.*@" + re.escape(name) + r"\(")
+    for i, l in enumerate(lines):
+        if pat.match(l):
+            out = []
+            for l2 in lines[i:]:
+                if l2.lstrip().startswith(";"):
+                    continue
+                out.append(l2)
+                if l2.startswith("}"):
+                    return "\n".join(out)
+            return "\n".join(out)
+    return None
+
+
+def analyze(test, run, results_dir):
+    f = Failure(test, split_test_name(test["name"]))
+
+    for path_str in REPORT_RE.findall(f.output):
+        report = find_report(path_str, results_dir)
+        if report is None:
+            continue
+        rej = parse_rejection(report.read_text(errors="replace"))
+        if rej:
+            f.kind = KIND_UNSOUND
+            f.error = rej["error"]
+            f.pass_name = rej["pass"]
+            f.function = rej["function"]
+            f.src_ir, f.tgt_ir = rej["src"], rej["tgt"]
+            f.verdict = rej["verdict"]
+            f.report_name = report.name
+            break
+
+    if f.kind != KIND_UNSOUND:
+        crash = extract_crash(f.output)
+        if crash:
+            f.kind = KIND_CRASH
+            f.crash = crash
+            first = crash.splitlines()[0] if crash else ""
+            m = re.search(r"Assertion `(.*)' failed", first)
+            f.error = f"assertion `{m.group(1)}`" if m else first[:120]
+            m = re.search(r'on function "([^"]+)"', crash)
+            if m:
+                f.function = m.group(1)
+        elif f.code == "TIMEOUT" or "exit status: 124" in f.output:
+            f.kind = KIND_TIMEOUT
+
+    if f.function:
+        path = find_test_file(f.name, run, f.output)
+        if path:
+            f.test_ir = extract_function(
+                path.read_text(errors="replace"), f.function)
+    return f
+
+
+def test_group(rel_path):
+    """The directory a test is counted under: Transforms/<Pass>."""
+    parts = rel_path.split("/")
+    return "/".join(parts[:2]) if len(parts) > 2 else "/".join(parts[:-1])
+
+
+# --- Building the report ----------------------------------------------------
+
+class Report:
+    def __init__(self, run, results, results_dir):
+        self.run = run
+        self.tests = results["tests"]
+        self.counts = collections.Counter(t["code"] for t in self.tests)
+        self.total = sum(self.counts.values())
+        descr = dict(RESULT_CODES)
+        self.codes = [
+            (c, descr.get(c, c), self.counts.get(c, 0))
+            for c in [c for c, _ in RESULT_CODES] + sorted(
+                c for c in self.counts if c not in descr)
+            if self.counts.get(c, 0) or c in ALWAYS_SHOWN]
+
+        self.failures = sorted(
+            (analyze(t, run, results_dir) for t in self.tests
+             if t["code"] in PROBLEM_CODES),
+            key=lambda f: (KINDS.index(f.kind), f.name))
+        self.kind_counts = collections.Counter(f.kind for f in self.failures)
+        self.error_counts = collections.Counter(
+            f.error for f in self.failures if f.kind == KIND_UNSOUND)
+
+        groups = collections.defaultdict(collections.Counter)
+        for t in self.tests:
+            groups[test_group(split_test_name(t["name"]))][t["code"]] += 1
+        self.groups = sorted(groups.items())
+        self.group_codes = [c for c, _, n in self.codes if n]
+
+    def directories(self):
+        return self.run.get("tests", [])
+
+    def config_rows(self):
+        run = self.run
+        started = datetime.datetime.fromisoformat(run["started"])
+        host = run.get("host", {})
+        rows = [
+            ("Date", started.strftime("%Y-%m-%d %H:%M %Z").strip()),
+            ("Wall time", format_duration(run["elapsed_seconds"])),
+            ("Tests run", ", ".join(self.directories())),
+            ("Alive2 commit", format_commit(run.get("alive2_commit"))),
+            ("LLVM commit", format_commit(run.get("llvm_commit"))),
+            ("LLVM assertions", run.get("llvm_assertions") or "unknown"),
+            ("Alive2 flags", " ".join(run.get("tv_args", [])) or "none"),
+            ("Host", f"{host.get('system', '?')} {host.get('machine', '?')}, "
+                     f"{host.get('cpus', '?')} CPUs"),
+        ]
+        if run.get("llvm_src"):
+            rows.insert(3, ("LLVM source", run["llvm_src"]))
+        return rows
+
+    def share(self, n):
+        return f"{100 * n / self.total:.1f}%" if self.total else "-"
+
+
+# --- Markdown ----------------------------------------------------------------
 
 def md_escape(text):
     return str(text).replace("|", "\\|")
 
 
-def make_markdown(run, results):
-    counts = collections.Counter(t["code"] for t in results["tests"])
-    total = sum(counts.values())
-
-    descr = dict(RESULT_CODES)
-    order = [c for c, _ in RESULT_CODES] + sorted(
-        c for c in counts if c not in descr)
-
-    lines = [
-        f"# {TITLE}",
-        "",
-        "## Results",
-        "",
-        "| Result | Description | Tests | Share |",
-        "|---|---|--:|--:|",
-    ]
-    for code in order:
-        n = counts.get(code, 0)
-        if n == 0 and code not in ALWAYS_SHOWN:
-            continue
-        share = f"{100 * n / total:.1f}%" if total else "-"
-        lines.append(f"| {code} | {md_escape(descr.get(code, code))} "
-                     f"| {n} | {share} |")
-    lines.append(f"| **Total** | | **{total}** | |")
-
-    def row(name, value):
-        return f"| {name} | {md_escape(value)} |"
-
-    started = datetime.datetime.fromisoformat(run["started"])
-    host = run.get("host", {})
-    lines += [
-        "",
-        "## Configuration",
-        "",
-        "| | |",
-        "|---|---|",
-        row("Date", started.strftime("%Y-%m-%d %H:%M %Z").strip()),
-        row("Wall time", format_duration(run["elapsed_seconds"])),
-        row("Alive2 commit", format_commit(run.get("alive2_commit"))),
-        row("LLVM commit", format_commit(run.get("llvm_commit"))),
-        row("LLVM assertions", run.get("llvm_assertions") or "unknown"),
-        row("Alive2 flags",
-            " ".join(f"`{a}`" for a in run.get("tv_args", [])) or "none"),
-        row("Tests", ", ".join(f"`{t}`" for t in run.get("tests", []))),
-        row("Host", f"{host.get('system', '?')} {host.get('machine', '?')}, "
-                    f"{host.get('cpus', '?')} CPUs"),
-    ]
-    return "\n".join(lines) + "\n"
+def md_code(text):
+    return f"`{text}`" if "`" not in text else f"`` {text} ``"
 
 
-HTML_TEMPLATE = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<style>
-  body {{ font-family: system-ui, sans-serif; max-width: 52rem;
-         margin: 2rem auto; padding: 0 1rem; line-height: 1.5;
-         color: #1a1a1a; }}
-  table {{ border-collapse: collapse; margin: 1rem 0; }}
-  th, td {{ border: 1px solid #ccc; padding: 0.3rem 0.7rem; }}
-  th {{ background: #f3f3f3; }}
-  td:nth-child(n+3) {{ font-variant-numeric: tabular-nums; }}
-  code {{ font-size: 0.9em; }}
-</style>
-</head>
-<body>
-{body}
-</body>
-</html>
+def fence(text, lang=""):
+    ticks = "```"
+    while ticks in text:
+        ticks += "`"
+    return [f"{ticks}{lang}", text, ticks, ""]
+
+
+def make_markdown(r):
+    L = [f"# {TITLE}", ""]
+    dirs = ", ".join(md_code(d) for d in r.directories())
+    L += [f"Tests run: {dirs} ({r.total} tests)", ""]
+
+    L += ["## Results", "",
+          "| Result | Description | Tests | Share |", "|---|---|--:|--:|"]
+    for code, descr, n in r.codes:
+        L.append(f"| {code} | {md_escape(descr)} | {n} | {r.share(n)} |")
+    L += [f"| **Total** | | **{r.total}** | |", ""]
+
+    if r.failures:
+        L += ["## Failures by kind", "", "| Kind | Tests |", "|---|--:|"]
+        for k in KINDS:
+            if r.kind_counts[k]:
+                L.append(f"| {k} | {r.kind_counts[k]} |")
+        L.append("")
+        if r.error_counts:
+            L += ["| Alive2 error | Tests |", "|---|--:|"]
+            for e, n in r.error_counts.most_common():
+                L.append(f"| {md_escape(e or '?')} | {n} |")
+            L.append("")
+
+    if len(r.groups) > 1:
+        L += ["## Results by directory", "",
+              "| Directory | " + " | ".join(r.group_codes) + " |",
+              "|---|" + "--:|" * len(r.group_codes)]
+        for g, c in r.groups:
+            L.append(f"| {md_code(g)} | " +
+                     " | ".join(str(c.get(k, 0)) for k in r.group_codes)
+                     + " |")
+        L.append("")
+
+    if r.failures:
+        L += ["## Failures", ""]
+        for f in r.failures:
+            L += [f"### {f.name}", "", f"**{f.kind}**"
+                  + (f": {f.error}" if f.error else "")
+                  + f" (lit result: {f.code})", ""]
+            meta = []
+            if f.function:
+                meta.append(f"function {md_code('@' + f.function)}")
+            if f.pass_name:
+                meta.append(f"pass {md_code(f.pass_name)}")
+            if f.report_name:
+                meta.append(f"report {md_code(f.report_name)}")
+            if meta:
+                L += [", ".join(meta), ""]
+            if f.kind == KIND_UNSOUND:
+                if f.test_ir:
+                    L += ["In the test file:", ""] + fence(f.test_ir, "llvm")
+                L += ["Source:", ""] + fence(f.src_ir, "llvm")
+                if f.tgt_ir:
+                    L += ["Target:", ""] + fence(f.tgt_ir, "llvm")
+                L += ["Alive2's verdict:", ""] + fence(f.verdict)
+            elif f.crash:
+                L += fence(f.crash)
+                if f.test_ir:
+                    L += ["In the test file:", ""] + fence(f.test_ir, "llvm")
+            else:
+                L += ["lit output:", ""] + fence(f.output.strip())
+
+    L += ["## Configuration", "", "| | |", "|---|---|"]
+    for k, v in r.config_rows():
+        L.append(f"| {k} | {md_escape(v)} |")
+    return "\n".join(L) + "\n"
+
+
+# --- HTML --------------------------------------------------------------------
+
+CSS = """
+body { font-family: system-ui, sans-serif; max-width: 70rem;
+       margin: 2rem auto; padding: 0 1rem; line-height: 1.5;
+       color: #1a1a1a; }
+h1 { margin-bottom: 0.2rem; }
+.subtitle { color: #555; margin-top: 0; }
+table { border-collapse: collapse; margin: 1rem 0; }
+th, td { border: 1px solid #ccc; padding: 0.25rem 0.7rem; text-align: left;
+         vertical-align: top; }
+th { background: #f3f3f3; }
+td.n { text-align: right; font-variant-numeric: tabular-nums; }
+td.zero { color: #bbb; }
+code { font-size: 0.9em; }
+pre { font-size: 0.85rem; line-height: 1.35; background: #f8f8f8;
+      border: 1px solid #e3e3e3; border-radius: 4px; padding: 0.6rem 0.8rem;
+      overflow-x: auto; max-height: 40rem; }
+.highlight .err { border: none; color: inherit; background: none; }
+.failure { border-top: 2px solid #ddd; margin-top: 2.5rem; }
+.failure h3 { font-family: ui-monospace, monospace; font-size: 1.05rem;
+              word-break: break-all; }
+.kind { font-weight: 600; }
+.kind-unsound { color: #b00020; }
+.kind-crash { color: #8a4b00; }
+.meta { color: #444; }
+.label { font-weight: 600; margin: 1rem 0 0.2rem; }
+.error-line { color: #b00020; font-weight: 600; }
+details summary { cursor: pointer; color: #333; margin: 0.5rem 0; }
+a { color: #0645ad; }
 """
 
 
-def render_html(markdown_text):
-    """Render Markdown to an HTML fragment using pandoc or python-markdown."""
-    pandoc = shutil.which("pandoc")
-    if pandoc:
-        return subprocess.run(
-            [pandoc, "--from=gfm", "--to=html"], input=markdown_text,
-            capture_output=True, text=True, check=True).stdout
-    try:
-        import markdown
-    except ImportError:
-        die("need pandoc on PATH or the Python 'markdown' package "
-            "to render HTML")
-    return markdown.markdown(markdown_text, extensions=["tables"])
+def esc(s):
+    return html.escape(str(s))
+
+
+def ir_html(text):
+    code = highlight(text, LlvmLexer(), HtmlFormatter(nowrap=True))
+    return f'<pre class="highlight">{code}</pre>'
+
+
+def verdict_html(text):
+    out = []
+    for line in text.splitlines():
+        if line.startswith(("ERROR:", "Transformation doesn't verify!")):
+            out.append(f'<span class="error-line">{esc(line)}</span>')
+        else:
+            out.append(esc(line))
+    return "<pre>" + "\n".join(out) + "</pre>"
+
+
+def num_cell(n):
+    cls = "n zero" if n == 0 else "n"
+    return f'<td class="{cls}">{n}</td>'
+
+
+def kind_class(kind):
+    return {KIND_UNSOUND: "kind-unsound",
+            KIND_CRASH: "kind-crash"}.get(kind, "")
+
+
+def make_html(r):
+    H = []
+    dirs = ", ".join(f"<code>{esc(d)}</code>" for d in r.directories())
+    run = r.run
+    H += [f"<h1>{esc(TITLE)}</h1>",
+          f'<p class="subtitle">Tests run: {dirs} &middot; {r.total} tests '
+          f"&middot; LLVM {esc(format_commit(run.get('llvm_commit')))} "
+          f"&middot; Alive2 {esc(format_commit(run.get('alive2_commit')))}"
+          "</p>"]
+
+    H += ["<h2>Results</h2>", "<table>",
+          "<tr><th>Result</th><th>Description</th><th>Tests</th>"
+          "<th>Share</th></tr>"]
+    for code, descr, n in r.codes:
+        H.append(f"<tr><td>{esc(code)}</td><td>{esc(descr)}</td>"
+                 f"{num_cell(n)}<td class=\"n\">{r.share(n)}</td></tr>")
+    H += [f"<tr><th>Total</th><th></th><td class=\"n\"><b>{r.total}</b>"
+          "</td><td></td></tr>", "</table>"]
+
+    if r.failures:
+        H += ["<h2>Failures by kind</h2>", "<table>",
+              "<tr><th>Kind</th><th>Tests</th></tr>"]
+        for k in KINDS:
+            if r.kind_counts[k]:
+                H.append(f"<tr><td>{esc(k)}</td>"
+                         f"{num_cell(r.kind_counts[k])}</tr>")
+        H.append("</table>")
+        if r.error_counts:
+            H += ["<table>", "<tr><th>Alive2 error</th><th>Tests</th></tr>"]
+            for e, n in r.error_counts.most_common():
+                H.append(f"<tr><td>{esc(e or '?')}</td>{num_cell(n)}</tr>")
+            H.append("</table>")
+
+    if len(r.groups) > 1:
+        H += ["<h2>Results by directory</h2>", "<table>",
+              "<tr><th>Directory</th>"
+              + "".join(f"<th>{esc(c)}</th>" for c in r.group_codes)
+              + "</tr>"]
+        for g, c in r.groups:
+            H.append(f"<tr><td><code>{esc(g)}</code></td>"
+                     + "".join(num_cell(c.get(k, 0)) for k in r.group_codes)
+                     + "</tr>")
+        H.append("</table>")
+
+    if r.failures:
+        H += ["<h2>Failures</h2>", "<table>",
+              "<tr><th>Test</th><th>Kind</th><th>Details</th></tr>"]
+        for f in r.failures:
+            H.append(f'<tr><td><a href="#{f.anchor}"><code>{esc(f.name)}'
+                     f"</code></a></td><td>{esc(f.kind)}</td>"
+                     f"<td>{esc(f.error)}</td></tr>")
+        H.append("</table>")
+
+        for f in r.failures:
+            H += [f'<section class="failure" id="{f.anchor}">',
+                  f"<h3>{esc(f.name)}</h3>",
+                  f'<p><span class="kind {kind_class(f.kind)}">'
+                  f"{esc(f.kind)}</span>"
+                  + (f": {esc(f.error)}" if f.error else "")
+                  + f" <span class=\"meta\">(lit result: {esc(f.code)})"
+                  "</span></p>"]
+            meta = []
+            if f.function:
+                meta.append(f"function <code>@{esc(f.function)}</code>")
+            if f.pass_name:
+                meta.append(f"pass <code>{esc(f.pass_name)}</code>")
+            if f.report_name:
+                meta.append(f"report <code>{esc(f.report_name)}</code>")
+            if meta:
+                H.append(f'<p class="meta">{", ".join(meta)}</p>')
+
+            if f.kind == KIND_UNSOUND:
+                H += ['<p class="label">Alive2\'s verdict</p>',
+                      verdict_html(f.verdict),
+                      '<p class="label">Source</p>', ir_html(f.src_ir)]
+                if f.tgt_ir:
+                    H += ['<p class="label">Target</p>', ir_html(f.tgt_ir)]
+                if f.test_ir:
+                    H += ["<details><summary>The function in the test file"
+                          "</summary>", ir_html(f.test_ir), "</details>"]
+            elif f.crash:
+                H.append(f"<pre>{esc(f.crash)}</pre>")
+                if f.test_ir:
+                    H += ['<p class="label">The function in the test file'
+                          '</p>', ir_html(f.test_ir)]
+            H += ["<details><summary>lit output</summary>",
+                  f"<pre>{esc(f.output.strip())}</pre>", "</details>",
+                  "</section>"]
+
+    H += ["<h2>Configuration</h2>", "<table>"]
+    for k, v in r.config_rows():
+        H.append(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>")
+    H.append("</table>")
+
+    style = CSS + HtmlFormatter(style="default").get_style_defs(".highlight")
+    return ("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
+            "<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, "
+            "initial-scale=1\">\n"
+            f"<title>{esc(TITLE)}</title>\n<style>{style}</style>\n"
+            "</head>\n<body>\n" + "\n".join(H) + "\n</body>\n</html>\n")
 
 
 def main():
@@ -183,12 +616,11 @@ def main():
 
     run = load_json(args.results / "run.json")
     results = load_json(args.results / "results.json")
+    report = Report(run, results, args.results)
 
-    md = make_markdown(run, results)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "report.md").write_text(md)
-    (out / "index.html").write_text(
-        HTML_TEMPLATE.format(title=html.escape(TITLE), body=render_html(md)))
+    (out / "report.md").write_text(make_markdown(report))
+    (out / "index.html").write_text(make_html(report))
 
     print(f"report written to {out / 'index.html'}")
 
