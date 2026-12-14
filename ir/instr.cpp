@@ -2920,9 +2920,15 @@ StateValue FnCall::toSMT(State &s) const {
     auto name = "#speculatable_" + getMangledName(false);
     if (isVoid())
       return {};
+    // Whether the result is poison is also a function of the arguments. In
+    // the source, noundef only makes poison UB (via pack_return), so the
+    // target may drop the attribute. In the target, noundef is trusted to
+    // mean the function never returns poison: a noundef on a declaration
+    // holds for all arguments, which is what allows hoisting the call or
+    // introducing it with new arguments
     auto dummy = getType().getDummyValue(true);
     StateValue ret(expr::mkUF(name, uf_args, dummy.value),
-                   attrs.has(FnAttrs::NoUndef)
+                   attrs.has(FnAttrs::NoUndef) && !s.isSource()
                      ? std::move(dummy.non_poison)
                      : expr::mkUF(name + "#np", uf_args, dummy.non_poison));
     return pack_return(s, getType(), std::move(ret), attrs, args);
