@@ -353,6 +353,26 @@ void arm2llvm::lift_qxtn(unsigned opcode) {
   auto i64 = getIntTy(64);
   auto &op0 = CurInst->getOperand(0);
 
+  // the scalar forms, e.g. UQXTN Bd, Hn: saturate the one source element
+  // to half its width; the write to Bd/Hd/Sd zeroes the rest of the
+  // vector register
+  switch (opcode) {
+  case AArch64::UQXTNv1i8:
+  case AArch64::UQXTNv1i16:
+  case AArch64::UQXTNv1i32:
+  case AArch64::SQXTNv1i8:
+  case AArch64::SQXTNv1i16:
+  case AArch64::SQXTNv1i32: {
+    bool isSigned = opcode == AArch64::SQXTNv1i8 ||
+                    opcode == AArch64::SQXTNv1i16 ||
+                    opcode == AArch64::SQXTNv1i32;
+    Value *src = readFromOperand(1);
+    auto [narrowed, sat] = SatQ(src, getBitWidth(src) / 2, isSigned);
+    updateOutputReg(narrowed);
+    return;
+  }
+  }
+
   uint64_t srcReg, part;
   switch (opcode) {
   case AArch64::UQXTNv8i8:
