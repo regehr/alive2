@@ -4,6 +4,8 @@
 
 #include "llvm/ADT/FloatingPointMode.h"
 
+#include <cmath>
+
 using namespace lifter;
 using namespace llvm;
 
@@ -560,22 +562,6 @@ void arm2llvm::lift_fmov_half() {
   updateOutputReg(v);
 }
 
-void arm2llvm::lift_cvtf_1(unsigned opcode) {
-  auto &op0 = CurInst->getOperand(0);
-  auto &op1 = CurInst->getOperand(1);
-  assert(op0.isReg() && op1.isReg());
-
-  auto isSigned =
-      opcode == AArch64::SCVTFUWSri || opcode == AArch64::SCVTFUWDri ||
-      opcode == AArch64::SCVTFUXSri || opcode == AArch64::SCVTFUXDri;
-
-  auto fTy = getFPType(getRegSize(op0.getReg()));
-  auto val = readFromOperand(1);
-  auto converted = isSigned ? createSIToFP(val, fTy) : createUIToFP(val, fTy);
-
-  updateOutputReg(converted);
-}
-
 void arm2llvm::lift_frint(unsigned opcode) {
   auto &op1 = CurInst->getOperand(1);
   assert(op1.isReg());
@@ -679,21 +665,264 @@ void arm2llvm::lift_fcvtxn() {
   updateOutputReg(armConvertRoundOdd(v, getFPType(32)));
 }
 
-void arm2llvm::lift_fcvt_1(unsigned opcode) {
-  auto &op0 = CurInst->getOperand(0);
-  auto &op1 = CurInst->getOperand(1);
-  assert(op0.isReg() && op1.isReg());
+namespace {
 
-  auto isSigned =
-      opcode == AArch64::FCVTZSUWHr || opcode == AArch64::FCVTZSUWSr ||
-      opcode == AArch64::FCVTZSUWDr || opcode == AArch64::FCVTZSUXHr ||
-      opcode == AArch64::FCVTZSUXSr || opcode == AArch64::FCVTZSUXDr;
+// how an FCVT<r>{S,U} instruction rounds before converting
+enum class FPToIntRounding { TiesAway, TiesEven, Floor, Ceil, Zero };
 
-  auto op0Size = getRegSize(op0.getReg());
+// the shape of an FP/integer conversion: numElts == 0 means a scalar,
+// whose widths come from its registers; fixed means that the last operand
+// is fbits, the number of fraction bits of a fixed-point integer
+struct ConvShape {
+  unsigned eltSize = 0, numElts = 0;
+  bool fixed = false;
+};
 
-  auto fp_val = readFromFPOperand(1);
-  auto converted = isSigned ? createFPToSI_sat(fp_val, getIntTy(op0Size))
-                            : createFPToUI_sat(fp_val, getIntTy(op0Size));
+ConvShape convShape(unsigned opcode) {
+  switch (opcode) {
+#define VEC(R, S)                                                              \
+  case AArch64::FCVT##R##S##v2f32:                                             \
+    return {32, 2, false};                                                     \
+  case AArch64::FCVT##R##S##v4f32:                                             \
+    return {32, 4, false};                                                     \
+  case AArch64::FCVT##R##S##v2f64:                                             \
+    return {64, 2, false};
+    VEC(A, S)
+    VEC(A, U)
+    VEC(N, S)
+    VEC(N, U)
+    VEC(M, S)
+    VEC(M, U)
+    VEC(P, S)
+    VEC(P, U)
+    VEC(Z, S)
+    VEC(Z, U)
+#undef VEC
+#define VEC(OP)                                                                \
+  case AArch64::OP##v2f32:                                                     \
+    return {32, 2, false};                                                     \
+  case AArch64::OP##v4f32:                                                     \
+    return {32, 4, false};                                                     \
+  case AArch64::OP##v2f64:                                                     \
+    return {64, 2, false};                                                     \
+  case AArch64::OP##v2i32_shift:                                               \
+    return {32, 2, true};                                                      \
+  case AArch64::OP##v4i32_shift:                                               \
+    return {32, 4, true};                                                      \
+  case AArch64::OP##v2i64_shift:                                               \
+    return {64, 2, true};                                                      \
+  case AArch64::OP##s:                                                         \
+  case AArch64::OP##d:                                                         \
+  case AArch64::OP##SWSri:                                                     \
+  case AArch64::OP##SWDri:                                                     \
+  case AArch64::OP##SXSri:                                                     \
+  case AArch64::OP##SXDri:                                                     \
+    return {0, 0, true};
+    VEC(SCVTF)
+    VEC(UCVTF)
+#undef VEC
+  case AArch64::FCVTZSv2i32_shift:
+  case AArch64::FCVTZUv2i32_shift:
+    return {32, 2, true};
+  case AArch64::FCVTZSv4i32_shift:
+  case AArch64::FCVTZUv4i32_shift:
+    return {32, 4, true};
+  case AArch64::FCVTZSv2i64_shift:
+  case AArch64::FCVTZUv2i64_shift:
+    return {64, 2, true};
+  case AArch64::FCVTZSs:
+  case AArch64::FCVTZSd:
+  case AArch64::FCVTZUs:
+  case AArch64::FCVTZUd:
+  case AArch64::FCVTZSSWSri:
+  case AArch64::FCVTZSSWDri:
+  case AArch64::FCVTZSSXSri:
+  case AArch64::FCVTZSSXDri:
+  case AArch64::FCVTZUSWSri:
+  case AArch64::FCVTZUSWDri:
+  case AArch64::FCVTZUSXSri:
+  case AArch64::FCVTZUSXDri:
+    return {0, 0, true};
+  default:
+    return {0, 0, false};
+  }
+}
+
+} // namespace
+
+// FCVT{A,N,M,P,Z}{S,U}: FP to integer, in every form: to a GPR, scalar in
+// a SIMD register, vector, and (for FCVTZ only) to fixed point. FPToFixed
+// rounds the exact value op * 2^fbits with the instruction's own rounding
+// mode, which is never FPCR's, and then saturates; a NaN becomes zero.
+// scaling by 2^fbits is exact in float and double unless it overflows,
+// and then the result saturates anyway
+void arm2llvm::lift_fp_to_int(unsigned opcode) {
+  FPToIntRounding rm;
+  bool isSigned;
+  switch (opcode) {
+#define CVT(R, S, MODE, SIGNED)                                                \
+  case AArch64::FCVT##R##S##UWHr:                                              \
+  case AArch64::FCVT##R##S##UWSr:                                              \
+  case AArch64::FCVT##R##S##UWDr:                                              \
+  case AArch64::FCVT##R##S##UXHr:                                              \
+  case AArch64::FCVT##R##S##UXSr:                                              \
+  case AArch64::FCVT##R##S##UXDr:                                              \
+  case AArch64::FCVT##R##S##v1i32:                                             \
+  case AArch64::FCVT##R##S##v1i64:                                             \
+  case AArch64::FCVT##R##S##v2f32:                                             \
+  case AArch64::FCVT##R##S##v4f32:                                             \
+  case AArch64::FCVT##R##S##v2f64:                                             \
+    rm = FPToIntRounding::MODE;                                                \
+    isSigned = SIGNED;                                                         \
+    break;
+    CVT(A, S, TiesAway, true)
+    CVT(A, U, TiesAway, false)
+    CVT(N, S, TiesEven, true)
+    CVT(N, U, TiesEven, false)
+    CVT(M, S, Floor, true)
+    CVT(M, U, Floor, false)
+    CVT(P, S, Ceil, true)
+    CVT(P, U, Ceil, false)
+    CVT(Z, S, Zero, true)
+    CVT(Z, U, Zero, false)
+#undef CVT
+  case AArch64::FCVTZSv2i32_shift:
+  case AArch64::FCVTZSv4i32_shift:
+  case AArch64::FCVTZSv2i64_shift:
+  case AArch64::FCVTZSs:
+  case AArch64::FCVTZSd:
+  case AArch64::FCVTZSSWSri:
+  case AArch64::FCVTZSSWDri:
+  case AArch64::FCVTZSSXSri:
+  case AArch64::FCVTZSSXDri:
+    rm = FPToIntRounding::Zero;
+    isSigned = true;
+    break;
+  case AArch64::FCVTZUv2i32_shift:
+  case AArch64::FCVTZUv4i32_shift:
+  case AArch64::FCVTZUv2i64_shift:
+  case AArch64::FCVTZUs:
+  case AArch64::FCVTZUd:
+  case AArch64::FCVTZUSWSri:
+  case AArch64::FCVTZUSWDri:
+  case AArch64::FCVTZUSXSri:
+  case AArch64::FCVTZUSXDri:
+    rm = FPToIntRounding::Zero;
+    isSigned = false;
+    break;
+  default:
+    assert(false);
+    return;
+  }
+
+  auto shape = convShape(opcode);
+  Value *v;
+  Type *intTy;
+  if (shape.numElts != 0) {
+    v = readFromVecOperand(1, shape.eltSize, shape.numElts, false, true);
+    intTy = getVecTy(shape.eltSize, shape.numElts);
+  } else {
+    v = readFromFPOperand(1);
+    intTy = getIntTy(getOperandRegSize(0));
+  }
+
+  if (shape.fixed) {
+    auto fbits = getImm(2);
+    assert(fbits >= 1 && fbits <= 64);
+    assert(v->getType()->getScalarSizeInBits() >= 32);
+    v = createFMul(v, ConstantFP::get(v->getType(), std::ldexp(1.0, fbits)));
+  }
+
+  Intrinsic::ID IID = Intrinsic::not_intrinsic;
+  switch (rm) {
+  case FPToIntRounding::TiesAway:
+    IID = Intrinsic::round;
+    break;
+  case FPToIntRounding::TiesEven:
+    IID = Intrinsic::roundeven;
+    break;
+  case FPToIntRounding::Floor:
+    IID = Intrinsic::floor;
+    break;
+  case FPToIntRounding::Ceil:
+    IID = Intrinsic::ceil;
+    break;
+  case FPToIntRounding::Zero:
+    // fpto[su]i.sat rounds toward zero itself
+    break;
+  }
+  if (IID != Intrinsic::not_intrinsic) {
+    auto *decl =
+        Intrinsic::getOrInsertDeclaration(LiftedModule, IID, v->getType());
+    v = CallInst::Create(decl, {v}, nextName(), LLVMBB);
+  }
+
+  auto converted =
+      isSigned ? createFPToSI_sat(v, intTy) : createFPToUI_sat(v, intTy);
+  updateOutputReg(converted);
+}
+
+// {S,U}CVTF: integer to FP, in every form: from a GPR, scalar in a SIMD
+// register, vector, and from fixed point. FixedToFP rounds the exact value
+// op / 2^fbits once, using FPCR's rounding mode, which we assume is RNE.
+// converting op first and then scaling is the same thing: a nonzero result
+// of the conversion has magnitude at least 1, and fbits <= 64, so scaling
+// it can't produce a subnormal and is exact, in float and double
+void arm2llvm::lift_int_to_fp(unsigned opcode) {
+  bool isSigned;
+  switch (opcode) {
+#define CVT(OP, SIGNED)                                                        \
+  case AArch64::OP##UWHri:                                                     \
+  case AArch64::OP##UWSri:                                                     \
+  case AArch64::OP##UWDri:                                                     \
+  case AArch64::OP##UXHri:                                                     \
+  case AArch64::OP##UXSri:                                                     \
+  case AArch64::OP##UXDri:                                                     \
+  case AArch64::OP##SWSri:                                                     \
+  case AArch64::OP##SWDri:                                                     \
+  case AArch64::OP##SXSri:                                                     \
+  case AArch64::OP##SXDri:                                                     \
+  case AArch64::OP##v1i32:                                                     \
+  case AArch64::OP##v1i64:                                                     \
+  case AArch64::OP##s:                                                         \
+  case AArch64::OP##d:                                                         \
+  case AArch64::OP##v2f32:                                                     \
+  case AArch64::OP##v4f32:                                                     \
+  case AArch64::OP##v2f64:                                                     \
+  case AArch64::OP##v2i32_shift:                                               \
+  case AArch64::OP##v4i32_shift:                                               \
+  case AArch64::OP##v2i64_shift:                                               \
+    isSigned = SIGNED;                                                         \
+    break;
+    CVT(SCVTF, true)
+    CVT(UCVTF, false)
+#undef CVT
+  default:
+    assert(false);
+    return;
+  }
+
+  auto shape = convShape(opcode);
+  Value *v;
+  Type *fTy;
+  if (shape.numElts != 0) {
+    v = readFromVecOperand(1, shape.eltSize, shape.numElts);
+    fTy = getVecTy(shape.eltSize, shape.numElts, true);
+  } else {
+    v = readFromOperand(1);
+    fTy = getFPType(getOperandRegSize(0));
+  }
+
+  Value *converted = isSigned ? createSIToFP(v, fTy) : createUIToFP(v, fTy);
+
+  if (shape.fixed) {
+    auto fbits = getImm(2);
+    assert(fbits >= 1 && fbits <= 64);
+    assert(fTy->getScalarSizeInBits() >= 32);
+    converted =
+        createFMul(converted, ConstantFP::get(fTy, std::ldexp(1.0, -fbits)));
+  }
+
   updateOutputReg(converted);
 }
 

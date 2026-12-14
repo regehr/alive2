@@ -219,37 +219,6 @@ void arm2llvm::lift_fmov_3(unsigned opcode) {
   updateOutputReg(result);
 }
 
-void arm2llvm::lift_cvtf_2(unsigned opcode) {
-  auto &op0 = CurInst->getOperand(0);
-  auto &op1 = CurInst->getOperand(1);
-  assert(op0.isReg() && op1.isReg());
-
-  auto isSigned =
-      opcode == AArch64::SCVTFv1i32 || opcode == AArch64::SCVTFv1i64;
-
-  auto fTy = getFPType(getRegSize(op0.getReg()));
-  auto val = readFromOperand(1);
-  auto converted = isSigned ? createSIToFP(val, fTy) : createUIToFP(val, fTy);
-
-  updateOutputReg(converted);
-}
-
-void arm2llvm::lift_fcvt_2(unsigned opcode) {
-  auto &op0 = CurInst->getOperand(0);
-  auto &op1 = CurInst->getOperand(1);
-  assert(op0.isReg() && op1.isReg());
-
-  auto isSigned =
-      opcode == AArch64::FCVTZSv1i32 || opcode == AArch64::FCVTZSv1i64;
-
-  auto op0Size = getRegSize(op0.getReg());
-
-  auto fp_val = readFromFPOperand(1);
-  auto converted = isSigned ? createFPToSI_sat(fp_val, getIntTy(op0Size))
-                            : createFPToUI_sat(fp_val, getIntTy(op0Size));
-  updateOutputReg(converted);
-}
-
 void arm2llvm::lift_vec_fneg(unsigned opcode) {
   unsigned eltSize, numElts;
   switch (opcode) {
