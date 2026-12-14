@@ -24,10 +24,9 @@ void arm2llvm::lift_csinc() {
 
 void arm2llvm::lift_csinv_csneg(unsigned opcode) {
   auto size = getOperandRegSize(0);
-  // csinv dst, a, b, cond
-  // if (cond) a else ~b
+  // csinv dst, a, b, cond: if (cond) a else ~b
+  // csneg dst, a, b, cond: if (cond) a else -b
   assert(CurInst->getNumOperands() == 4); // dst, lhs, rhs, cond
-  // TODO decode condition and find the approprate cond val
   assert(CurInst->getOperand(1).isReg() && CurInst->getOperand(2).isReg());
   assert(CurInst->getOperand(3).isImm());
 
@@ -48,59 +47,46 @@ void arm2llvm::lift_csinv_csneg(unsigned opcode) {
   }
 }
 
+// ccmn a, b, #nzcv, cond
+// if (cond) NZCV = flags of AddWithCarry(a, b, 0) else NZCV = #nzcv
 void arm2llvm::lift_ccmn() {
+  assert(CurInst->getNumOperands() == 4); // lhs, rhs, nzcv, cond
+
   auto a = readFromOperand(0);
   auto b = readFromOperand(1, getOperandRegSize(0));
-  auto nzcv = getImm(2);
-  auto cond_val_imm = getImm(3);
+  auto [imm_n, imm_z, imm_c, imm_v] = splitImmNZCV(getImm(2));
+  auto cond = conditionHolds(getImm(3));
 
-  auto zero = getBoolConst(false);
-  auto one = getBoolConst(true);
-
-  auto [res, flags] = addWithCarry(a, b, zero);
+  auto [res, flags] = addWithCarry(a, b, getBoolConst(false));
   auto [n, z, c, v] = flags;
 
-  auto cond = conditionHolds(cond_val_imm);
-  setN(createSelect(cond, n, (nzcv & 8) ? one : zero));
-  setZ(createSelect(cond, z, (nzcv & 4) ? one : zero));
-  setC(createSelect(cond, c, (nzcv & 2) ? one : zero));
-  setV(createSelect(cond, v, (nzcv & 1) ? one : zero));
+  setN(createSelect(cond, n, imm_n));
+  setZ(createSelect(cond, z, imm_z));
+  setC(createSelect(cond, c, imm_c));
+  setV(createSelect(cond, v, imm_v));
 }
 
+// ccmp a, b, #nzcv, cond
+// if (cond) NZCV = flags of AddWithCarry(a, NOT(b), 1) else NZCV = #nzcv
 void arm2llvm::lift_ccmp() {
-  assert(CurInst->getNumOperands() == 4);
+  assert(CurInst->getNumOperands() == 4); // lhs, rhs, nzcv, cond
 
-  auto lhs = readFromOperand(0);
-  auto imm_rhs = readFromOperand(1, getOperandRegSize(0));
-
+  auto a = readFromOperand(0);
+  auto b = readFromOperand(1, getOperandRegSize(0));
   auto [imm_n, imm_z, imm_c, imm_v] = splitImmNZCV(getImm(2));
+  auto cond = conditionHolds(getImm(3));
 
-  auto cond_val_imm = getImm(3);
-  auto cond_val = conditionHolds(cond_val_imm);
+  auto [res, flags] = addWithCarry(a, createNot(b), getBoolConst(true));
+  auto [n, z, c, v] = flags;
 
-  auto ssub = createSSubOverflow(lhs, imm_rhs);
-  auto result = createExtractValue(ssub, {0});
-  auto zero_val = getUnsignedIntConst(0, getBitWidth(result));
-
-  auto new_n = createICmp(ICmpInst::Predicate::ICMP_SLT, result, zero_val);
-  auto new_z = createICmp(ICmpInst::Predicate::ICMP_EQ, lhs, imm_rhs);
-  auto new_c = createICmp(ICmpInst::Predicate::ICMP_UGE, lhs, imm_rhs);
-  auto new_v = createExtractValue(ssub, {1});
-
-  auto new_n_flag = createSelect(cond_val, new_n, imm_n);
-  auto new_z_flag = createSelect(cond_val, new_z, imm_z);
-  auto new_c_flag = createSelect(cond_val, new_c, imm_c);
-  auto new_v_flag = createSelect(cond_val, new_v, imm_v);
-
-  setN(new_n_flag);
-  setZ(new_z_flag);
-  setC(new_c_flag);
-  setV(new_v_flag);
+  setN(createSelect(cond, n, imm_n));
+  setZ(createSelect(cond, z, imm_z));
+  setC(createSelect(cond, c, imm_c));
+  setV(createSelect(cond, v, imm_v));
 }
 
 void arm2llvm::lift_csel() {
   assert(CurInst->getNumOperands() == 4); // dst, lhs, rhs, cond
-  // TODO decode condition and find the approprate cond val
   assert(CurInst->getOperand(1).isReg() && CurInst->getOperand(2).isReg());
   assert(CurInst->getOperand(3).isImm());
 
