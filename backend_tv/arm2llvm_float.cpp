@@ -242,9 +242,8 @@ Value *arm2llvm::armConvertNaN(Value *op, Type *dstTy) {
   auto *dstIntTy = dstTy->getWithNewType(Type::getIntNTy(Ctx, dstBits));
   auto *bits = createBitCast(op, srcIntTy);
 
-  Value *pay =
-      createAnd(bits, ConstantInt::get(srcIntTy, APInt::getLowBitsSet(
-                                                     srcBits, srcPay)));
+  Value *pay = createAnd(
+      bits, ConstantInt::get(srcIntTy, APInt::getLowBitsSet(srcBits, srcPay)));
   if (srcPay > dstPay)
     pay = createRawLShr(pay, ConstantInt::get(srcIntTy, srcPay - dstPay));
   pay = srcBits > dstBits   ? createTrunc(pay, dstIntTy)

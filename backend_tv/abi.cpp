@@ -199,8 +199,8 @@ ArgLoc CCAssigner::assignRVVGroup(VectorType *ty, bool isRet) {
 
   // f16 vectors are legal types under Zvfhmin, which RVA23U64 includes;
   // bfloat ones need Zvfbfmin
-  bool eltOK = eltTy->isHalfTy() || eltTy->isFloatTy() ||
-               eltTy->isDoubleTy() || (rvvBF16 && eltTy->isBFloatTy());
+  bool eltOK = eltTy->isHalfTy() || eltTy->isFloatTy() || eltTy->isDoubleTy() ||
+               (rvvBF16 && eltTy->isBFloatTy());
   if (auto *intTy = dyn_cast<IntegerType>(eltTy)) {
     unsigned w = intTy->getBitWidth();
     eltOK = w == 8 || w == 16 || w == 32 || w == 64;

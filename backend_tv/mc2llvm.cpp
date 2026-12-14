@@ -743,18 +743,17 @@ Function *mc2llvm::createBFloatTrunc(const string &name, Type *ty) {
   auto *bits = B.CreateBitCast(x, srcIntTy);
 
   // sign | infinite exponent | quiet bit | top payload bits
-  auto *sign = B.CreateShl(
-      B.CreateTrunc(B.CreateLShr(bits, srcBits - 1), i16Ty), 15);
-  auto *payload =
-      B.CreateAnd(B.CreateTrunc(B.CreateLShr(bits, srcFracBits - dstFracBits),
-                                i16Ty),
-                  (1u << (dstFracBits - 1)) - 1);
+  auto *sign =
+      B.CreateShl(B.CreateTrunc(B.CreateLShr(bits, srcBits - 1), i16Ty), 15);
+  auto *payload = B.CreateAnd(
+      B.CreateTrunc(B.CreateLShr(bits, srcFracBits - dstFracBits), i16Ty),
+      (1u << (dstFracBits - 1)) - 1);
   Value *nanBits =
       B.CreateOr(B.CreateOr(sign, payload), ConstantInt::get(i16Ty, 0x7fc0));
   if (ty->isFloatTy()) {
-    auto *lowZero = B.CreateICmpEQ(
-        B.CreateAnd(bits, ConstantInt::get(srcIntTy, 0xffff)),
-        ConstantInt::get(srcIntTy, 0));
+    auto *lowZero =
+        B.CreateICmpEQ(B.CreateAnd(bits, ConstantInt::get(srcIntTy, 0xffff)),
+                       ConstantInt::get(srcIntTy, 0));
     auto *truncated = B.CreateTrunc(B.CreateLShr(bits, 16), i16Ty);
     nanBits = B.CreateSelect(lowZero, truncated, nanBits);
   }
@@ -994,8 +993,7 @@ void mc2llvm::rejectNumericPCRelOperands() {
 void mc2llvm::parseAssembly() {
   SrcMgr.AddNewSourceBuffer(std::move(MB), llvm::SMLoc());
 
-  InstPrinter =
-      Targ->createMCInstPrinter(TT, 0, *MAI.get(), *MCII.get(), *MRI);
+  InstPrinter = Targ->createMCInstPrinter(TT, 0, *MAI.get(), *MCII.get(), *MRI);
   InstPrinter->setPrintImmHex(true);
 
   // the target's analysis, not the generic one: RISC-V only knows that

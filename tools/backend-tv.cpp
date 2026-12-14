@@ -24,7 +24,7 @@
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IRReader/IRReader.h"
-#include "llvm/MC/MCSubtargetInfo.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/MC/MCTargetOptionsCommandFlags.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -310,16 +310,10 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   {
     // without Zvfbfmin, llc aborts on scalable vectors of bfloat too
     bool rvvBF16 = false;
-    if (opt_backend == "riscv64") {
-      string Error;
-      const auto *Targ = llvm::TargetRegistry::lookupTarget(DefaultTT, Error);
-      if (Targ) {
-        unique_ptr<llvm::MCSubtargetInfo> STI(Targ->createMCSubtargetInfo(
-            DefaultTT, lifter::effectiveCPU(*srcFn, DefaultCPU),
-            lifter::effectiveFeatures(*srcFn, DefaultFeatures)));
-        rvvBF16 = STI->checkFeatures("+zvfbfmin");
-      }
-    }
+    // main() has already put -mcpu and -mattr on the function's
+    // attributes, so this is the subtarget that llc compiles it for
+    if (TM->getTargetTriple().getArch() == llvm::Triple::riscv64)
+      rvvBF16 = TM->getSubtargetImpl(*srcFn)->checkFeatures("+zvfbfmin");
     std::function<const char *(llvm::Type *)> badType =
         [&](llvm::Type *T) -> const char * {
       if (auto *PT = llvm::dyn_cast<llvm::PointerType>(T))

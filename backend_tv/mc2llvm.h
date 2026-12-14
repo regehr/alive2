@@ -147,8 +147,7 @@ public:
         MCII{Targ->createMCInstrInfo()}, MRI{Targ->createMCRegInfo(TT)},
         MCOptions{lifter::getMCTargetOptions()},
         MAI{Targ->createMCAsmInfo(*MRI, TT, MCOptions)},
-        MCCtx{std::make_unique<llvm::MCContext>(TT, *MAI, *MRI, *STI,
-                                                &SrcMgr)},
+        MCCtx{std::make_unique<llvm::MCContext>(TT, *MAI, *MRI, *STI, &SrcMgr)},
         MCE{Targ->createMCCodeEmitter(*MCII.get(), *MCCtx.get())},
         MB{std::move(MB)}, lineMap{lineMap}, out{out} {}
 
@@ -276,8 +275,7 @@ public:
   }
 
   llvm::VectorType *getVecTy(unsigned eltSize, unsigned numElts,
-                             bool isFP = false,
-                             FPFormat fmt = FPFormat::IEEE) {
+                             bool isFP = false, FPFormat fmt = FPFormat::IEEE) {
     llvm::Type *eTy;
     if (isFP) {
       eTy = getFPType(eltSize, fmt);

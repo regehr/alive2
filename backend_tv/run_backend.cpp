@@ -118,7 +118,7 @@ lifter::generateAsm(Module &M, TargetMachine &TM,
 
   legacy::PassManager pass;
   if (TM.addPassesToEmitFile(pass, os, nullptr, CodeGenFileType::AssemblyFile,
-                              false)) {
+                             false)) {
     cerr << "\nERROR: Failed to add pass to generate assembly\n\n";
     exit(-1);
   }
