@@ -34,6 +34,3 @@
 ## FP compare — 15 opcodes, 39 functions
    FCMGT64 (10), FCMEQ64 (5), FACGEv4f32 (3), FACGTv4f32 (3), FACGEv2f32 (2), FACGEv2f64 (2), FACGTv2f32 (2), FACGTv2f64 (2), FCMGE64 (2), FCMGE32 (2), FCMGT32 (2), FACGE64 (1), FACGE32 (1), FACGT64 (1), FACGT32 (1)
 
-## Other — 13 opcodes, 29 functions
-   CLSWr (12), CLSXr (5), CLSv4i32 (2), CLSv8i8 (1), CLSv4i16 (1), CLSv16i8 (1), CLSv8i16 (1), CLSv2i32 (1), URECPEv2i32 (1), URECPEv4i32 (1), URSQRTEv2i32 (1), URSQRTEv4i32 (1), CMGEv1i64rz (1)
-
