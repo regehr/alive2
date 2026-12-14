@@ -106,11 +106,10 @@ char RecordFrameSize::ID = 0;
 
 } // namespace
 
-unique_ptr<MemoryBuffer> lifter::generateAsm(Module &M, const Target *Targ,
-                                             Triple DefaultTT,
-                                             const char *DefaultCPU,
-                                             const char *DefaultFeatures,
-                                             map<string, uint64_t> *FrameSizes) {
+unique_ptr<MemoryBuffer>
+lifter::generateAsm(Module &M, const Target *Targ, Triple DefaultTT,
+                    const char *DefaultCPU, const char *DefaultFeatures,
+                    map<string, uint64_t> *FrameSizes) {
   assert(DefaultFeatures && "[generateAsm] DefaultFeatures must be set");
   TargetOptions Opt;
   // TargetOptions::FloatABIType is gone; the float ABI now comes from the

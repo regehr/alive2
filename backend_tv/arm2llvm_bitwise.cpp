@@ -397,8 +397,8 @@ void arm2llvm::lift_sbfm() {
   auto masked = createAnd(src, getUnsignedIntConst(mask, size));
   auto l_shifted =
       createRawShl(masked, getUnsignedIntConst(size - topBits, size));
-  auto shifted_res = createRawAShr(
-      l_shifted, getUnsignedIntConst(size - topBits + pos, size));
+  auto shifted_res =
+      createRawAShr(l_shifted, getUnsignedIntConst(size - topBits + pos, size));
   updateOutputReg(shifted_res);
 }
 

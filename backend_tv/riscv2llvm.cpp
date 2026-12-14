@@ -1,11 +1,11 @@
 #include "backend_tv/riscv2llvm.h"
 
 #include "Target/RISCV/MCTargetDesc/RISCVMCAsmInfo.h"
+#include "util/config.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/Support/LEB128.h"
-#include "util/config.h"
 
 #define GET_INSTRINFO_ENUM
 #include "Target/RISCV/RISCVGenInstrInfo.inc"
@@ -17,8 +17,8 @@ using namespace std;
 using namespace lifter;
 using namespace llvm;
 
-// The integer and LP64D floating-point ABIs use the same saved register indices:
-// s0-s11 and fs0-fs11, respectively.
+// The integer and LP64D floating-point ABIs use the same saved register
+// indices: s0-s11 and fs0-fs11, respectively.
 static bool isCalleeSavedReg(unsigned reg) {
   return reg == 8 || reg == 9 || (reg >= 18 && reg <= 27);
 }
@@ -143,7 +143,7 @@ Value *riscv2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
 }
 
 Value *riscv2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt,
-                                 bool isZExt) {
+                                   bool isZExt) {
   assert(ty->isIntegerTy());
   assert(!(isSExt && isZExt));
   unsigned width = getBitWidth(ty);
@@ -158,8 +158,8 @@ Value *riscv2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt,
   if (!(isSExt || isZExt) || width == regWidth)
     return value;
 
-  auto valid = createICmp(ICmpInst::ICMP_EQ, V,
-                         enforceSExtZExt(value, isSExt, isZExt));
+  auto valid =
+      createICmp(ICmpInst::ICMP_EQ, V, enforceSExtZExt(value, isSExt, isZExt));
   return guardIntegerABI(value, valid);
 }
 
@@ -199,8 +199,8 @@ void riscv2llvm::checkStackAlignment() {
   auto lowBits = createAnd(sp, getUnsignedIntConst(15, 64));
   // Use the opaque assertion so optimization cannot discard an intermediate
   // misaligned SP merely because the register is subsequently overwritten.
-  assertTrue(createICmp(ICmpInst::ICMP_EQ, lowBits,
-                        getUnsignedIntConst(0, 64)));
+  assertTrue(
+      createICmp(ICmpInst::ICMP_EQ, lowBits, getUnsignedIntConst(0, 64)));
 }
 
 void riscv2llvm::updateFPReg(Value *V, uint64_t Reg) {
@@ -441,8 +441,8 @@ Value *riscv2llvm::createBodyMask(Value *vl, unsigned numElts) {
  */
 void riscv2llvm::writeVGroup(unsigned first, unsigned EEW, int EMULLog2,
                              Value *result, Value *vl, Value *mask,
-                             bool tailAgnostic, bool maskAgnostic,
-                             Value *keep, Value *bodyLen) {
+                             bool tailAgnostic, bool maskAgnostic, Value *keep,
+                             Value *bodyLen) {
   checkVGroup(first, EEW, EMULLog2);
   auto n = numVElts(EEW, EMULLog2);
   auto regs = numVRegs(EMULLog2);
@@ -470,15 +470,15 @@ void riscv2llvm::writeVGroup(unsigned first, unsigned EEW, int EMULLog2,
   auto inBody = createBodyMask(bodyLen ? bodyLen : vl, total);
   // select rather than and, so the poison lanes of a widened mask are
   // never looked at
-  Value *active =
-      mask ? createSelect(inBody, mask,
-                          Constant::getNullValue(getVecTy(1, total)))
-           : inBody;
+  Value *active = mask
+                      ? createSelect(inBody, mask,
+                                     Constant::getNullValue(getVecTy(1, total)))
+                      : inBody;
 
   Value *agnostic = nullptr;
   if (tailAgnostic || (mask && maskAgnostic))
-    agnostic = createSelect(createUnknownBoolVec(total), old,
-                            getAllOnesConst(vecTy));
+    agnostic =
+        createSelect(createUnknownBoolVec(total), old, getAllOnesConst(vecTy));
   Value *tailVal = tailAgnostic ? agnostic : old;
   Value *notActive = tailVal;
   if (mask) {
@@ -489,13 +489,12 @@ void riscv2llvm::writeVGroup(unsigned first, unsigned EEW, int EMULLog2,
   if (keep) {
     // select on inBody first, so the poison lanes of a widened `keep` are
     // never looked at
-    auto kept = createSelect(inBody, keep,
-                             Constant::getNullValue(getVecTy(1, total)));
+    auto kept =
+        createSelect(inBody, keep, Constant::getNullValue(getVecTy(1, total)));
     merged = createSelect(kept, old, merged);
   }
 
-  auto vlIsZero =
-      createICmp(ICmpInst::ICMP_EQ, vl, getUnsignedIntConst(0, 64));
+  auto vlIsZero = createICmp(ICmpInst::ICMP_EQ, vl, getUnsignedIntConst(0, 64));
   writeVRegs(first, regs, createSelect(vlIsZero, old, merged));
 }
 
@@ -510,8 +509,8 @@ void riscv2llvm::writeVGroup(unsigned first, unsigned EEW, int EMULLog2,
  * which covers all of them. inactive body bits follow the mask policy as
  * usual, and nothing is written when vl = 0
  */
-void riscv2llvm::writeVMask(unsigned idx, Value *result, Value *vl,
-                            Value *mask, bool maskAgnostic) {
+void riscv2llvm::writeVMask(unsigned idx, Value *result, Value *vl, Value *mask,
+                            bool maskAgnostic) {
   auto *resTy = cast<FixedVectorType>(result->getType());
   assert(resTy->getElementType()->isIntegerTy(1));
   unsigned n = resTy->getNumElements();
@@ -539,17 +538,16 @@ void riscv2llvm::writeVMask(unsigned idx, Value *result, Value *vl,
   Value *notActive = createUnknownBoolVec(VLEN);
   if (mask) {
     // a one-bit agnostic element either keeps its old value or becomes 1
-    Value *inactiveVal =
-        maskAgnostic ? createSelect(createUnknownBoolVec(VLEN), old,
-                                    getAllOnesConst(boolsTy))
-                     : static_cast<Value *>(old);
+    Value *inactiveVal = maskAgnostic
+                             ? createSelect(createUnknownBoolVec(VLEN), old,
+                                            getAllOnesConst(boolsTy))
+                             : static_cast<Value *>(old);
     notActive = createSelect(inBody, inactiveVal, notActive);
   }
   auto merged = createSelect(active, result, notActive);
   Value *newBits = createBitCast(merged, oldBits->getType());
 
-  auto vlIsZero =
-      createICmp(ICmpInst::ICMP_EQ, vl, getUnsignedIntConst(0, 64));
+  auto vlIsZero = createICmp(ICmpInst::ICMP_EQ, vl, getUnsignedIntConst(0, 64));
   createStore(createSelect(vlIsZero, oldBits, newBits), lookupVReg(idx));
 }
 
@@ -572,7 +570,7 @@ void riscv2llvm::updateOutputReg(Value *V, bool SExt) {
 }
 
 vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
-                                       const CallInst &llvmCI) {
+                                         const CallInst &llvmCI) {
   debug() << "entering marshallArgs()\n";
   assert(fTy);
   if (fTy->getReturnType()->isStructTy()) {
@@ -618,9 +616,9 @@ vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
         return bits < 64 ? createTrunc(v, getIntTy(bits)) : v;
       }
       auto SP = readFromReg(RISCV::X2, PointerType::get(Ctx, 0));
-      auto addr = createGEP(getIntTy(8), SP,
-                            {getUnsignedIntConst(l.stackOffset, 64)},
-                            nextName());
+      auto addr =
+          createGEP(getIntTy(8), SP, {getUnsignedIntConst(l.stackOffset, 64)},
+                    nextName());
       return createLoad(getIntTy(bits), addr);
     };
 
@@ -841,9 +839,8 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
            << " by a callee, which we don't support yet\n\n";
       exit(-1);
     }
-    auto limbs = retLoc.limbs.size() > 1
-                     ? splitIntoLimbs(RV, retLoc.limbBits)
-                     : vector<Value *>{RV};
+    auto limbs = retLoc.limbs.size() > 1 ? splitIntoLimbs(RV, retLoc.limbBits)
+                                         : vector<Value *>{RV};
     for (unsigned i = 0, n = retLoc.limbs.size(); i != n; ++i) {
       assert(retLoc.limbs[i].inReg);
       updateReg(limbs[i], RISCV::X10 + retLoc.limbs[i].reg);
@@ -1118,7 +1115,7 @@ void riscv2llvm::platformInit() {
       continue;
     }
     debug() << "  processing " << getBitWidth(arg) << "-bit arg at "
-         << toString(loc);
+            << toString(loc);
     auto *argTy = arg->getType();
 
     auto *val =
@@ -1139,9 +1136,8 @@ void riscv2llvm::platformInit() {
       // enforceSExtZExt has widened val to a whole number of
       // register-sized limbs, filling the high bits of the top limb with
       // unknown values because the ABI leaves them unspecified
-      auto limbVals = loc.limbs.size() > 1
-                          ? splitIntoLimbs(val, loc.limbBits)
-                          : vector<Value *>{val};
+      auto limbVals = loc.limbs.size() > 1 ? splitIntoLimbs(val, loc.limbBits)
+                                           : vector<Value *>{val};
       assert(limbVals.size() == loc.limbs.size());
 
       for (unsigned i = 0, n = loc.limbs.size(); i != n; ++i) {
@@ -1154,9 +1150,8 @@ void riscv2llvm::platformInit() {
                     "exceeded\n\n";
             exit(-1);
           }
-          auto addr =
-              createGEP(i8ty, paramBase,
-                        {getUnsignedIntConst(limb.stackOffset, 64)}, "");
+          auto addr = createGEP(
+              i8ty, paramBase, {getUnsignedIntConst(limb.stackOffset, 64)}, "");
           createStore(limbVals[i], addr);
         }
       }
@@ -1300,9 +1295,7 @@ Value *riscv2llvm::getPointerFromMCExpr() {
 Value *riscv2llvm::getPointerOperand() {
   if (CurInst->getOperand(2).isImm()) {
     auto imm = readFromImmOperand(2, 12, 64);
-    return createGEP(getIntTy(8),
-                     readPtrFromRegOperand(1), {imm},
-                     nextName());
+    return createGEP(getIntTy(8), readPtrFromRegOperand(1), {imm}, nextName());
   }
 
   return getPointerFromMCExpr();

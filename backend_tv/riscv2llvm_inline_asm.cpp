@@ -84,17 +84,17 @@ bool riscv2llvm::vetAsmFixedReg(AsmReg r, bool isClobber) {
     return true;
   if (isClobber && (r.second == 2 || r.second == 3 || r.second == 4))
     asmError("clobbering sp, gp, or tp is not supported");
-  if (!isClobber && (r.second == 0 || r.second == 2 || r.second == 3 ||
-                     r.second == 4))
+  if (!isClobber &&
+      (r.second == 0 || r.second == 2 || r.second == 3 || r.second == 4))
     asmError("operands in zero, sp, gp, or tp are not supported");
   return true;
 }
 
 // memory, and control and status state that we don't check
 bool riscv2llvm::isIgnoredAsmClobber(StringRef name) {
-  static const set<string> ignored = {
-      "memory", "dirflag", "fpsr",   "flags", "cc",  "vl",
-      "vtype",  "vxrm",    "vxsat", "fflags", "frm", "fcsr"};
+  static const set<string> ignored = {"memory", "dirflag", "fpsr",  "flags",
+                                      "cc",     "vl",      "vtype", "vxrm",
+                                      "vxsat",  "fflags",  "frm",   "fcsr"};
   return ignored.count(name.str());
 }
 

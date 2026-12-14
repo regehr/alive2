@@ -19,8 +19,7 @@ using namespace std;
 using namespace lifter;
 using namespace llvm;
 
-llvm::AllocaInst *arm_aslp_adapter::get_reg(aslp::reg_t regtype,
-                                            uint64_t num) {
+llvm::AllocaInst *arm_aslp_adapter::get_reg(aslp::reg_t regtype, uint64_t num) {
   using reg_t = aslp::reg_t;
   using pstate_t = aslp::pstate_t;
 

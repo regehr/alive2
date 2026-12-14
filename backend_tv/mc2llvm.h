@@ -133,8 +133,8 @@ public:
         MCII{Targ->createMCInstrInfo()}, MRI{Targ->createMCRegInfo(DefaultTT)},
         MCOptions{lifter::getMCTargetOptions()},
         MAI{Targ->createMCAsmInfo(*MRI, DefaultTT, MCOptions)},
-        MCCtx{std::make_unique<llvm::MCContext>(
-            DefaultTT, *MAI, *MRI, *STI, &SrcMgr)},
+        MCCtx{std::make_unique<llvm::MCContext>(DefaultTT, *MAI, *MRI, *STI,
+                                                &SrcMgr)},
         MCE{Targ->createMCCodeEmitter(*MCII.get(), *MCCtx.get())},
         MB{std::move(MB)}, lineMap{lineMap}, out{out} {}
 
@@ -178,7 +178,7 @@ public:
                                        llvm::Type::getInt1Ty(Ctx),
                                    },
                                    false)},
-      };
+  };
 
   std::map<std::string, unsigned> encodingCounts;
 
@@ -314,8 +314,8 @@ public:
       return llvm::Type::getFP128Ty(Ctx);
     // a lifter bug: checkTypeSupport() and the instruction lifters are
     // meant to reject anything else first
-    llvm::report_fatal_error("getFPType(): no FP type is " +
-                             llvm::Twine(bits) + " bits wide");
+    llvm::report_fatal_error("getFPType(): no FP type is " + llvm::Twine(bits) +
+                             " bits wide");
   }
 
   // Takes an LLVM Type*, constructs a mask value of this type with
@@ -482,15 +482,14 @@ public:
     return new llvm::PtrToIntInst(v, ty, nextName(), LLVMBB);
   }
 
-  llvm::InsertElementInst *
-  createInsertElement(llvm::Value *vec, llvm::Value *val, int idx) {
+  llvm::InsertElementInst *createInsertElement(llvm::Value *vec,
+                                               llvm::Value *val, int idx) {
     auto idxv = getUnsignedIntConst(idx, 32);
     return llvm::InsertElementInst::Create(vec, val, idxv, nextName(), LLVMBB);
   }
 
-  llvm::InsertElementInst *createInsertElement(llvm::Value *vec,
-                                               llvm::Value *val,
-                                               llvm::Value *idx) {
+  llvm::InsertElementInst *
+  createInsertElement(llvm::Value *vec, llvm::Value *val, llvm::Value *idx) {
     return llvm::InsertElementInst::Create(vec, val, idx, nextName(), LLVMBB);
   }
 
@@ -499,14 +498,13 @@ public:
     return llvm::ExtractElementInst::Create(v, idx, nextName(), LLVMBB);
   }
 
-  llvm::ExtractElementInst *createExtractElement(llvm::Value *v,
-                                                 int idx) {
+  llvm::ExtractElementInst *createExtractElement(llvm::Value *v, int idx) {
     auto idxv = getUnsignedIntConst(idx, 32);
     return llvm::ExtractElementInst::Create(v, idxv, nextName(), LLVMBB);
   }
 
-  llvm::ShuffleVectorInst *
-  createShuffleVector(llvm::Value *v, llvm::ArrayRef<int> mask) {
+  llvm::ShuffleVectorInst *createShuffleVector(llvm::Value *v,
+                                               llvm::ArrayRef<int> mask) {
     return new llvm::ShuffleVectorInst(v, mask, nextName(), LLVMBB);
   }
 
@@ -515,9 +513,8 @@ public:
     return new llvm::ShuffleVectorInst(v, mask, nextName(), LLVMBB);
   }
 
-  llvm::ShuffleVectorInst *
-  createShuffleVector(llvm::Value *v, llvm::Value *x,
-                      llvm::ArrayRef<int> mask) {
+  llvm::ShuffleVectorInst *createShuffleVector(llvm::Value *v, llvm::Value *x,
+                                               llvm::ArrayRef<int> mask) {
     return new llvm::ShuffleVectorInst(v, x, mask, nextName(), LLVMBB);
   }
 
@@ -526,8 +523,8 @@ public:
     return new llvm::ShuffleVectorInst(v1, v2, mask, nextName(), LLVMBB);
   }
 
-  llvm::ExtractValueInst *
-  createExtractValue(llvm::Value *v, llvm::ArrayRef<unsigned> idxs) {
+  llvm::ExtractValueInst *createExtractValue(llvm::Value *v,
+                                             llvm::ArrayRef<unsigned> idxs) {
     return llvm::ExtractValueInst::Create(v, idxs, nextName(), LLVMBB);
   }
 
@@ -535,15 +532,13 @@ public:
     return llvm::ReturnInst::Create(Ctx, v, LLVMBB);
   }
 
-  llvm::CallInst *createFShr(llvm::Value *a, llvm::Value *b,
-                             llvm::Value *c) {
+  llvm::CallInst *createFShr(llvm::Value *a, llvm::Value *b, llvm::Value *c) {
     auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::fshr, a->getType());
     return llvm::CallInst::Create(decl, {a, b, c}, nextName(), LLVMBB);
   }
 
-  llvm::CallInst *createFShl(llvm::Value *a, llvm::Value *b,
-                             llvm::Value *c) {
+  llvm::CallInst *createFShl(llvm::Value *a, llvm::Value *b, llvm::Value *c) {
     auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::fshl, a->getType());
     return llvm::CallInst::Create(decl, {a, b, c}, nextName(), LLVMBB);
@@ -827,8 +822,7 @@ public:
     for (unsigned i = 1; i != limbs.size(); ++i) {
       assert(getBitWidth(limbs[i]) == limbBits && "ragged limbs");
       auto *ext = createZExt(limbs[i], wideTy);
-      auto *shifted =
-          createRawShl(ext, getUnsignedIntConst(i * limbBits, W));
+      auto *shifted = createRawShl(ext, getUnsignedIntConst(i * limbBits, W));
       acc = createOr(acc, shifted);
     }
     return acc;
@@ -1206,10 +1200,9 @@ public:
    * hooks for lifting inline asm found in the source function
    */
   // a fresh lifter for this ISA, to lift the text of one asm block
-  virtual std::unique_ptr<mc2llvm>
-  createInlineAsmLifter(llvm::Function *fn,
-                        std::unique_ptr<llvm::MemoryBuffer> MB,
-                        std::unordered_map<unsigned, llvm::Instruction *> &lm) = 0;
+  virtual std::unique_ptr<mc2llvm> createInlineAsmLifter(
+      llvm::Function *fn, std::unique_ptr<llvm::MemoryBuffer> MB,
+      std::unordered_map<unsigned, llvm::Instruction *> &lm) = 0;
   // a register name, as constraints and asm text spell it
   virtual std::optional<AsmReg> parseAsmRegName(llvm::StringRef name) = 0;
   // exit unless an operand (or, if isClobber, a clobber) may name r. for
@@ -1229,7 +1222,7 @@ public:
   // doesn't fit. Both supported targets use ZeroOrOneBooleanContent;
   // generic immediates other than i1 use sign extension.
   virtual std::optional<int64_t> asmImmediate(llvm::StringRef code,
-                                             llvm::ConstantInt *v) {
+                                              llvm::ConstantInt *v) {
     return v->getBitWidth() == 1 ? v->getZExtValue() : v->getSExtValue();
   }
   // how many registers of class rc a value of type ty occupies, or 0 if

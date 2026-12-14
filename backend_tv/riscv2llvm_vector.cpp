@@ -370,8 +370,7 @@ void riscv2llvm::liftVMemAccess(VAddrMode mode, unsigned EEW, unsigned nf,
   auto activeBits = createBitCast(active, getIntTy(n));
 
   auto base = readPtrFromRegOperand(1);
-  Value *stride = mode == VAddrMode::Strided ? readFromRegOperand(2)
-                                             : nullptr;
+  Value *stride = mode == VAddrMode::Strided ? readFromRegOperand(2) : nullptr;
   Value *offsets = nullptr;
   if (indexed) {
     // narrower offsets are zero-extended to XLEN
@@ -398,8 +397,8 @@ void riscv2llvm::liftVMemAccess(VAddrMode mode, unsigned EEW, unsigned nf,
   // segment shares the segment's alignment, and every segment of a
   // unit-stride access shares the base address's alignment
   if (mode == VAddrMode::Unit) {
-    auto anyActive = createICmp(ICmpInst::ICMP_NE, activeBits,
-                                getUnsignedIntConst(0, n));
+    auto anyActive =
+        createICmp(ICmpInst::ICMP_NE, activeBits, getUnsignedIntConst(0, n));
     assertVAligned(base, bytes, anyActive);
   }
 
@@ -412,8 +411,8 @@ void riscv2llvm::liftVMemAccess(VAddrMode mode, unsigned EEW, unsigned nf,
   // overlap each other, and a unit-stride store's segments never do.)
   unsigned segBytes = nf * bytes;
   if (isStore && mode == VAddrMode::Strided) {
-    auto neg = createICmp(ICmpInst::ICMP_SLT, stride,
-                          getUnsignedIntConst(0, 64));
+    auto neg =
+        createICmp(ICmpInst::ICMP_SLT, stride, getUnsignedIntConst(0, 64));
     auto absStride = createSelect(
         neg, createSub(getUnsignedIntConst(0, 64), stride), stride);
     auto wide = createICmp(ICmpInst::ICMP_UGE, absStride,
@@ -432,9 +431,8 @@ void riscv2llvm::liftVMemAccess(VAddrMode mode, unsigned EEW, unsigned nf,
       for (unsigned j = i + 1; j < n; ++j) {
         auto d = createSub(createExtractElement(offsets, j),
                            createExtractElement(offsets, i));
-        auto disjoint =
-            createAnd(createICmp(ICmpInst::ICMP_UGE, d, size),
-                      createICmp(ICmpInst::ICMP_ULE, d, maxDiff));
+        auto disjoint = createAnd(createICmp(ICmpInst::ICMP_UGE, d, size),
+                                  createICmp(ICmpInst::ICMP_ULE, d, maxDiff));
         auto both = createAnd(createExtractElement(active, i),
                               createExtractElement(active, j));
         assertTrue(createOr(disjoint, createXor(both, getBoolConst(true))));
@@ -446,9 +444,9 @@ void riscv2llvm::liftVMemAccess(VAddrMode mode, unsigned EEW, unsigned nf,
   auto i8ty = getIntTy(8);
   vector<Value *> data;
   for (auto &f : fields)
-    data.push_back(isStore ? readVGroup(f.first, DEEW, DEMUL)
-                           : static_cast<Value *>(
-                                 PoisonValue::get(getVecTy(DEEW, n))));
+    data.push_back(
+        isStore ? readVGroup(f.first, DEEW, DEMUL)
+                : static_cast<Value *>(PoisonValue::get(getVecTy(DEEW, n))));
   for (unsigned i = 0; i < n; ++i) {
     auto segAddr = createGEP(i8ty, base, {segOffset(i)}, nextName());
     auto isActive = createExtractElement(active, i);
@@ -457,8 +455,8 @@ void riscv2llvm::liftVMemAccess(VAddrMode mode, unsigned EEW, unsigned nf,
     for (unsigned f = 0; f < nf; ++f) {
       Value *addr = segAddr;
       if (f != 0)
-        addr = createGEP(i8ty, segAddr,
-                         {getUnsignedIntConst(f * bytes, 64)}, nextName());
+        addr = createGEP(i8ty, segAddr, {getUnsignedIntConst(f * bytes, 64)},
+                         nextName());
       auto ptr = createSelect(isActive, addr, vScratch);
       if (isStore) {
         createStore(createExtractElement(data[f], i), ptr);
@@ -497,9 +495,9 @@ void riscv2llvm::liftVWholeRegLoadStore(unsigned nregs, unsigned EEW,
   // lowest-numbered register is at the lowest address
   auto regTy = getIntTy(VLEN);
   for (unsigned i = 0; i < nregs; ++i) {
-    auto addr = createGEP(getIntTy(8), base,
-                          {getUnsignedIntConst(i * (VLEN / 8), 64)},
-                          nextName());
+    auto addr =
+        createGEP(getIntTy(8), base, {getUnsignedIntConst(i * (VLEN / 8), 64)},
+                  nextName());
     if (isStore)
       createStore(createLoad(regTy, lookupVReg(first + i)), addr);
     else
@@ -525,12 +523,11 @@ void riscv2llvm::liftVMaskLoadStore(bool isStore) {
   auto inBody = createBodyMask(evl, n);
 
   auto i8ty = getIntTy(8);
-  Value *data = isStore ? readVGroup(vreg, 8, 0)
-                        : static_cast<Value *>(
-                              PoisonValue::get(getVecTy(8, n)));
+  Value *data = isStore
+                    ? readVGroup(vreg, 8, 0)
+                    : static_cast<Value *>(PoisonValue::get(getVecTy(8, n)));
   for (unsigned i = 0; i < n; ++i) {
-    auto addr = createGEP(i8ty, base, {getUnsignedIntConst(i, 64)},
-                          nextName());
+    auto addr = createGEP(i8ty, base, {getUnsignedIntConst(i, 64)}, nextName());
     auto isActive = createExtractElement(inBody, i);
     // bytes past evl do not access memory; see liftVMemAccess()
     auto ptr = createSelect(isActive, addr, vScratch);
@@ -584,8 +581,7 @@ bool riscv2llvm::vopOverlaps(const VOperand &a, const VOperand &b) {
  * - no register may be read with two different EEWs, counting the v0 mask
  *   as EEW = 1
  */
-void riscv2llvm::checkVSources(const vector<VOperand> &srcs,
-                               bool readsV0Mask) {
+void riscv2llvm::checkVSources(const vector<VOperand> &srcs, bool readsV0Mask) {
   for (auto &s : srcs)
     if (s.EEW != 1)
       checkVGroup(s.first, s.EEW, s.EMULLog2);
@@ -768,9 +764,9 @@ Value *riscv2llvm::createVIntOp(VIntOp op, Value *a, Value *b) {
         createICmp(ICmpInst::ICMP_EQ, b, Constant::getNullValue(vecTy));
     Value *unsafe = byZero;
     if (isSigned) {
-      auto isMin = createICmp(
-          ICmpInst::ICMP_EQ, a,
-          ConstantInt::get(vecTy, APInt::getSignedMinValue(SEW)));
+      auto isMin =
+          createICmp(ICmpInst::ICMP_EQ, a,
+                     ConstantInt::get(vecTy, APInt::getSignedMinValue(SEW)));
       auto isMinusOne =
           createICmp(ICmpInst::ICMP_EQ, b, getAllOnesConst(vecTy));
       unsafe = createOr(byZero, createAnd(isMin, isMinusOne));
@@ -838,13 +834,13 @@ void riscv2llvm::liftVIntBinary(VIntOp op) {
   // every operand has EEW = SEW, so no overlap forces agnostic
   checkVOverlap(vopAt(0, S, L), srcs, mask != nullptr);
   // the shift immediates are uimm5, and vror.vi's is uimm6
-  bool zextImm = op == VIntOp::Sll || op == VIntOp::Srl ||
-                 op == VIntOp::Sra || op == VIntOp::Ror;
+  bool zextImm = op == VIntOp::Sll || op == VIntOp::Srl || op == VIntOp::Sra ||
+                 op == VIntOp::Ror;
   auto a = readVGroup(srcs[0].first, S, L);
   auto b = readVOperand(2, cfg, zextImm);
   auto res = createVIntOp(op, a, b);
-  writeVGroup(vopAt(0, S, L).first, S, L, res, readVL(), mask,
-              cfg.tailAgnostic, cfg.maskAgnostic);
+  writeVGroup(vopAt(0, S, L).first, S, L, res, readVL(), mask, cfg.tailAgnostic,
+              cfg.maskAgnostic);
 
   // vxsat is sticky: it is set if any active element saturated, and is
   // otherwise left alone. an element saturated exactly when the clamped
@@ -949,9 +945,8 @@ bool riscv2llvm::liftVFixedPointCSR(unsigned opcode) {
   bool isImm = opcode == RISCV::CSRRWI || opcode == RISCV::CSRRSI ||
                opcode == RISCV::CSRRCI;
   // read the source before rd is written, since they can be the same
-  Value *src = isImm
-                   ? getUnsignedIntConst(CurInst->getOperand(2).getImm(), 64)
-                   : readFromRegOperand(2);
+  Value *src = isImm ? getUnsignedIntConst(CurInst->getOperand(2).getImm(), 64)
+                     : readFromRegOperand(2);
   Value *val;
   switch (opcode) {
   case RISCV::CSRRW:
@@ -996,14 +991,12 @@ void riscv2llvm::liftVAveraging(bool isSub, bool isSigned) {
   // every operand has EEW = SEW, so no overlap forces agnostic
   checkVOverlap(vopAt(0, S, L), srcs, mask != nullptr);
   auto a = createVExt(readVGroup(srcs[0].first, S, L), S + 1, isSigned);
-  auto b = createVExt(readVOperand(2, cfg, /*zextImm=*/false), S + 1,
-                      isSigned);
+  auto b = createVExt(readVOperand(2, cfg, /*zextImm=*/false), S + 1, isSigned);
   auto v = isSub ? createSub(a, b) : createAdd(a, b);
   auto rounded =
       createVRoundoff(v, ConstantInt::get(v->getType(), 1), isSigned);
-  writeVGroup(vopAt(0, S, L).first, S, L,
-              createTrunc(rounded, getVecTy(S, n)), readVL(), mask,
-              cfg.tailAgnostic, cfg.maskAgnostic);
+  writeVGroup(vopAt(0, S, L).first, S, L, createTrunc(rounded, getVecTy(S, n)),
+              readVL(), mask, cfg.tailAgnostic, cfg.maskAgnostic);
 }
 
 // vnclipu / vnclip .wv vd, vs2, vs1, vm / .wx vd, vs2, rs1, vm / .wi vd,
@@ -1043,8 +1036,7 @@ void riscv2llvm::liftVNarrowClip(bool isSigned) {
     clipped = createUMin(rounded, hi);
   }
   writeVGroup(vd.first, S, L, createTrunc(clipped, getVecTy(S, n)), readVL(),
-              mask, cfg.tailAgnostic || agnostic,
-              cfg.maskAgnostic || agnostic);
+              mask, cfg.tailAgnostic || agnostic, cfg.maskAgnostic || agnostic);
   orIntoVXSAT(saturated, createActiveMask(mask, n));
 }
 
@@ -1067,16 +1059,15 @@ void riscv2llvm::liftVFracMul() {
   auto a = createVExt(readVGroup(srcs[0].first, S, L), W, /*isSigned=*/true);
   auto b = createVExt(readVOperand(2, cfg, /*zextImm=*/false), W,
                       /*isSigned=*/true);
-  auto rounded = createVRoundoff(createMul(a, b),
-                                 ConstantInt::get(wideTy, S - 1),
-                                 /*isSigned=*/true);
+  auto rounded =
+      createVRoundoff(createMul(a, b), ConstantInt::get(wideTy, S - 1),
+                      /*isSigned=*/true);
   // the result is never below INT_MIN, so only the upper bound can clip
   auto hi = ConstantInt::get(wideTy, APInt::getSignedMaxValue(S).sext(W));
   auto saturated = createICmp(ICmpInst::ICMP_SGT, rounded, hi);
   auto clipped = createSMin(rounded, hi);
-  writeVGroup(vopAt(0, S, L).first, S, L,
-              createTrunc(clipped, getVecTy(S, n)), readVL(), mask,
-              cfg.tailAgnostic, cfg.maskAgnostic);
+  writeVGroup(vopAt(0, S, L).first, S, L, createTrunc(clipped, getVecTy(S, n)),
+              readVL(), mask, cfg.tailAgnostic, cfg.maskAgnostic);
   orIntoVXSAT(saturated, createActiveMask(mask, n));
 }
 
@@ -1173,12 +1164,11 @@ void riscv2llvm::liftVWidenBinary(VWideOp op, bool wideVs2) {
 
   bool aSigned = op == VWideOp::Add || op == VWideOp::Sub ||
                  op == VWideOp::Mul || op == VWideOp::MulSU;
-  bool bSigned =
-      op == VWideOp::Add || op == VWideOp::Sub || op == VWideOp::Mul;
+  bool bSigned = op == VWideOp::Add || op == VWideOp::Sub || op == VWideOp::Mul;
   Value *a = wideVs2 ? readVGroup(srcs[0].first, W, WL)
                      : createVExt(readVGroup(srcs[0].first, S, L), W, aSigned);
-  Value *b = createVExt(readVOperand(2, cfg, /*zextImm=*/op == VWideOp::Sll),
-                        W, bSigned);
+  Value *b = createVExt(readVOperand(2, cfg, /*zextImm=*/op == VWideOp::Sll), W,
+                        bSigned);
   Value *res = nullptr;
   switch (op) {
   case VWideOp::AddU:
@@ -1224,8 +1214,8 @@ void riscv2llvm::liftVExtend(unsigned factor, bool isSigned) {
   auto vd = vopAt(0, S, L);
   bool agnostic = checkVOverlap(vd, {vs2}, mask != nullptr);
   auto res = createVExt(readVGroup(vs2.first, EEW, EMULLog2), S, isSigned);
-  writeVGroup(vd.first, S, L, res, readVL(), mask,
-              cfg.tailAgnostic || agnostic, cfg.maskAgnostic || agnostic);
+  writeVGroup(vd.first, S, L, res, readVL(), mask, cfg.tailAgnostic || agnostic,
+              cfg.maskAgnostic || agnostic);
 }
 
 // vbrev.v / vbrev8.v / vrev8.v / vclz.v / vctz.v / vcpop.v vd, vs2, vm
@@ -1286,8 +1276,8 @@ void riscv2llvm::liftVNarrowShift(bool isArith) {
                         /*isSigned=*/false);
   auto shifted = isArith ? createMaskedAShr(a, amt) : createMaskedLShr(a, amt);
   auto res = createTrunc(shifted, getVecTy(S, n));
-  writeVGroup(vd.first, S, L, res, readVL(), mask,
-              cfg.tailAgnostic || agnostic, cfg.maskAgnostic || agnostic);
+  writeVGroup(vd.first, S, L, res, readVL(), mask, cfg.tailAgnostic || agnostic,
+              cfg.maskAgnostic || agnostic);
 }
 
 /*
@@ -1375,8 +1365,8 @@ void riscv2llvm::liftVAdcSbc(bool isSub) {
   auto a = readVGroup(srcs[0].first, S, L);
   auto b = readVOperand(2, cfg, /*zextImm=*/false);
   auto c = createVExt(readVMask(0, n), S, /*isSigned=*/false);
-  auto res = isSub ? createSub(createSub(a, b), c)
-                   : createAdd(createAdd(a, b), c);
+  auto res =
+      isSub ? createSub(createSub(a, b), c) : createAdd(createAdd(a, b), c);
   writeVGroup(vopAt(0, S, L).first, S, L, res, readVL(), nullptr,
               cfg.tailAgnostic, cfg.maskAgnostic);
 }
@@ -1413,9 +1403,9 @@ void riscv2llvm::liftVMadcMsbc(bool isSub, bool hasCarryIn) {
     out = createICmp(ICmpInst::ICMP_ULT, a, createAdd(b, c));
   } else {
     auto sum = createAdd(createAdd(a, b), c);
-    out = createICmp(ICmpInst::ICMP_UGE, sum,
-                     ConstantInt::get(getVecTy(X, n),
-                                      APInt::getOneBitSet(X, S)));
+    out =
+        createICmp(ICmpInst::ICMP_UGE, sum,
+                   ConstantInt::get(getVecTy(X, n), APInt::getOneBitSet(X, S)));
   }
   // every body element is active, so the mask policy never applies
   writeVMask(vd.first, out, readVL(), nullptr, /*maskAgnostic=*/false);
@@ -1465,8 +1455,7 @@ Value *riscv2llvm::createZExtOrTrunc64(Value *v) {
 void riscv2llvm::writeVElt0(unsigned vd, Value *scalar, const VConfig &cfg) {
   auto EEW = getBitWidth(scalar);
   auto vl = readVL();
-  auto vlIsZero =
-      createICmp(ICmpInst::ICMP_EQ, vl, getUnsignedIntConst(0, 64));
+  auto vlIsZero = createICmp(ICmpInst::ICMP_EQ, vl, getUnsignedIntConst(0, 64));
   auto vl1 = createSelect(vlIsZero, getUnsignedIntConst(0, 64),
                           getUnsignedIntConst(1, 64));
   writeVGroup(vd, EEW, 0, createVSplat(scalar, VLEN / EEW), vl1, nullptr,
@@ -1478,8 +1467,7 @@ void riscv2llvm::writeVElt0(unsigned vd, Value *scalar, const VConfig &cfg) {
 Value *riscv2llvm::createActiveMask(Value *mask, unsigned n) {
   Value *active = createBodyMask(readVL(), n);
   if (mask)
-    active = createSelect(active, mask,
-                          Constant::getNullValue(getVecTy(1, n)));
+    active = createSelect(active, mask, Constant::getNullValue(getVecTy(1, n)));
   return active;
 }
 
@@ -1634,8 +1622,7 @@ void riscv2llvm::liftVSlide(bool up) {
         idx.push_back(i + off < n ? int(i + off) : int(n));
       }
     }
-    res = createShuffleVector(src, Constant::getNullValue(src->getType()),
-                              idx);
+    res = createShuffleVector(src, Constant::getNullValue(src->getType()), idx);
     if (up)
       keep = ConstantVector::get(keepLanes);
   } else {
@@ -1643,8 +1630,7 @@ void riscv2llvm::liftVSlide(bool up) {
     auto lanes = getVLaneIndices(n);
     if (up) {
       keep = createICmp(ICmpInst::ICMP_ULT, lanes, off);
-      auto inRange =
-          createXor(keep, getAllOnesConst(getVecTy(1, n)));
+      auto inRange = createXor(keep, getAllOnesConst(getVecTy(1, n)));
       res = createVDynGather(src, createSub(lanes, off), inRange);
     } else {
       // i + offset < n, written so that it cannot wrap
@@ -1692,8 +1678,7 @@ void riscv2llvm::liftVSlide1(bool up) {
   if (!up) {
     // when vl = 0 this compares against 2^64 - 1, which matches no lane,
     // and nothing is written anyway
-    auto lastBody =
-        createSub(vl, getUnsignedIntConst(1, 64));
+    auto lastBody = createSub(vl, getUnsignedIntConst(1, 64));
     auto isLast = createICmp(ICmpInst::ICMP_EQ, getVLaneIndices(n),
                              createVSplat(lastBody, n));
     res = createSelect(isLast, x, res);
@@ -1794,9 +1779,9 @@ void riscv2llvm::liftVReduce(VRedOp op) {
     break;
   }
   auto vecTy = getVecTy(S, n);
-  auto src = createSelect(createActiveMask(mask, n),
-                          readVGroup(vs2.first, S, L),
-                          ConstantInt::get(vecTy, identity));
+  auto src =
+      createSelect(createActiveMask(mask, n), readVGroup(vs2.first, S, L),
+                   ConstantInt::get(vecTy, identity));
 
   Value *acc = createTrunc(createLoad(getIntTy(VLEN), lookupVReg(vs1.first)),
                            getIntTy(S));
@@ -1871,8 +1856,8 @@ void riscv2llvm::liftVMaskSetFirst(VSetFirstOp op) {
   rejectVOverlap(vd, {vs2});
   // the assembler rejects a masked one whose destination is v0
   auto active = createActiveMask(mask, n);
-  auto bits = createBitCast(createAnd(readVMask(vs2.first, n), active),
-                            getIntTy(n));
+  auto bits =
+      createBitCast(createAnd(readVMask(vs2.first, n), active), getIntTy(n));
   // the lowest set bit, or 0
   auto lowest = createAnd(bits, createSub(getUnsignedIntConst(0, n), bits));
   auto below = createSub(lowest, getUnsignedIntConst(1, n));

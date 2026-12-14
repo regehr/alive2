@@ -2,8 +2,8 @@
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/MCTargetOptionsCommandFlags.h"
-#include "llvm/Support/LibraryOptionsContext.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/LibraryOptionsContext.h"
 
 #include "backend_tv/arm2llvm.h"
 #include "backend_tv/lifter.h"

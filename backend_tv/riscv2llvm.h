@@ -160,7 +160,7 @@ class riscv2llvm final : public mc2llvm {
   std::vector<unsigned> asmRegPool(unsigned rc) override;
   bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) override;
   std::optional<int64_t> asmImmediate(llvm::StringRef code,
-                                     llvm::ConstantInt *v) override;
+                                      llvm::ConstantInt *v) override;
   unsigned asmGroupSize(unsigned rc, llvm::Type *ty) override;
   std::string printAsmOperand(const AsmOperand &op, char mod) override;
   void createAsmMachineState() override;
@@ -173,7 +173,7 @@ class riscv2llvm final : public mc2llvm {
 
   llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt, bool isZExt);
   llvm::Value *checkIntegerABI(llvm::Value *V, llvm::Type *ty, bool isSExt,
-                             bool isZExt);
+                               bool isZExt);
 
   llvm::MCRegister stackPointerReg() override;
   llvm::MCRegister framePointerReg() override;
@@ -229,7 +229,7 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *getPointerFromMCExpr();
   llvm::Value *getPointerOperand();
   std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,
-                                        const llvm::CallInst &llvmCI);
+                                          const llvm::CallInst &llvmCI);
 
   // RVV register file helpers. Groups are named by the index (0-31) of
   // their first register; EMUL is passed as log2(EMUL), -3 through 3.
@@ -250,8 +250,7 @@ class riscv2llvm final : public mc2llvm {
   void writeVGroup(unsigned first, unsigned EEW, int EMULLog2,
                    llvm::Value *result, llvm::Value *vl, llvm::Value *mask,
                    bool tailAgnostic, bool maskAgnostic,
-                   llvm::Value *keep = nullptr,
-                   llvm::Value *bodyLen = nullptr);
+                   llvm::Value *keep = nullptr, llvm::Value *bodyLen = nullptr);
   void writeVMask(unsigned idx, llvm::Value *result, llvm::Value *vl,
                   llvm::Value *mask, bool maskAgnostic);
 
@@ -388,8 +387,19 @@ class riscv2llvm final : public mc2llvm {
 
   // vector floating point (riscv2llvm_vector_fp.cpp). elements are held
   // in the register file as integers and bitcast to FP for arithmetic
-  enum class VFOp { Add, Sub, RSub, Mul, Div, RDiv, Min, Max, SgnJ, SgnJN,
-                    SgnJX };
+  enum class VFOp {
+    Add,
+    Sub,
+    RSub,
+    Mul,
+    Div,
+    RDiv,
+    Min,
+    Max,
+    SgnJ,
+    SgnJN,
+    SgnJX
+  };
   enum class VFMacOp { Macc, NMacc, Msac, NMsac, Madd, NMadd, Msub, NMsub };
   static void vfMacFlags(VFMacOp op, bool &negProduct, bool &negAddend,
                          bool &overwritesMultiplicand);
@@ -431,7 +441,6 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *readVectorRet(llvm::VectorType *ty, const ArgLoc &loc);
 
 public:
-
   riscv2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
              std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
              std::ostream *out, const llvm::Target *Targ,

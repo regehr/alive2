@@ -170,8 +170,7 @@ Value *arm2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
   return V;
 }
 
-Value *arm2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt,
-                               bool isZExt) {
+Value *arm2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt, bool isZExt) {
   assert(ty->isIntegerTy());
   assert(!(isSExt && isZExt));
   unsigned width = getBitWidth(ty);
@@ -195,8 +194,7 @@ Value *arm2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt,
 
   auto *abiTy = getIntTy(abiWidth);
   auto *actual = abiWidth < regWidth ? createTrunc(V, abiTy) : V;
-  auto *expected = isSExt ? createSExt(value, abiTy)
-                          : createZExt(value, abiTy);
+  auto *expected = isSExt ? createSExt(value, abiTy) : createZExt(value, abiTy);
   auto *valid = createICmp(ICmpInst::ICMP_EQ, actual, expected);
   return guardIntegerABI(value, valid);
 }
@@ -403,8 +401,7 @@ void arm2llvm::doReturn(Value *returnAddress) {
   // only the low 64 bits of v8-v15 are callee-saved (AAPCS64, "SIMD and
   // Floating-Point Registers")
   for (unsigned r = 8; r <= 15; ++r)
-    assertSame(initialVecLo[r - 8],
-               readFromRegTyped(AArch64::Q0 + r, i64));
+    assertSame(initialVecLo[r - 8], readFromRegTyped(AArch64::Q0 + r, i64));
 
   // LR itself is caller-saved: RET may use another register holding the
   // original return address, even if LR has been overwritten.
@@ -634,7 +631,7 @@ uint64_t arm2llvm::AdvSIMDExpandImm(unsigned op, unsigned cmode,
 }
 
 vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
-                                     const CallInst &llvmCI) {
+                                       const CallInst &llvmCI) {
   debug() << "entering marshallArgs()\n";
   assert(fTy);
   if (fTy->getReturnType()->isStructTy()) {
@@ -683,7 +680,7 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
     }
     auto loc = CC.assignArg(argTy);
     debug() << "  " << getBitWidth(argTy) << "-bit arg at " << toString(loc)
-         << "\n";
+            << "\n";
     // AArch64 passes any integer in GPR or stack limbs, and every other
     // type a callee can have here is rejected earlier (aggregates above;
     // SVE by backend-tv; anything else by llvm2alive), so this always fits
@@ -697,9 +694,9 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
       } else {
         auto sz = getBitWidth(argTy);
         auto SP = readPtrFromReg(AArch64::SP);
-        auto addr = createGEP(getIntTy(8), SP,
-                              {getUnsignedIntConst(limb.stackOffset, 64)},
-                              nextName());
+        auto addr =
+            createGEP(getIntTy(8), SP,
+                      {getUnsignedIntConst(limb.stackOffset, 64)}, nextName());
         param = createBitCast(createLoad(getIntTy(sz), addr), argTy);
       }
     } else if (argTy->isIntegerTy() || argTy->isPointerTy()) {
@@ -708,8 +705,8 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
       vector<Value *> limbs;
       for (auto &limb : loc.limbs) {
         if (limb.inReg) {
-          limbs.push_back(readFromRegTyped(AArch64::X0 + limb.reg,
-                                           getIntTy(64)));
+          limbs.push_back(
+              readFromRegTyped(AArch64::X0 + limb.reg, getIntTy(64)));
         } else {
           auto SP = readPtrFromReg(AArch64::SP);
           auto addr = createGEP(getIntTy(8), SP,
@@ -825,7 +822,7 @@ void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
       // Only the low 64 bits of v8-v15 are callee-saved. Overwrite the upper
       // half separately so the preserved bits retain their exact value.
       auto upper = createGEP(getIntTy(64), RegFile[AArch64::Q0 + reg],
-                              {getUnsignedIntConst(1, 64)}, nextName());
+                             {getUnsignedIntConst(1, 64)}, nextName());
       createStore(createUnknownInt(64), upper);
     } else {
       invalidateReg(AArch64::Q0 + reg, 128);
@@ -844,9 +841,8 @@ void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
            << " by a callee, which we don't support yet\n\n";
       exit(-1);
     }
-    auto limbs = retLoc.limbs.size() > 1
-                     ? splitIntoLimbs(RV, retLoc.limbBits)
-                     : vector<Value *>{RV};
+    auto limbs = retLoc.limbs.size() > 1 ? splitIntoLimbs(RV, retLoc.limbBits)
+                                         : vector<Value *>{RV};
     for (unsigned i = 0, n = retLoc.limbs.size(); i != n; ++i) {
       assert(retLoc.limbs[i].inReg);
       updateReg(limbs[i], AArch64::X0 + retLoc.limbs[i].reg);
@@ -1305,9 +1301,8 @@ bool arm2llvm::has_s(int instr) {
 // "N:immr:imms" (where the immr and imms fields are each 6 bits) into the
 // integer value it represents with regSize bits. Implementation of the
 // DecodeBitMasks function from the ARMv8 manual.
-pair<uint64_t, uint64_t> arm2llvm::decodeBitMasks(uint64_t val,
-                                                  unsigned regSize,
-                                                  bool immediate) {
+pair<uint64_t, uint64_t>
+arm2llvm::decodeBitMasks(uint64_t val, unsigned regSize, bool immediate) {
   // Extract the N, imms, and immr fields.
   unsigned N = (val >> 12) & 1;
   unsigned immr = (val >> 6) & 0x3f;
@@ -1382,8 +1377,8 @@ void arm2llvm::platformInit() {
   initialSP = readFromRegOld(AArch64::SP);
 
   // LR is X30. A caller's return address is aligned to an A64 instruction.
-  auto returnAddress = createAnd(readFromRegOld(AArch64::LR),
-                                 getSignedIntConst(-4, 64));
+  auto returnAddress =
+      createAnd(readFromRegOld(AArch64::LR), getSignedIntConst(-4, 64));
   createStore(returnAddress, RegFile[AArch64::LR]);
   initialReg[30] = returnAddress;
 
@@ -1400,23 +1395,22 @@ void arm2llvm::platformInit() {
        arg != E; ++arg, ++srcArg) {
     auto loc = CC.assignArg(arg->getType());
     debug() << "  processing " << getBitWidth(arg) << "-bit arg at "
-         << toString(loc);
+            << toString(loc);
     auto *val =
         enforceSExtZExt(arg, srcArg->hasSExtAttr(), srcArg->hasZExtAttr());
 
     // enforceSExtZExt has widened val to a whole number of register-sized
     // limbs, filling the high bits of the top limb with unknown values
     // because the ABI leaves them unspecified
-    auto limbVals = loc.limbs.size() > 1
-                        ? splitIntoLimbs(val, loc.limbBits)
-                        : std::vector<Value *>{val};
+    auto limbVals = loc.limbs.size() > 1 ? splitIntoLimbs(val, loc.limbBits)
+                                         : std::vector<Value *>{val};
     assert(limbVals.size() == loc.limbs.size());
 
     for (unsigned i = 0, n = loc.limbs.size(); i != n; ++i) {
       auto &limb = loc.limbs[i];
       if (limb.inReg) {
-        auto Reg = (loc.kind == ArgLoc::Vector ? AArch64::Q0 : AArch64::X0) +
-                   limb.reg;
+        auto Reg =
+            (loc.kind == ArgLoc::Vector ? AArch64::Q0 : AArch64::X0) + limb.reg;
         createStore(limbVals[i], RegFile[Reg]);
       } else {
         if (limb.stackOffset / 8 >= numStackSlots) {

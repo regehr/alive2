@@ -538,7 +538,7 @@ void arm2llvm::lift_xtn(unsigned opcode) {
 }
 
 Value *arm2llvm::createSIMDRightShiftImm(Value *a, uint64_t shiftAmt,
-                                        bool isSigned) {
+                                         bool isSigned) {
   auto eltSize = a->getType()->getScalarSizeInBits();
   assert(shiftAmt >= 1 && shiftAmt <= eltSize);
 

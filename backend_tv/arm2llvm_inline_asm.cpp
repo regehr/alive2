@@ -224,13 +224,13 @@ optional<int64_t> arm2llvm::asmImmediate(StringRef code, ConstantInt *v) {
     valid = AArch64_AM::isLogicalImmediate(val, 64);
     break;
   case 'M':
-    valid = isUInt<32>(val) && (AArch64_AM::isLogicalImmediate(val, 32) ||
-                               movable(val, 32) ||
-                               movable(~(uint32_t)val & 0xFFFFFFFFULL, 32));
+    valid = isUInt<32>(val) &&
+            (AArch64_AM::isLogicalImmediate(val, 32) || movable(val, 32) ||
+             movable(~(uint32_t)val & 0xFFFFFFFFULL, 32));
     break;
   case 'N':
     valid = AArch64_AM::isLogicalImmediate(val, 64) || movable(val, 64) ||
-           movable(~val, 64);
+            movable(~val, 64);
     break;
   }
   if (!valid)
@@ -330,8 +330,8 @@ void arm2llvm::writeAsmInput(const AsmOperand &op, Value *v) {
     // what llc leaves there
     auto *storage = RegFile[AArch64::Q0 + op.reg];
     auto width = getBitWidth(v);
-    Value *bits = v->getType()->isIntegerTy() ? v
-                                              : createBitCast(v, getIntTy(width));
+    Value *bits =
+        v->getType()->isIntegerTy() ? v : createBitCast(v, getIntTy(width));
     if (width < 128) {
       auto *i128 = getIntTy(128);
       auto *old = createLoad(i128, storage);

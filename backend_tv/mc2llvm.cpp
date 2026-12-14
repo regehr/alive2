@@ -1,12 +1,12 @@
-#include "llvm/IR/IRBuilder.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/MCParser/MCTargetAsmParser.h"
-#include "llvm/Support/LEB128.h"
 #include "llvm/MC/MCSymbol.h"
+#include "llvm/Support/LEB128.h"
 #include "llvm/Support/ModRef.h"
 
 #include "backend_tv/mc2llvm.h"
@@ -76,9 +76,9 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
   // comes after the loop above so that a src declaration, if there is
   // one, is used instead
   if (newGlobal == "__stack_chk_fail") {
-    auto *fn = Function::Create(FunctionType::get(Type::getVoidTy(Ctx), false),
-                                GlobalValue::ExternalLinkage, newGlobal,
-                                LiftedModule);
+    auto *fn =
+        Function::Create(FunctionType::get(Type::getVoidTy(Ctx), false),
+                         GlobalValue::ExternalLinkage, newGlobal, LiftedModule);
     fn->addFnAttr(Attribute::NoReturn);
     fn->addFnAttr(Attribute::NoUnwind);
     return fn;
@@ -162,8 +162,7 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
   // in the lifted module
   if (auto *srcGV = srcFn->getParent()->getNamedGlobal(newGlobal);
       srcGV && srcGV->isDeclaration()) {
-    debug() << "creating declaration for global variable " << newGlobal
-            << "\n";
+    debug() << "creating declaration for global variable " << newGlobal << "\n";
     debug() << "  linkage = " << srcGV->getLinkage() << "\n";
     auto *glob = new GlobalVariable(*LiftedModule, srcGV->getValueType(),
                                     srcGV->isConstant(),
@@ -558,11 +557,12 @@ Value *mc2llvm::guardIntegerABI(Value *value, Value *valid) {
     string baseName = "__backend_tv_abi_i" + to_string(getBitWidth(ty));
     string name = baseName;
     for (unsigned suffix = 0; srcFn->getParent()->getNamedValue(name) ||
-                              LiftedModule->getNamedValue(name); ++suffix)
+                              LiftedModule->getNamedValue(name);
+         ++suffix)
       name = baseName + "." + to_string(suffix);
     auto *fnTy = FunctionType::get(ty, {ty, getIntTy(1)}, false);
     auto *fn = Function::Create(fnTy, GlobalValue::ExternalLinkage, name,
-                               LiftedModule);
+                                LiftedModule);
     fn->addFnAttr(Attribute::NoCallback);
     fn->addFnAttr(Attribute::NoFree);
     fn->addFnAttr(Attribute::NoSync);
@@ -629,8 +629,7 @@ Instruction *mc2llvm::getCurLLVMInst() {
 // the assembly passed two. And where the backend synthesized the callee --
 // lowering llvm.memset.p0.i32 into a call to memset, which we map to
 // llvm.memset.p0.i64 -- the arguments belong to that synthesized callee.
-FunctionType *mc2llvm::directCallType(const CallInst &CI,
-                                      const Value *callee) {
+FunctionType *mc2llvm::directCallType(const CallInst &CI, const Value *callee) {
   auto *siteTy = CI.getFunctionType();
   auto *fn = dyn_cast<Function>(callee);
   if (!fn)
@@ -671,16 +670,16 @@ Function *mc2llvm::createSinCos(const string &name, Type *ty) {
   auto *ptrTy = PointerType::get(Ctx, 0);
   auto *fnTy =
       FunctionType::get(Type::getVoidTy(Ctx), {ty, ptrTy, ptrTy}, false);
-  auto *fn = Function::Create(fnTy, GlobalValue::InternalLinkage, name,
-                              LiftedModule);
+  auto *fn =
+      Function::Create(fnTy, GlobalValue::InternalLinkage, name, LiftedModule);
   fn->addFnAttr(Attribute::AlwaysInline);
   auto *bb = BasicBlock::Create(Ctx, "", fn);
   IRBuilder<> B(bb);
   auto *x = fn->getArg(0);
-  B.CreateAlignedStore(B.CreateUnaryIntrinsic(Intrinsic::sin, x),
-                       fn->getArg(1), Align(1));
-  B.CreateAlignedStore(B.CreateUnaryIntrinsic(Intrinsic::cos, x),
-                       fn->getArg(2), Align(1));
+  B.CreateAlignedStore(B.CreateUnaryIntrinsic(Intrinsic::sin, x), fn->getArg(1),
+                       Align(1));
+  B.CreateAlignedStore(B.CreateUnaryIntrinsic(Intrinsic::cos, x), fn->getArg(2),
+                       Align(1));
   B.CreateRetVoid();
   return fn;
 }
@@ -771,8 +770,8 @@ CallInst *mc2llvm::findSourceCall(Value *callee) {
     assert(!CI.isInlineAsm());
     auto *fn = CI.getCalledFunction();
     if (indirect)
-      return !fn || !(fn->isIntrinsic() || fn->getName().starts_with(
-                                                    "__backend_tv_"));
+      return !fn ||
+             !(fn->isIntrinsic() || fn->getName().starts_with("__backend_tv_"));
     return matches(CI) || !fn;
   };
 
@@ -846,11 +845,12 @@ CallInst *mc2llvm::createUnknownInt(unsigned Width) {
     string baseName = "__backend_tv_unknown_i" + to_string(Width);
     string name = baseName;
     for (unsigned suffix = 0; srcFn->getParent()->getNamedValue(name) ||
-                              LiftedModule->getNamedValue(name); ++suffix)
+                              LiftedModule->getNamedValue(name);
+         ++suffix)
       name = baseName + "." + to_string(suffix);
     auto *Ty = FunctionType::get(getIntTy(Width), false);
-    auto *F = Function::Create(Ty, GlobalValue::ExternalLinkage, name,
-                              LiftedModule);
+    auto *F =
+        Function::Create(Ty, GlobalValue::ExternalLinkage, name, LiftedModule);
     F->addRetAttr(Attribute::NoUndef);
     F->addFnAttr(Attribute::NoCallback);
     F->addFnAttr(Attribute::NoFree);
@@ -1125,8 +1125,8 @@ pair<Function *, Function *> mc2llvm::run() {
     // The compiler's own frame still needs its fallback allowance in
     // addition to any scratch used below SP by inline asm.
     stackBytes = fallbackStackBytes + inlineAsmStackBytes;
-    debug() << "can't determine stack frame depth, using "
-            << stackBytes << " bytes\n";
+    debug() << "can't determine stack frame depth, using " << stackBytes
+            << " bytes\n";
     // when the depth is known, it already accounts for the allocas
     if (totalAllocas >= (long)stackBytes) {
       *out << "ERROR: Stack frame too large, consider increasing "
@@ -1285,8 +1285,7 @@ void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
     // would otherwise choke on much later, while parsing the assembly.
     // Bundles on llvm.assume are the exception: they only carry facts about
     // values, and are already modeled.
-    if (cb->hasOperandBundles() &&
-        cb->getIntrinsicID() != Intrinsic::assume) {
+    if (cb->hasOperandBundles() && cb->getIntrinsicID() != Intrinsic::assume) {
       for (unsigned idx = 0, n = cb->getNumOperandBundles(); idx != n; ++idx) {
         auto tag = cb->getOperandBundleAt(idx).getTagName();
         // Grandfathered: these are ignored today and the comparison does
@@ -1463,9 +1462,9 @@ void mc2llvm::checkSupport(Function *srcFn) {
   auto *retTy = srcFn->getReturnType();
   checkRetSupport(retTy);
   if (retTy->isVectorTy() && !canPlace(CC.retLoc())) {
-    *out << "\nERROR: Unsupported Function Return: a "
-         << typeToString(retTy) << " would be returned at "
-         << toString(CC.retLoc()) << ", which we don't support yet\n\n";
+    *out << "\nERROR: Unsupported Function Return: a " << typeToString(retTy)
+         << " would be returned at " << toString(CC.retLoc())
+         << ", which we don't support yet\n\n";
     exit(-1);
   }
 
@@ -1593,9 +1592,9 @@ void mc2llvm::fixupOptimizedTgt(Function *tgt) {
     while (!fn->use_empty()) {
       auto *ci = cast<CallInst>(*fn->user_begin());
       assert(ci->getCalledFunction() == fn && ci->getFunction() == tgt);
-      auto *value = SelectInst::Create(ci->getArgOperand(1), ci->getArgOperand(0),
-                                      PoisonValue::get(ci->getType()), "",
-                                      ci->getIterator());
+      auto *value = SelectInst::Create(
+          ci->getArgOperand(1), ci->getArgOperand(0),
+          PoisonValue::get(ci->getType()), "", ci->getIterator());
       value->takeName(ci);
       ci->replaceAllUsesWith(value);
       ci->eraseFromParent();

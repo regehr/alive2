@@ -302,8 +302,7 @@ public:
   MCStreamerWrapper(llvm::MCContext &Context, const llvm::MCInstrAnalysis &IA,
                     std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
                     std::ostream *out)
-      : MCStreamer{Context}, IA{IA}, lineMap{lineMap},
-        out{out} {}
+      : MCStreamer{Context}, IA{IA}, lineMap{lineMap}, out{out} {}
 
   // finish the global being collected, if there is one. this happens at
   // its .size, at the next label, at a section switch, and at the end of
@@ -443,8 +442,7 @@ public:
     MCStreamer::emitCFILLVMDefAspaceCfa(Register, Offset, AddressSpace, Loc);
   }
 
-  virtual void emitCFIEscape(llvm::StringRef Values,
-                             llvm::SMLoc Loc) override {
+  virtual void emitCFIEscape(llvm::StringRef Values, llvm::SMLoc Loc) override {
     recordCFI(CFIEvent::Escape, 0, 0, Values);
     MCStreamer::emitCFIEscape(Values, Loc);
   }

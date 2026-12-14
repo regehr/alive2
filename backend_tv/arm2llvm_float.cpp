@@ -180,8 +180,7 @@ void arm2llvm::lift_fpbinop(unsigned opcode) {
 // less defined than the hardware. In particular, LLVM lowers llvm.minimumnum
 // by first quieting each operand with FMINNM x, x, x; lifted as llvm.minnum,
 // that is allowed to return its sNaN operand unchanged, causing false alarms.
-Value *arm2llvm::createArmFPMinMax(Value *a, Value *b, bool isMin,
-                                   bool isNum) {
+Value *arm2llvm::createArmFPMinMax(Value *a, Value *b, bool isMin, bool isNum) {
   auto *ty = a->getType();
   auto &sem = ty->getScalarType()->getFltSemantics();
   unsigned eltBits = ty->getScalarSizeInBits();
@@ -419,10 +418,9 @@ void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
   case AArch64::FMAXPv2i64p:
   case AArch64::FMINNMPv2i64p:
   case AArch64::FMAXNMPv2i64p: {
-    bool is32 = opcode == AArch64::FMINPv2i32p ||
-                opcode == AArch64::FMAXPv2i32p ||
-                opcode == AArch64::FMINNMPv2i32p ||
-                opcode == AArch64::FMAXNMPv2i32p;
+    bool is32 =
+        opcode == AArch64::FMINPv2i32p || opcode == AArch64::FMAXPv2i32p ||
+        opcode == AArch64::FMINNMPv2i32p || opcode == AArch64::FMAXNMPv2i32p;
     auto v = readFromVecOperand(1, is32 ? 32 : 64, 2, /*isUpperHalf=*/false,
                                 /*isFP=*/true);
     auto res = createArmFPMinMax(createExtractElement(v, 0),

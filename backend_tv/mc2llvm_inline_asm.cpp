@@ -332,10 +332,9 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
         // the IR parser only accepts a digit constraint on an input, tied
         // to an earlier output
         unsigned tiedTo;
-        bool badTie [[maybe_unused]] = cand.isOutput ||
-                                       code.getAsInteger(10, tiedTo) ||
-                                       tiedTo >= opNum ||
-                                       !plan.ops[tiedTo].isOutput;
+        bool badTie [[maybe_unused]] =
+            cand.isOutput || code.getAsInteger(10, tiedTo) || tiedTo >= opNum ||
+            !plan.ops[tiedTo].isOutput;
         assert(!badTie);
         auto &o = plan.ops[tiedTo];
         if (o.kind != AsmOperand::Reg)
@@ -507,8 +506,8 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
         text += to_string(-op.imm);
       else if (op.kind == AsmOperand::Imm && mod == 's')
         text += to_string((32 - op.imm) & 31);
-      else if (op.kind == AsmOperand::Sym && (mod == 0 || mod == 'c' ||
-                                             mod == 'a'))
+      else if (op.kind == AsmOperand::Sym &&
+               (mod == 0 || mod == 'c' || mod == 'a'))
         text += op.sym;
       else
         text += printAsmOperand(op, mod);
@@ -687,9 +686,8 @@ void mc2llvm::sizeInlineAsmStack() {
   auto *shift = GetElementPtrInst::Create(
       getIntTy(8), stackMem, {getUnsignedIntConst(grow, 64)}, "scratch.base",
       alloc->getNextNode()->getIterator());
-  stackMem->replaceUsesWithIf(shift, [shift](Use &u) {
-    return u.getUser() != shift;
-  });
+  stackMem->replaceUsesWithIf(shift,
+                              [shift](Use &u) { return u.getUser() != shift; });
 }
 
 // an exit block: check the asm's contract and return its outputs, along
@@ -764,15 +762,15 @@ Function *mc2llvm::moveHelperToModule(Function *helper, Module *dest) {
     VMap[&g] = d;
   }
 
-  auto *NF = Function::Create(helper->getFunctionType(),
-                              GlobalValue::InternalLinkage,
-                              "__backend_tv_inline_asm", dest);
+  auto *NF =
+      Function::Create(helper->getFunctionType(), GlobalValue::InternalLinkage,
+                       "__backend_tv_inline_asm", dest);
   auto destArg = NF->arg_begin();
   for (auto &a : helper->args())
     VMap[&a] = &*destArg++;
   SmallVector<ReturnInst *, 4> returns;
-  CloneFunctionInto(NF, helper, VMap,
-                    CloneFunctionChangeType::DifferentModule, returns);
+  CloneFunctionInto(NF, helper, VMap, CloneFunctionChangeType::DifferentModule,
+                    returns);
   return NF;
 }
 
@@ -862,8 +860,7 @@ void mc2llvm::rewriteInlineAsm(Function *fn) {
     InlineFunctionInfo IFI;
     auto res = InlineFunction(*ci, IFI);
     if (!res.isSuccess())
-      asmError(string("inlining lifted asm failed: ") +
-               res.getFailureReason());
+      asmError(string("inlining lifted asm failed: ") + res.getFailureReason());
     moved->eraseFromParent();
   }
 }

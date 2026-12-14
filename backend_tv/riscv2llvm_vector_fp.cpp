@@ -71,8 +71,8 @@ Value *riscv2llvm::toVF(Value *v) {
 }
 
 Value *riscv2llvm::toVI(Value *v) {
-  return createBitCast(v, VectorType::getInteger(cast<VectorType>(
-                              v->getType())));
+  return createBitCast(v,
+                       VectorType::getInteger(cast<VectorType>(v->getType())));
 }
 
 // the f register operand `idx` as an SEW-bit float, NaN-boxing checked
@@ -186,8 +186,8 @@ void riscv2llvm::liftVFBinary(VFOp op) {
   checkVOverlap(vopAt(0, S, L), srcs, mask != nullptr);
   auto a = readVFGroup(srcs[0].first, S, L);
   auto b = readVFOperand(2, cfg);
-  writeVGroup(vopAt(0, S, L).first, S, L, toVI(createVFOp(op, a, b)),
-              readVL(), mask, cfg.tailAgnostic, cfg.maskAgnostic);
+  writeVGroup(vopAt(0, S, L).first, S, L, toVI(createVFOp(op, a, b)), readVL(),
+              mask, cfg.tailAgnostic, cfg.maskAgnostic);
 }
 
 // vfsqrt.v vd, vs2, vm
@@ -239,10 +239,10 @@ void riscv2llvm::liftVFUnary(bool isClass) {
 void riscv2llvm::vfMacFlags(VFMacOp op, bool &negProduct, bool &negAddend,
                             bool &overwritesMultiplicand) {
   using Op = VFMacOp;
-  negProduct = op == Op::NMacc || op == Op::NMsac || op == Op::NMadd ||
-               op == Op::NMsub;
-  negAddend = op == Op::NMacc || op == Op::Msac || op == Op::NMadd ||
-              op == Op::Msub;
+  negProduct =
+      op == Op::NMacc || op == Op::NMsac || op == Op::NMadd || op == Op::NMsub;
+  negAddend =
+      op == Op::NMacc || op == Op::Msac || op == Op::NMadd || op == Op::Msub;
   overwritesMultiplicand =
       op == Op::Madd || op == Op::NMadd || op == Op::Msub || op == Op::NMsub;
 }
@@ -295,8 +295,8 @@ void riscv2llvm::liftVFMvFS() {
   auto cfg = getVFConfig();
   auto vs2 = vregRange(CurInst->getOperand(1).getReg()).first;
   auto reg = createLoad(getIntTy(VLEN), lookupVReg(vs2));
-  auto elt = createBitCast(createTrunc(reg, getIntTy(cfg.SEW)),
-                           getFPType(cfg.SEW));
+  auto elt =
+      createBitCast(createTrunc(reg, getIntTy(cfg.SEW)), getFPType(cfg.SEW));
   updateFPReg(elt, CurInst->getOperand(0).getReg());
 }
 

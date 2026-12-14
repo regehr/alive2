@@ -36,7 +36,7 @@ public:
 
   llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt, bool isZExt);
   llvm::Value *checkIntegerABI(llvm::Value *V, llvm::Type *ty, bool isSExt,
-                             bool isZExt);
+                               bool isZExt);
 
   std::tuple<llvm::Value *, int, llvm::Value *> getStoreParams();
 
@@ -96,7 +96,7 @@ public:
   uint64_t AdvSIMDExpandImm(unsigned op, unsigned cmode, unsigned imm8);
 
   std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,
-                                        const llvm::CallInst &llvmCI);
+                                          const llvm::CallInst &llvmCI);
 
   void doCall(llvm::FunctionCallee FC, llvm::CallInst *llvmCI,
               const std::string &calleeName) override;
@@ -149,10 +149,9 @@ public:
                  bool operandTypesDiffer);
 
   llvm::Value *createSIMDRightShiftImm(llvm::Value *a, uint64_t shiftAmt,
-                                      bool isSigned);
+                                       bool isSigned);
 
-  llvm::Value *getIndexedElement(unsigned idx, unsigned eltSize,
-                                 unsigned reg);
+  llvm::Value *getIndexedElement(unsigned idx, unsigned eltSize, unsigned reg);
 
   llvm::Value *getIndexedFPElement(unsigned idx, unsigned eltSize,
                                    unsigned reg);
@@ -239,7 +238,7 @@ public:
   std::vector<unsigned> asmRegPool(unsigned rc) override;
   bool classifyAsmConstraint(llvm::StringRef code, AsmOperand &op) override;
   std::optional<int64_t> asmImmediate(llvm::StringRef code,
-                                     llvm::ConstantInt *v) override;
+                                      llvm::ConstantInt *v) override;
   unsigned asmGroupSize(unsigned rc, llvm::Type *ty) override;
   std::string printAsmOperand(const AsmOperand &op, char mod) override;
   void createAsmMachineState() override;
