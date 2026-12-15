@@ -632,6 +632,10 @@ version )EOF";
 #define ARGS_MODULE_VAR srcModule
 #include "llvm_util/cmd_args_def.h"
 
+  // the lifter's progress trace (lifted IR, stack frame and CFI notes)
+  if (!opt_terse)
+    lifter::debugOut = out;
+
   // if src is always UB we end up with weird effects such as targets
   // that never reach a return instruction. let's just weed these out
   // here.
