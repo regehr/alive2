@@ -9,23 +9,6 @@
    function), the merged call gets line 0 and debug info can't say which
    source call it came from.
 
-   Done (2026-12-12):
-   - Source instructions are numbered from 1, so line 0 means "unknown".
-     Before, line 0 named the first source instruction: a merged call
-     either failed to lift, or silently took the attributes of an unrelated
-     first call (a false alarm on RV64, an Alive2 crash on AArch64).
-   - When debug info doesn't name a call to the same callee,
-     `findSourceCall` collects every source call the asm call could have
-     come from. If they agree on everything the lifter reads from a source
-     call (type, calling convention, and the extension, `sret`, `inreg`,
-     `noreturn` and `memory` attributes), it uses any one of them.
-     Otherwise it stops with an error. The GAPS reproducer and the AArch64
-     8-case switch (`madd` + `bl g`) now verify (`tests/*/calls/merged-*`).
-   - The AArch64 lifter now copies a call site's `memory(...)` attribute
-     onto the lifted call, as RV64 already did. Without it, a source call
-     with `memory(none)` crashed Alive2 (`tests/*/calls/call-memory-none`).
-
-   Remains:
    - Merged calls whose candidates disagree are still rejected, e.g.
      `call @g(i8 signext %a)` merged with `call @g(i8 %b)`.
    - A merged indirect call is rejected if the function also makes any
@@ -298,7 +281,6 @@ lifted (2026-12-13); llc emits them from plain IR (`llvm.clmul`,
 - Zbkx (`XPERM4/8`)
 - scalar and vector crypto (Zk*, Zvk*: AES, SHA, SM3/SM4, `VGHSH`, `VGMUL`)
 - Zvbc (`VCLMUL`), Zcmp/Zcmt (push/pop, table jumps)
-- (done 2026-12-14: Zvfbfmin conversions and Zvfbfwma, `tests/riscv-tv/extensions/zvfbf*`)
 - vendor extensions (XThead*, XSf*, XQci, XAndes, …)
 
 `fp128` is rejected at the IR level even though the Q instructions are lifted.
@@ -327,12 +309,7 @@ probing, save-restore, CFI, kcfi) are rejected with clear errors.
 
 ## 3.A Bugs and soundness holes
 
-None known. (Done 2026-12-15: every load and store whose base register is
-SP now checks that SP is 16-byte aligned, as the ISA's `CheckSPAlignment()`
-does, before any offset or writeback is applied. Before, only calls and
-returns checked it, so a function with no call could misalign SP and access
-memory through it, which faults on Linux. Tests:
-`tests/arm-tv/asm-input/misaligned-sp-*` and `aligned-sp-odd-offset`.)
+None known.
 
 ## 3.B ABI / calling convention
 
@@ -471,11 +448,7 @@ The sections are in the order that unblocks the most.
 
 ## 4.B Aliasing facts are stripped (both targets)
 
-Done (2026-12-13): `noalias` parameters and `!tbaa.struct` metadata are
-stripped from the source, with a warning, so `restrict` code and struct
-copies get past the IR check. A struct-copy `memcpy` still times out (5.G).
-
-Remaining: since llc never sees the stripped facts, codegen that relies on
+Since llc never sees the stripped facts, codegen that relies on
 them isn't exercised. The fix belongs in the Alive2 core (5.F).
 
 ## 4.C RV64: Alive2 semantics for VP/EVL intrinsics
