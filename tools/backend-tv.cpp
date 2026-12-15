@@ -11,6 +11,7 @@
 #include "util/version.h"
 
 #include "Target/AArch64/AArch64Subtarget.h"
+#include "Target/RISCV/RISCVSubtarget.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Bitcode/BitcodeReader.h"
@@ -302,6 +303,49 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
           *out << "\nERROR: coroutine intrinsics not supported\n\n";
           exit(-1);
         }
+
+  // the lifter models one calling convention and one machine per target,
+  // so reject a subtarget that llc would compile for differently. this is
+  // the subtarget for srcFn, after main() put -mcpu, -mattr, and
+  // -target-abi on it, and it applies to -asm-input too, since the lifter
+  // interprets the assembly in terms of the same model
+  {
+    auto *STI = TM->getSubtargetImpl(*srcFn);
+    if (TM->getTargetTriple().getArch() == llvm::Triple::riscv64) {
+      auto &RSTI = *static_cast<const llvm::RISCVSubtarget *>(STI);
+      // the ABI comes from -target-abi or the "target-abi" module flag if
+      // given, and otherwise from the features: without D it is LP64
+      if (RSTI.getTargetABI() != llvm::RISCVABI::ABI::LP64D) {
+        *out << "\nERROR: only the LP64D ABI is supported; use "
+                "-target-abi=lp64d with the D extension\n\n";
+        exit(-1);
+      }
+      // the lifter's VLEN is 64 * vscale (see riscv2llvm::platformInit()).
+      // the code generator may assume any VLEN in [min, max], which come
+      // from Zvl*b, the vscale_range attribute, and
+      // -riscv-v-vector-bits-min/max
+      if (RSTI.hasVInstructions()) {
+        uint64_t VLEN = 64 * (uint64_t)config::vscale_value;
+        unsigned Min = RSTI.getRealMinVLen(), Max = RSTI.getRealMaxVLen();
+        if (VLEN < Min || VLEN > Max) {
+          *out << "\nERROR: the lifter models VLEN = " << VLEN
+               << " (64 * vscale), but the subtarget has " << Min
+               << " <= VLEN <= " << Max
+               << "; choose a matching -single-vscale\n\n";
+          exit(-1);
+        }
+      }
+    } else {
+      // without FP the floating-point and vector arguments go in GPRs
+      // (a soft-float ABI), and without NEON vectors are passed
+      // differently; the lifter assumes both
+      if (!STI->checkFeatures("+fp-armv8,+neon")) {
+        *out << "\nERROR: only AArch64 targets with FP and NEON are "
+                "supported\n\n";
+        exit(-1);
+      }
+    }
+  }
 
   // Alive2's type conversion rejects these without saying why, which
   // leaves only "Fatal error, exiting"; catch them here to give a reason.
@@ -738,6 +782,22 @@ version )EOF";
       TT.getArch() != llvm::Triple::riscv64) {
     *out << "ERROR: Only aarch64 and riscv64 are supported, not '" << TT.str()
          << "'\n";
+    exit(-1);
+  }
+
+  // llc accepts any OS and environment for these architectures, but the
+  // lifter only models the ELF psABIs with 64-bit pointers: AAPCS64 and
+  // the RISC-V psABI. Darwin's and Windows' calling conventions differ, and
+  // their object formats aren't parsed; AArch64 ILP32 has 32-bit pointers
+  if (!TT.isOSBinFormatELF() || TT.isOSDarwin() || TT.isOSWindows()) {
+    *out << "ERROR: Only ELF targets with the standard psABI are supported, "
+            "not '"
+         << TT.str() << "'\n";
+    exit(-1);
+  }
+  if (TM->createDataLayout().getPointerSizeInBits(0) != 64) {
+    *out << "ERROR: Only 64-bit pointers are supported, and '" << TT.str()
+         << "' does not have them\n";
     exit(-1);
   }
 
