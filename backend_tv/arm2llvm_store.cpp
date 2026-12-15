@@ -26,7 +26,7 @@ void arm2llvm::lift_stp_2(unsigned opcode) {
   assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
          (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
          (baseReg == AArch64::FP) || (baseReg == AArch64::XZR));
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto baseAddr = createPtrToInt(base, i64);
 
   unsigned scale;
@@ -91,7 +91,7 @@ void arm2llvm::lift_stp_1(unsigned opcode) {
   assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
          (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
          (baseReg == AArch64::FP));
-  auto baseAddr = readPtrFromReg(baseReg);
+  auto baseAddr = readBaseFromReg(baseReg);
   auto val1 = readFromOperand(0);
   auto val2 = readFromOperand(1);
 
@@ -455,7 +455,7 @@ void arm2llvm::lift_str_5(unsigned opcode) {
     }
   }
 
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto baseAddr = createPtrToInt(base, i64);
 
   // ST2-ST4 interleave the nregs vectors in memory, while ST1 with several
@@ -567,7 +567,7 @@ void arm2llvm::lift_str_4(unsigned opcode) {
     }
   }
 
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto i64 = getIntTy(64);
   auto baseAddr = createPtrToInt(base, i64);
 
@@ -659,7 +659,7 @@ void arm2llvm::lift_str_2(unsigned opcode) {
   assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
          (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
          (baseReg == AArch64::FP) || (baseReg == AArch64::XZR));
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto baseAddr = createPtrToInt(base, i64);
 
   unsigned size;

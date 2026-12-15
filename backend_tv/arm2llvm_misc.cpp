@@ -13,6 +13,25 @@ void arm2llvm::lift_adrp() {
   lookupGlobal(decodeSymbolOperand(CurInst->getOperand(1).getExpr()).name);
 }
 
+// ADR Xd, label: Xd = PC + offset, where the label is within 1 MiB. We can
+// only model a label that names a global (plus an offset), whose address is
+// the lifted global's; there is no lifted address for a code label
+void arm2llvm::lift_adr() {
+  auto &op = CurInst->getOperand(1);
+  if (!op.isExpr()) {
+    *out << "\nERROR: ADR with a numeric PC-relative offset is not "
+            "supported\n\n";
+    exit(-1);
+  }
+  auto [addr, specifier] = getExprVar(op.getExpr());
+  // the assembler marks a bare label as S_ABS
+  if (specifier != AArch64::S_None && specifier != AArch64::S_ABS) {
+    *out << "\nERROR: ADR with a relocation specifier is not supported\n\n";
+    exit(-1);
+  }
+  updateOutputReg(addr);
+}
+
 // MOVZ/MOVN/MOVK can carry a relocation instead of an immediate, e.g.
 // "movk x0, #:prel_g3:global+4294967296" for tagged globals or the
 // :abs_gN: sequences of the large code model. we don't model these

@@ -613,6 +613,24 @@ void arm2llvm::lift_fmov_1() {
   updateOutputReg(v);
 }
 
+// FMOV (general) with rmode 01 moves between a GPR and Vpart(n, 1), the
+// top 64 bits of a 128-bit register. Writing that part inserts into the
+// top half and keeps the bottom half (the Vpart setter)
+void arm2llvm::lift_fmov_high(unsigned opcode) {
+  auto vecTy = getVecTy(64, 2);
+  if (opcode == AArch64::FMOVDXHighr) {
+    // fmov Xd, Vn.d[1]
+    assert(getImm(2) == 1);
+    auto v = readFromRegTyped(CurInst->getOperand(1).getReg(), vecTy);
+    updateOutputReg(createExtractElement(v, 1));
+  } else {
+    // fmov Vd.d[1], Xn
+    assert(opcode == AArch64::FMOVXDHighr && getImm(2) == 1);
+    auto v = readFromRegTyped(CurInst->getOperand(0).getReg(), vecTy);
+    updateOutputReg(createInsertElement(v, readFromOperand(1), 1));
+  }
+}
+
 // fmov between a half-precision register and a GPR moves the low 16 bits;
 // either way the rest of the destination is zeroed
 void arm2llvm::lift_fmov_half() {

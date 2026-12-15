@@ -216,7 +216,7 @@ tuple<Value *, int, Value *> arm2llvm::getStoreParams() {
     assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
            (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
            (baseReg == AArch64::FP) || (baseReg == AArch64::XZR));
-    auto baseAddr = readPtrFromReg(baseReg);
+    auto baseAddr = readBaseFromReg(baseReg);
     return make_tuple(baseAddr, op2.getImm(), readFromOperand(0));
   } else {
     assert(op2.isExpr());
@@ -280,7 +280,7 @@ tuple<Value *, int> arm2llvm::getParamsLoadImmed() {
   assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
          (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
          (baseReg == AArch64::FP) || (baseReg == AArch64::XZR));
-  auto baseAddr = readPtrFromReg(baseReg);
+  auto baseAddr = readBaseFromReg(baseReg);
   return make_pair(baseAddr, op2.getImm());
 }
 
@@ -371,7 +371,7 @@ tuple<Value *, Value *, Value *> arm2llvm::getParamsStoreReg() {
     llvm_unreachable("getParamsStoreReg: not a register-offset store");
   }
 
-  auto baseAddr = readPtrFromReg(baseReg);
+  auto baseAddr = readBaseFromReg(baseReg);
   auto offset = extendAndShiftValue(readFromRegOld(offsetReg),
                                     (ExtendType)extTyp, shiftAmt);
 
@@ -579,7 +579,7 @@ tuple<Value *, Value *> arm2llvm::getParamsLoadReg() {
     llvm_unreachable("getParamsLoadReg: not a register-offset load");
   }
 
-  auto baseAddr = readPtrFromReg(baseReg);
+  auto baseAddr = readBaseFromReg(baseReg);
   auto offset = extendAndShiftValue(readFromRegTyped(offsetReg, getIntTy(64)),
                                     (ExtendType)extTyp, shiftAmt);
 
@@ -755,9 +755,7 @@ void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   // SP must be 16-byte aligned at a public interface, which every call
   // (including a tail call) is: AAPCS64, "Stack constraints at a public
   // interface"
-  auto *sp = readFromRegTyped(AArch64::SP, getIntTy(64));
-  assertSame(createAnd(sp, getUnsignedIntConst(15, 64)),
-             getUnsignedIntConst(0, 64));
+  checkSPAlignment();
 
   for (auto *paramTy : FC.getFunctionType()->params())
     checkCallVectorTy(paramTy);
@@ -1179,6 +1177,22 @@ Value *arm2llvm::readFromRegTyped(unsigned Reg, Type *ty) {
 Value *arm2llvm::readPtrFromReg(unsigned Reg) {
   auto RegAddr = dealiasReg(Reg);
   return createLoad(PointerType::get(Ctx, 0), RegAddr);
+}
+
+void arm2llvm::checkSPAlignment() {
+  auto *sp = readFromRegTyped(AArch64::SP, getIntTy(64));
+  assertSame(createAnd(sp, getUnsignedIntConst(15, 64)),
+             getUnsignedIntConst(0, 64));
+}
+
+Value *arm2llvm::readBaseFromReg(unsigned Reg) {
+  // Every A64 load and store whose base register is SP calls
+  // CheckSPAlignment(), which faults if SP isn't 16-byte aligned (Linux
+  // enables SCTLR_EL1.SA0). It checks SP itself, before any offset or
+  // writeback is applied.
+  if (Reg == AArch64::SP)
+    checkSPAlignment();
+  return readPtrFromReg(Reg);
 }
 
 void arm2llvm::updateReg(Value *V, uint64_t reg, bool SExt) {

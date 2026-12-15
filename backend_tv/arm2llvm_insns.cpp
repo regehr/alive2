@@ -728,6 +728,10 @@ void arm2llvm::lift(MCInst &I) {
     lift_adrp();
     break;
 
+  case AArch64::ADR:
+    lift_adr();
+    break;
+
   case AArch64::CBZW:
   case AArch64::CBZX:
     lift_cbz();
@@ -1056,6 +1060,11 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FMOVHr:
   case AArch64::FMOVSr:
     lift_fmov_1();
+    break;
+
+  case AArch64::FMOVXDHighr:
+  case AArch64::FMOVDXHighr:
+    lift_fmov_high(opcode);
     break;
 
   case AArch64::FMOVWHr:

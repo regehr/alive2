@@ -64,7 +64,7 @@ void arm2llvm::lift_ldp_2(unsigned opcode) {
   assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
          (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
          (baseReg == AArch64::FP) || (baseReg == AArch64::XZR));
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto baseAddr = createPtrToInt(base, i64);
 
   // Start offset as 7-bit signed integer
@@ -105,7 +105,7 @@ void arm2llvm::lift_ldp_1(unsigned opcode) {
   assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
          (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
          (baseReg == AArch64::XZR) || (baseReg == AArch64::FP));
-  auto baseAddr = readPtrFromReg(baseReg);
+  auto baseAddr = readBaseFromReg(baseReg);
 
   int size = 0;
   switch (opcode) {
@@ -470,7 +470,7 @@ void arm2llvm::lift_ld2(unsigned opcode) {
 
   // Load the entire memory block to be stored in all the registers at once
   // [nregs * numElts * (eltSize / 8)] bytes
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto baseAddr = createPtrToInt(base, i64);
   auto loaded = makeLoadWithOffset(base, 0, nregs * numElts * (eltSize / 8));
   auto casted = createBitCast(loaded, getVecTy(eltSize, nregs * numElts));
@@ -586,7 +586,7 @@ void arm2llvm::lift_ld1r(unsigned opcode) {
   }
 
   auto i64 = getIntTy(64);
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto baseAddr = createPtrToInt(base, i64);
   auto loaded = makeLoadWithOffset(base, 0, eltSize / 8);
   auto single_inserted = createInsertElement(dst, loaded, 0);
@@ -651,7 +651,7 @@ void arm2llvm::lift_ld1(unsigned opcode) {
     }
   }
 
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto i64 = getIntTy(64);
   auto baseAddr = createPtrToInt(base, i64);
 
@@ -797,7 +797,7 @@ void arm2llvm::lift_ldr2(unsigned opcode) {
   assert((baseReg >= AArch64::X0 && baseReg <= AArch64::X28) ||
          (baseReg == AArch64::SP) || (baseReg == AArch64::LR) ||
          (baseReg == AArch64::FP) || (baseReg == AArch64::XZR));
-  auto base = readPtrFromReg(baseReg);
+  auto base = readBaseFromReg(baseReg);
   auto i64 = getIntTy(64);
   auto baseAddr = createPtrToInt(base, i64);
 

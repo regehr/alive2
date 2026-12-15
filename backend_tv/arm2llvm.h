@@ -176,6 +176,12 @@ public:
 
   llvm::Value *readPtrFromReg(unsigned Reg);
 
+  // read the base register of a load or store; if it is SP, first check
+  // that SP is 16-byte aligned, as the ISA's CheckSPAlignment() does
+  llvm::Value *readBaseFromReg(unsigned Reg);
+
+  void checkSPAlignment();
+
   void updateReg(llvm::Value *V, uint64_t reg, bool SExt = false);
 
   // the width, in bits, of the register that operand idx names
@@ -317,6 +323,7 @@ public:
   void lift_ldp_1(unsigned opcode);
   void lift_ldp_2(unsigned opcode);
   void lift_adrp();
+  void lift_adr();
   void lift_cbz();
   void lift_tbz(unsigned opcode);
   void lift_cbnz();
@@ -331,6 +338,7 @@ public:
   void lift_frint(unsigned opcode);
   void lift_int_to_fp(unsigned opcode);
   void lift_fmov_1();
+  void lift_fmov_high(unsigned opcode);
   void lift_fmov_half();
   void lift_fmov_2(unsigned opcode);
   void lift_fmov_3(unsigned opcode);

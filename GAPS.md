@@ -106,14 +106,14 @@ by how much they matter for verifying code that `llc` actually emits.
   `masked.scatter` can't be verified.
 - **Stack arguments:** incoming stack arguments capped at 32 slots (256 bytes,
   `numStackSlots`).
-- **Target configuration is hard-coded:** triple, data layout, CPU, and
-  features (`tools/backend-tv.cpp`), overriding the input's triple. The
-  `TargetMachine` always uses the static relocation model and the default
-  code model, so the `"PIC Level"` and `"Code Model"` module flags are
-  silently ignored (on RV64, both still give `lui`/`ld`). PIC code and other
-  code models are never exercised. Plan: use the input's triple and data
-  layout by default, with a flag to force the default for bitcode that has no
-  target info. The target-specific consequences are in 2.B and 3.B.
+- **Target configuration:** backend-tv now picks the target the way llc
+  does (`tools/backend-tv.cpp`): `-mtriple` overrides the module's triple,
+  the data layout comes from the triple, `-mcpu`/`-mattr` apply as in llc,
+  and the module's `"Code Model"` flag is honored. Only ELF psABI targets
+  with 64-bit pointers are accepted (not Darwin or Windows), except with
+  `--asm-input`. The test suite always passes `-mtriple` (and
+  `-mattr=+rva23u64` on RV64), so PIC code and other code models are still
+  not exercised there. The target-specific consequences are in 2.B and 3.B.
 
 ## 1.C IR features rejected before lifting
 
@@ -355,11 +355,12 @@ probing, save-restore, CFI, kcfi) are rejected with clear errors.
 
 ## 3.A Bugs and soundness holes
 
-1. **SP alignment isn't checked at SP-based loads and stores.** It is checked
-   at calls and returns, but a function that makes no call can misalign SP and
-   access memory through it, which faults on Linux. The RV64 lifter already
-   asserts 16-byte alignment every time SP is written; doing the same here
-   would fix this.
+None known. (Done 2026-12-15: every load and store whose base register is
+SP now checks that SP is 16-byte aligned, as the ISA's `CheckSPAlignment()`
+does, before any offset or writeback is applied. Before, only calls and
+returns checked it, so a function with no call could misalign SP and access
+memory through it, which faults on Linux. Tests:
+`tests/arm-tv/asm-input/misaligned-sp-*` and `aligned-sp-odd-offset`.)
 
 ## 3.B ABI / calling convention
 
@@ -386,9 +387,9 @@ probing, save-restore, CFI, kcfi) are rejected with clear errors.
   FMA/FDIV/FSQRT time out.
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
-- **Other platforms:** because of the hard-coded target (1.B), Darwin's ABI
-  (packed stack args, caller-extended i8/i16, reserved x18), Windows and
-  big-endian are never exercised.
+- **Other platforms:** Darwin's ABI (packed stack args, caller-extended
+  i8/i16, reserved x18) and Windows are rejected (1.B); big-endian is
+  never exercised.
 
 ## 3.C Missing instructions (base A64 + AdvSIMD)
 
@@ -396,7 +397,6 @@ probing, save-restore, CFI, kcfi) are rejected with clear errors.
 
 FP (rechecked 2026-12-15 with asm probes; the rest of the old list is
 lifted, at every width including half):
-- `FMOV{X,D}DHighr` (`fmov x0, v0.d[1]` and back)
 - `FMULX`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`, scalar and vector
 
 Saturating and rounding integer SIMD:
@@ -408,13 +408,18 @@ Saturating and rounding integer SIMD:
 - `SRSHL/URSHL/SRSHR/URSHR/SRSRA/URSRA`
 - `SQADD/UQADD v1i8/v1i16`
 
-Scalar integer:
-- `CLS` (W/X and vector)
-- `ADR`
-
 Other:
 - `LDNP`/`STNP` (non-temporal accesses)
 - `XPACLRI` (`llvm.returnaddress`)
+
+Done: `CLS` (W/X and vector). Since 2026-12-15, `ADR` of a global plus
+an offset, which llc emits under the tiny code model
+(`tests/arm-tv/instructions/ADR-*`). `ADR` of a code label is still
+rejected ("global symbol not found"), which matters for jump tables (1.F).
+Also `FMOV{X,D}DHighr` (`fmov x0, v0.d[1]` and back), which turned out not
+to be reachable from plain IR: LLVM has no selection pattern for them, so
+only inline asm and `--asm-input` produce them
+(`tests/arm-tv/instructions/FMOV*Highr*`).
 
 ### Mostly reached via inline asm or target intrinsics
 
@@ -552,17 +557,17 @@ stores; only the IR-side type check blocks them. See also 1.B.
 
 ## 4.E AArch64 lifter gaps hit by vectorized code
 
-- **Missing instructions** (see also 3.C):
-  - `FADDP`: fast-math float reductions
-  - vector `FCVTZS`/`SCVTF`: int↔float loops
-  - `FMLA` by element: saxpy
+None of the instructions the 2026-12-08 experiment found missing still
+are: `FADDP` (fast-math float reductions), vector `FCVTZS`/`SCVTF`
+(int↔float loops) and `FMLA` by element (saxpy) are all lifted (checked
+2026-12-15). Any others are listed in 3.C.
 
 ## 4.F Fast-math FP reductions (both targets)
 
 `vector.reduce.fadd` with `reassoc` is rejected on purpose on RV64 ("unordered
 floating-point reductions are not supported"), because the rounded result
-depends on the order of evaluation. AArch64 will hit the same problem as
-soon as `FADDP` is lifted. Supporting this needs Alive2 semantics that allow
+depends on the order of evaluation. AArch64 has the same problem
+now that `FADDP` is lifted. Supporting this needs Alive2 semantics that allow
 any order of association.
 
 ## 4.G Longer term
