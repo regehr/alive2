@@ -87,7 +87,22 @@ verifying code that `llc` actually emits.
    result is unused disappears. `ld zero, 0(a0)` then validates even when
    `a0` is null. This is still a false approval
    (`tests/riscv-tv/soundness/dead-load`). The code is shared; only RV64 was
-   tested.
+   tested. Dead stores go the same way (see 4).
+
+4. **Writes into the caller's frame are invisible.** The lifter's stack
+   block puts entry SP 256 bytes below the end of the block
+   (`numStackSlots` 8-byte slots for stack-passed arguments). The block is
+   target-local, so Alive2 never compares its contents, and the target can
+   clobber its caller's frame even when the function has no stack
+   arguments. Against `define void @f() { ret void }`, the RV64 asm
+   `sd zero, 200(sp); ret` verifies (re-checked 2026-12-15), both at the
+   default O3 and with `--optimize-tgt=sroa`. A store at `300(sp)`, past the
+   end of the block, is reported as UB under `--optimize-tgt=sroa`, but O3
+   deletes it as a dead store (see 3).
+
+5. **Alive2 core soundness holes** that backend-tv exposes: a returned
+   stack pointer's offset is unconstrained in asm mode (5.A), and local
+   memory passed to a callee is neither compared nor havocked (5.B).
 
 ## 1.B ABI / calling convention
 
@@ -95,7 +110,7 @@ verifying code that `llc` actually emits.
   the function being verified and at call sites. That covers Clang's
   `[2 x i64]` small structs and HFA `[4 x float]`.
 - **Pass-by-reference:** `byval` is rejected; `sret` on the source function is
-  rejected by Alive2's own IR translation (5.H).
+  rejected by Alive2's own IR translation (5.K).
 - **Varargs:** definitions and calls are rejected, as is `va_arg`.
 - **FP types:** `fp128` is rejected on both targets. AArch64 accepts `half`
   and `bfloat`, scalar and in 8- and 16-byte vectors. RV64 accepts scalar
@@ -130,7 +145,7 @@ Alive2's IR translation rejects `noalias` parameters and `!tbaa.struct`
 metadata, so backend-tv strips both from the source function (2026-12-13),
 along with `!tbaa`, `!noalias` and `!alias.scope`, and prints a `WARNING:`
 for each kind it removes. This is sound, because it only makes the source more
-defined, but the stripped facts are not checked (see 4.B and 5.C).
+defined, but the stripped facts are not checked (see 4.B and 5.F).
 
 `thread_local` variables are rejected only when the function can reach
 them: directly, through a constant expression, or through another
@@ -139,7 +154,7 @@ the module no longer blocks verification.
 
 ## 1.D Source intrinsics Alive2 doesn't model
 
-Moved to 5.E. Lifting them is not the problem: Alive2 treats them as unknown
+Moved to 5.H. Lifting them is not the problem: Alive2 treats them as unknown
 calls in the source, so the answer is always "failed-to-prove".
 
 One related problem is on the backend-tv side: the target module's optimizer
@@ -175,7 +190,7 @@ split into those two before comparison.
   `frm`/`fflags`/`fcsr`, constrained intrinsics with a rounding mode other
   than `round.tonearest`, and a `denormal_fpenv` other than IEEE (including
   `dynamic`, and a non-IEEE mode for `float` only), and, since FP exceptions
-  aren't modeled (5.G), constrained intrinsics with `fpexcept.strict` or
+  aren't modeled (5.J), constrained intrinsics with `fpexcept.strict` or
   `fpexcept.maytrap` (2026-12-14). The 25 tests that used `fpexcept.strict`
   only to stop llc from folding the instruction away are now asm-input
   tests that keep llc's original assembly.
@@ -190,14 +205,15 @@ split into those two before comparison.
 
   Either way, support needs symbolic register contents, since the branch
   target is a value loaded from the table.
-- **Solver scalability:** moved to 5.D (and the loop slowdown to 5.A).
+- **Solver scalability:** moved to 5.G (and the loop slowdown to 5.C).
 
 ## 1.G Tooling and code structure
 
 - Thoroughly audit the boundary between shared / not shared code and figure
   out what we can do better.
 - Thoroughly audit the code that processes data items, there's much potential
-  for mischief in mixed symbolic / concrete data (see 1.A.4).
+  for mischief in mixed symbolic / concrete data (it already produced the
+  section-data layout bug fixed on 2026-12-13).
 - Rig `llvm-reduce` to work as a fuzzer.
 - Write a script that finds instructions the lifter handles but has no test
   for.
@@ -258,7 +274,7 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 ## 2.C RVV modeling
 
 - **One VLEN per run:** VLEN = 64 × vscale (`--single-vscale`, default 2, so
-  VLEN=128). Checking several VLENs waits on the multi-vscale work (5.I).
+  VLEN=128). Checking several VLENs waits on the multi-vscale work (5.L).
 - **vtype is tracked statically.** Vector instructions are not lifted where
   vtype is unknown: after `vsetvl` (register form), after a call, and where
   paths with different settings merge.
@@ -373,7 +389,7 @@ memory through it, which faults on Linux. Tests:
   conversions to and from H (`#fbits`, scalar and `4h`/`8h`), by-element
   `FMUL`/`FMLA`/`FMLS` on H, and `FACGE`/`FACGT` and the scalar
   `FCMEQ/GE/GT/LE/LT` at every width. 8-lane `half` arithmetic and vector
-  FMA/FDIV/FSQRT time out (5.D).
+  FMA/FDIV/FSQRT time out (5.G).
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
 - **Other platforms:** Darwin's ABI (packed stack args, caller-extended
@@ -399,7 +415,7 @@ So are `SQADD/UQADD/SQSUB/UQSUB` on `v1i8`/`v1i16`. Tests:
 `tests/arm-tv/instructions/{SQXTUN,SQSHRN,UQSHRN,SQRSHRUN,SQNEG,SQABS,SUQADD,USQADD,SQSHL,SQSHLU,URSHR,SRSRA,URSHL,SQADDv1i8,UQSUBv1i16}*`.
 The multiplying ones lift but can't yet be checked: `smul.fix.sat`, even
 on one `i16`, times out in plain alive-tv against an equivalent expansion
-(5.D), so there are no tests for `SQDMULH` or `SQDMULL`. The register
+(5.G), so there are no tests for `SQDMULH` or `SQDMULL`. The register
 shifts by a symbolic amount are only tested with a constant shift.
 
 Other:
@@ -480,7 +496,7 @@ The sections are in the order that unblocks the most.
 
 - **Asm mode is very slow when the source and target CFGs don't match block
   for block**, which is always the case once a loop is involved. This needs
-  a change to the Alive2 core: see 5.A.
+  a change to the Alive2 core: see 5.C.
 - **Loops are never unrolled by default** (`--src-unroll`/`--tgt-unroll`
   default to 0). A loop that must run 4 times is reported as "Source function
   is always UB". Vectorized loops have a vector body, a remainder loop and
@@ -490,17 +506,17 @@ The sections are in the order that unblocks the most.
 
 Done (2026-12-13): `noalias` parameters and `!tbaa.struct` metadata are
 stripped from the source, with a warning, so `restrict` code and struct
-copies get past the IR check. A struct-copy `memcpy` still times out (5.D).
+copies get past the IR check. A struct-copy `memcpy` still times out (5.G).
 
 Remaining: since llc never sees the stripped facts, codegen that relies on
-them isn't exercised. The fix belongs in the Alive2 core (5.C).
+them isn't exercised. The fix belongs in the Alive2 core (5.F).
 
 ## 4.C RV64: Alive2 semantics for VP/EVL intrinsics
 
 The loop vectorizer's RISC-V output uses EVL tail folding. 26 of the 29 RV64
 kernels that vectorized end in "failed-to-prove" because the source
 contains VP/EVL intrinsics that Alive2 treats as unknown calls. The fix
-belongs in the Alive2 core (5.B).
+belongs in the Alive2 core (5.E).
 
 ## 4.D Vectors of pointers (both targets)
 
@@ -520,25 +536,110 @@ are: `FADDP` (fast-math float reductions), vector `FCVTZS`/`SCVTF`
 `vector.reduce.fadd` with `reassoc` is rejected on purpose on RV64 ("unordered
 floating-point reductions are not supported"), because the rounded result
 depends on the order of evaluation. AArch64 has the same problem
-now that `FADDP` is lifted. Supporting this needs Alive2 semantics (5.F).
+now that `FADDP` is lifted. Supporting this needs Alive2 semantics (5.I).
 
 ## 4.G Longer term
 
 - **Vector FP is expensive for the solver even outside loops:** small-vector
-  `fptosi`, `sqrt`, and `fma` time out on RV64 at 30 s (5.D).
+  `fptosi`, `sqrt`, and `fma` time out on RV64 at 30 s (5.G).
 - **A loop that calls `sqrt`** (math-errno is on by default, so llc emits
   `fsqrt` plus a fallback call) used to fail call matching (1.A.1). That
-  is fixed; even without a loop, scalar `sqrt` still times out (5.D).
+  is fixed; even without a loop, scalar `sqrt` still times out (5.G).
 
 # Part 5: Changes to Alive2 Core
 
 These items can't be fixed in `backend_tv/` or `tools/backend-tv.cpp`; they
 need changes to Alive2 itself (`ir/`, `smt/`, `llvm_util/`, `tools/transform.cpp`,
 and so on). Per AGENTS.md, check with the user before starting any of
-them. Ordered by how much they unblock; for the FP16 work, 5.D and 5.F
-matter most.
+them. Soundness holes come first, then the rest ordered by how much they
+unblock; for the FP16 work, 5.G and 5.I matter most.
 
-## 5.A Asm mode is slow when the CFGs differ (4.A, 1.F)
+Asm mode is the target-side memory and value semantics that backend-tv turns
+on with `config::tgt_is_asm`: `Transform::preprocess` sets `FnAttrs::Asm` on
+the target, and `isAsmMode()` checks it. 5.A–5.D and 5.M come from an
+asm-mode audit (2026-12-08; reproducers re-run 2026-12-15). In its
+reproducers the `.ll` file is the source and the `.s` file is handwritten
+target assembly:
+
+```sh
+build/backend-tv --backend=riscv64 --asm-input=X.s X.ll   # or --backend=aarch64
+```
+
+A call in an `--asm-input` file is matched to the source by debug line:
+`.file 1 "foo.ll"` declares the file, and `.loc 1 N 0` comes just before the
+call, where N is the call's 1-based instruction index in the source function.
+
+## 5.A Asm mode: a returned stack pointer's offset is unconstrained
+
+False approval. `Pointer::refined` in asm mode compares local blocks with
+`at_least_same_offseting(p1l, p2l, /*any_stack=*/true)`, which is just `true`
+for stack blocks: it drops the block-size and offset equality that non-asm
+mode requires. So any pointer derived from the target's stack refines a
+returned source alloca, even one far outside the frame. The caller can see
+the difference by comparing the returned address, for example against a live
+global's address.
+
+```llvm
+; lp4.ll                                # lp4.s (RV64)
+define ptr @f() {                       f:
+  %a = alloca i64                         addi a0, sp, 2000
+  ret ptr %a                              ret
+}
+```
+
+This verifies. So do `li t0, ±100000; add a0, sp, t0`; `li a0, 12345` is
+rejected. In plain alive-tv, `src` returning `%a` against `tgt` returning
+`getelementptr i8, ptr %a, i64 100000` is a value mismatch, but verifies with
+`--tgt-is-asm`.
+
+Fixed 2026-12-11 (`969cc9cf`, `tests/alive-tv/asm/uninit-*`): uninitialized
+target memory used to read as a fixed 0 in asm mode, so code that combined
+stack garbage with a real value verified. It now holds arbitrary bytes.
+
+## 5.B Calls: local memory passed to a callee is neither compared nor havocked
+
+False approvals. They reproduce in plain alive-tv, with or without
+`--tgt-is-asm`, but backend-tv hits them often, because codegen regularly
+passes stack slots to callees.
+
+- **The callee's view isn't compared.** `FnCallInput::refinedBy` compares
+  pointer arguments with `Pointer::fninputRefined` (`TODO: check block
+  value`), and memory with `Memory::refined`, which covers non-local blocks
+  only. So a local passed to a callee can hold different contents in source
+  and target. This verifies even though `g` sees 6 instead of 5:
+  ```llvm
+  declare i64 @g(ptr)
+  define i64 @src() {                     define i64 @tgt() {
+    %a = alloca i64                         %a = alloca i64
+    store i64 5, ptr %a                     store i64 6, ptr %a
+    %r = call i64 @g(ptr %a)                %r = call i64 @g(ptr %a)
+    ret i64 %r                              ret i64 %r
+  }                                       }
+  ```
+  The backend-tv form: the source stores 5 to an alloca and passes it to
+  `g`, and the asm stores 6 (`li t0, 6; sd t0, 0(sp); mv a0, sp; call g`).
+- **Callee writes to escaped locals aren't modeled.** `Memory::mkCallState`
+  havocs non-local memory only (`TODO: handle havoc of local blocks`), so a
+  local passed to a callee is assumed unchanged after the call. This
+  verifies:
+  ```llvm
+  declare void @g(ptr)
+  define i64 @src() {                     define i64 @tgt() {
+    %a = alloca i64                         %a = alloca i64
+    store i64 5, ptr %a                     store i64 5, ptr %a
+    call void @g(ptr %a)                    call void @g(ptr %a)
+    %v = load i64, ptr %a                   ret i64 5
+    ret i64 %v                            }
+  }
+  ```
+  The backend-tv form: the asm keeps the argument `x` in the slot it hands
+  to `g`, and reloads it after the call (`sd a0, 0(sp); mv a0, sp; call g;
+  ld a0, 0(sp)`) against a source that returns `%x`.
+- **A returned `malloc` block's contents aren't compared.** `src` storing
+  `i64 0` and `tgt` storing `i64 1` to a `malloc(8)` block that each
+  returns verifies. There is no backend-tv reproducer yet.
+
+## 5.C Asm mode is slow when the CFGs differ (4.A, 1.F)
 
 Any function with a loop is slow or times out. Plain alive-tv reproduces it:
 ```llvm
@@ -564,10 +665,43 @@ l:                                   ret void
   The plain alive-tv pair above still takes 9.7 s with `--tgt-is-asm`
   and 0.01 s without it.
 - The source-to-target alignment inference in `tools/transform.cpp`
-  (around line 1920) and the asm-mode paths in `ir/pointer.cpp` are the
-  first suspects; this hasn't been confirmed.
+  (around line 1920; also wrong, see 5.D) and the asm-mode paths in
+  `ir/pointer.cpp` are the first suspects; this hasn't been confirmed.
 
-## 5.B VP/EVL intrinsics (4.C, 1.D)
+## 5.D Asm mode rejects correct code
+
+- **Alignment inference makes correct unaligned target accesses UB.**
+  `Transform::preprocess` walks the source and target CFGs in lockstep.
+  For each target load or store, it raises the alignment to the minimum
+  alignment of source accesses of the same width in the matching block,
+  without checking that the target uses the same address. On AArch64,
+  `ldur w0, [x0, #1]; ret` against a source that builds the same value from
+  two `align 4` loads at `%p` and `%p+4` is rejected: "Source is more defined
+  than target". The lifter emits `align 1`, but Alive2's printed target has
+  `align 4`. With the second source load at `align 1`, it verifies.
+  Successors are also paired by position (`src_bb->targets()` zipped with
+  `tgt_bb->targets()`), which can pair unrelated blocks when the CFGs differ.
+- **Memory returned by a call lacks the sub-byte zero-extension axiom.**
+  Initial memory gets an axiom that bytes holding a sub-byte value are
+  zero-extended (`mkSubByteZExtStoreCond` in `Memory::mkNonlocalValAxioms`),
+  which lets an unmasked `lbu`/`ldrb` verify against `load i1`. Memory after
+  an unknown call doesn't get it, so llc's own output for this fails with
+  "smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)"
+  on both targets:
+  ```llvm
+  declare void @g(ptr)
+  define i64 @f(ptr %p) {
+    call void @g(ptr %p)
+    %v = load i1, ptr %p
+    %z = zext i1 %v to i64
+    ret i64 %z
+  }
+  ```
+  Without the call it verifies, as do sub-byte loads and stores of i1, i3,
+  i9, i17 and i33. A handwritten target that adds `andi a0, a0, 1` after the
+  `lbu` verifies too.
+
+## 5.E VP/EVL intrinsics (4.C, 1.D)
 
 Alive2 treats these as unknown calls, so the loop vectorizer's EVL
 tail-folded loops, the usual shape of RVV loops, end in "failed-to-prove":
@@ -587,14 +721,14 @@ tail-folded loops, the usual shape of RVV loops, end in "failed-to-prove":
 Dropping the non-increasing rule would make the source too permissive, and
 so would approve too much.
 
-## 5.C `noalias` parameters and `!tbaa.struct` (4.B, 1.C)
+## 5.F `noalias` parameters and `!tbaa.struct` (4.B, 1.C)
 
 Alive2's IR translation rejects both, so backend-tv strips them from the
 source, and llc never sees the facts they carry. The `ParamAttrs::NoAlias`
 flag exists but has no semantics for parameters. Giving it a meaning would
 let backend-tv keep the facts and check codegen that relies on them.
 
-## 5.D Solver scalability (1.F, 3.B, 3.C, 4.G)
+## 5.G Solver scalability (1.F, 3.B, 3.C, 4.G)
 
 - These time out on both targets: `mul i128`, `smul.with.overflow.i64`,
   and a 16-byte align-1 `memcpy` (on RV64 it ran out of memory at 300 s).
@@ -609,18 +743,18 @@ let backend-tv keep the facts and check codegen that relies on them.
 
 A cheaper encoding of FP operations, or of NaN propagation, would help most.
 
-## 5.E Other intrinsics and library calls Alive2 doesn't model (1.D)
+## 5.H Other intrinsics and library calls Alive2 doesn't model (1.D)
 
 These are lifted fine, but Alive2 treats them as unknown calls in the source,
 so the answer is always "failed-to-prove":
 
 - `masked.load`, `stepvector`
-- FP reductions (5.F)
+- FP reductions (5.I)
 - target intrinsics (`llvm.riscv.*`, `llvm.aarch64.*`)
 - `returnaddress`, `frameaddress`, `stacksave`/`stackrestore`
 - libm calls such as `pow`
 
-## 5.F FP reductions (4.F, 1.D)
+## 5.I FP reductions (4.F, 1.D)
 
 Alive2 treats `vector.reduce.fadd` and `vector.reduce.fmul` as unknown
 calls, ordered or not, even with `fast` and on `<4 x half>`. So reductions
@@ -630,25 +764,50 @@ that llc lowers to `faddp` always end in "failed-to-prove".
 - With `reassoc`, they need semantics that allow any order of association.
   Until then backend-tv rejects them on RV64.
 
-## 5.G FP exceptions (1.F)
+## 5.J FP exceptions (1.F)
 
 Neither side models FP exception flags or traps, so backend-tv rejects
 constrained intrinsics with `fpexcept.strict` or `fpexcept.maytrap`.
 Modeling exceptions would let it accept them, and would catch miscompiles
 that change only which exceptions are raised.
 
-## 5.H `sret` on the source function (1.B)
+## 5.K `sret` on the source function (1.B)
 
 Rejected by Alive2's IR translation: plain `alive-tv` reports an Alive2
 error on `define void @f(ptr sret([4 x i64]) %p)` (checked 2026-12-15).
 `sret` at call sites is handled by the lifters.
 
-## 5.I Checking several VLENs (2.C)
+## 5.L Checking several VLENs (2.C)
 
 Alive2 checks scalable vectors at one concrete vscale
 (`config::vscale_value`, set by `--single-vscale`). Checking several VLENs
 in one run needs a symbolic vscale in the core; the alternative is for
 backend-tv to run once per VLEN.
+
+## 5.M Asm-mode audit: checked, and still open
+
+No problem was found in:
+- freezing in place of poison: on function return
+  (`State::returnValCached`), on call results, and in `AssumeVal`
+- source parameter attributes such as `range` carried over to the target,
+  where they become frozen `!range` assumes
+- target stores through integer-derived pointers, which are tracked, and
+  memory mismatches reported
+- returning `select c, null, %alloca`
+- sub-byte loads and stores in real llc output on both targets, apart from
+  the post-call case in 5.D
+- passing a stack pointer that the target builds with integer arithmetic to
+  a call: the `isLogical` check in `fninputRefined` didn't trigger
+
+The asm-mode pointer-load path in `bytesToValue` can't be reached from
+backend-tv: the lifter always loads `i64` and converts it with `inttoptr`,
+and never emits `load ptr`.
+
+Unresolved, because they timed out (once even with a 10-minute SMT limit):
+- the source stores an alloca's address to argument memory, and the target
+  stores an SP-derived address
+- the source returns `ptrtoint` of an alloca, and the target returns an
+  SP-derived integer
 
 ## Not core, despite appearances
 
