@@ -4,7 +4,7 @@ entry:
   %0 = load <2 x double>, ptr %vec, align 4
   %1 = fneg <2 x double> %0
   %2 = extractelement <2 x double> %1, i64 0
-  %3 = call double @llvm.experimental.constrained.fmuladd.f32(double %2, double 0.000000e+00, double 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.strict") #0
+  %3 = call double @llvm.experimental.constrained.fmuladd.f32(double %2, double 0.000000e+00, double 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.ignore") #0
   ret double %3
 }
 

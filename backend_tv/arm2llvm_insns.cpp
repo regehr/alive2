@@ -940,7 +940,13 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTNv4i32:
   case AArch64::FCVTXNv2f32:
   case AArch64::FCVTXNv4f32:
+  case AArch64::BFCVTN:
+  case AArch64::BFCVTN2:
     lift_fcvt_vec(opcode);
+    break;
+
+  case AArch64::BFCVT:
+    lift_bfcvt();
     break;
 
   case AArch64::FRINTXSr:

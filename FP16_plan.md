@@ -132,7 +132,9 @@ What llc emits for some small samples:
       `fcsr` accesses (already rejected; now tested), constrained intrinsics
       other than `round.tonearest` (already rejected), and, new, a
       `denormal_fpenv` other than IEEE (`mc2llvm::checkSupport`). Tests in
-      `tests/{arm,riscv}-tv/fp-env`. Re-check AH when lifting BF16
+      `tests/{arm,riscv}-tv/fp-env`. Also rejected since then:
+      `fpexcept.strict` and `fpexcept.maytrap`, since FP exceptions aren't
+      modeled (see GAPS 1.F). Re-check AH when lifting BF16
       instructions, since BFCVT and friends depend on it in newer specs.
 - [ ] Check the AArch64 NaN-propagation and default-NaN handling at 16 bits.
   - Done 2026-12-14 for FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT, FCVT and FCVTXN,
@@ -223,8 +225,15 @@ What llc emits for some small samples:
 
 ### AArch64 `+bf16`
 
-- [ ] `BFCVT`, `BFCVTN`/`BFCVTN2`. Check the rounding, denormal and NaN
-      rules against the ASL spec.
+- [x] `BFCVT`, `BFCVTN`/`BFCVTN2`. Done 2026-12-14 (`lift_bfcvt`,
+      `lift_fcvt_vec`; `tests/arm-tv/bf16`). In the v8.6 ASL, `FPConvertBF`
+      is an ordinary conversion: FPCR's rounding mode, subnormals kept with
+      FZ clear, and NaNs through `FPConvertNaN` (sign and top of payload
+      kept, quieted). FPCR.AH doesn't appear in it, since that spec predates
+      FEAT_AFP/EBF16; with AH assumed clear, newer specs agree. A 4-lane
+      `fadd <4 x bfloat>` and `fptrunc <2 x double>` time out; an
+      `fptrunc <8 x float>` through memory gave a Z3 "unclassified
+      exception", so BFCVTN2 is tested with asm input.
 - [ ] `BFMLALB`/`BFMLALT`, `BFDOT`, `BFMMLA`. These are lower priority,
       since only intrinsics reach them.
 
@@ -236,8 +245,21 @@ What llc emits for some small samples:
       is the canonical NaN (0x7fc0 for BF16). With Zfbfmin, `sitofp i32 to
       bfloat` is correct (llc rounds to odd first). `fadd bfloat` times out
       at 120 s.
-- [ ] Zvfbfmin: `VFWCVTBF16.F.F.V`, `VFNCVTBF16.F.F.W`
-- [ ] Zvfbfwma: `VFWMACCBF16` (`.vv`/`.vf`)
+- [x] Zvfbfmin: `VFWCVTBF16.F.F.V`, `VFNCVTBF16.F.F.W`. Done 2026-12-14
+      (`liftVFCvt` with `fmt16 = BFloat`; `tests/riscv-tv/extensions/zvfbfmin`).
+      SEW must be 16 (other values are reserved, and rejected); a NaN result
+      is canonical (0x7fc0), unlike AArch64's BFCVTN, which keeps the
+      payload. `fptrunc` from double goes through `vfncvt.rod.f.f.w`, which
+      was missing and is now lifted for every width (`FToFRod`, using
+      `createRoundOddTrunc`, now shared with AArch64's FCVTXN;
+      `tests/riscv-tv/extensions/v/vfncvt-rod*`); the 2-lane llc test of that
+      path takes over 60 s.
+- [x] Zvfbfwma: `VFWMACCBF16` (`.vv`/`.vf`). Done 2026-12-14
+      (`liftVFWidenMulAdd` with `narrow = BFloat`). llc only emits `.vv`
+      (it splats a scalar first), and even 2 lanes takes about 60 s, so the
+      lit tests are asm-input tests with constant inputs
+      (`tests/riscv-tv/extensions/zvfbfwma`), which also check the operand
+      roles and the NaN-boxing of the `.vf` scalar.
 - [ ] Zvfh: remove the SEW=16 `vectorError` gate
       (`riscv2llvm_vector_fp.cpp:~52`), then check each vector FP lifter at
       e16.

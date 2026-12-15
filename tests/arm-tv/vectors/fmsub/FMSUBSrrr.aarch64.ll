@@ -8,9 +8,9 @@ declare float @llvm.experimental.constrained.fmuladd.f32(float, float, float, me
 define float @sub_qt_qtqt(float %0) #1 {
 entry:
   %fneg = fneg float %0
-  %mul4.i = tail call float @llvm.experimental.constrained.fmul.f32(float 0.000000e+00, float 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.strict") #1
+  %mul4.i = tail call float @llvm.experimental.constrained.fmul.f32(float 0.000000e+00, float 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.ignore") #1
   %neg.i = fneg float %mul4.i
-  %1 = tail call float @llvm.experimental.constrained.fmuladd.f32(float 0.000000e+00, float %fneg, float %neg.i, metadata !"round.tonearest", metadata !"fpexcept.strict") #1
+  %1 = tail call float @llvm.experimental.constrained.fmuladd.f32(float 0.000000e+00, float %fneg, float %neg.i, metadata !"round.tonearest", metadata !"fpexcept.ignore") #1
   ret float %1
 }
 

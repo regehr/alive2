@@ -413,16 +413,20 @@ class riscv2llvm final : public mc2llvm {
   static void vfMacFlags(VFMacOp op, bool &negProduct, bool &negAddend,
                          bool &overwritesMultiplicand);
   enum class VFRedOp { OSum, Min, Max };
-  enum class VFCvtKind { FToI, FToIRtz, IToF, FToF };
+  // FToFRod is vfncvt.rod.f.f.w: narrowing, rounding to odd
+  enum class VFCvtKind { FToI, FToIRtz, IToF, FToF, FToFRod };
   bool isFPRegOperand(int idx);
   void checkVFWidth(unsigned width);
   VConfig getVFConfig();
-  llvm::Value *toVF(llvm::Value *v);
+  llvm::Value *toVF(llvm::Value *v, FPFormat fmt = FPFormat::IEEE);
   llvm::Value *toVI(llvm::Value *v);
-  llvm::Value *readVFScalar(int idx, unsigned SEW);
+  llvm::Value *readVFScalar(int idx, unsigned SEW,
+                            FPFormat fmt = FPFormat::IEEE);
   llvm::Value *readVScalarBits(int idx, unsigned SEW);
-  llvm::Value *readVFGroup(unsigned first, unsigned EEW, int EMULLog2);
-  llvm::Value *readVFOperand(int idx, const VConfig &cfg);
+  llvm::Value *readVFGroup(unsigned first, unsigned EEW, int EMULLog2,
+                           FPFormat fmt = FPFormat::IEEE);
+  llvm::Value *readVFOperand(int idx, const VConfig &cfg,
+                             FPFormat fmt = FPFormat::IEEE);
   llvm::Value *createVFOp(VFOp op, llvm::Value *a, llvm::Value *b);
   llvm::Value *createVFConvert(llvm::Value *v, VFCvtKind kind, bool isSigned,
                                llvm::Type *toTy);
@@ -431,9 +435,12 @@ class riscv2llvm final : public mc2llvm {
   void liftVFMulAdd(VFMacOp op);
   void liftVFCompare(llvm::CmpInst::Predicate pred);
   void liftVFMvFS();
-  void liftVFCvt(VFCvtKind kind, bool isSigned, int widthChange);
+  // fmt16 is the format of a 16-bit FP side: BFloat for Zvfbfmin
+  void liftVFCvt(VFCvtKind kind, bool isSigned, int widthChange,
+                 FPFormat fmt16 = FPFormat::IEEE);
   void liftVFWidenBinary(VFOp op, bool wideVs2);
-  void liftVFWidenMulAdd(VFMacOp op);
+  // narrow is the format of the SEW-bit operands: BFloat for Zvfbfwma
+  void liftVFWidenMulAdd(VFMacOp op, FPFormat narrow = FPFormat::IEEE);
   void liftVFReduce(VFRedOp op, bool widen);
   void liftVFMvVF();
   void liftVFMvSF();

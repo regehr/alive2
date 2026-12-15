@@ -64,10 +64,10 @@ riscv2llvm::VConfig riscv2llvm::getVFConfig() {
 }
 
 // reinterpret a vector of integers as floats of the same width, and back
-Value *riscv2llvm::toVF(Value *v) {
+Value *riscv2llvm::toVF(Value *v, FPFormat fmt) {
   auto *ty = cast<FixedVectorType>(v->getType());
   return createBitCast(v, getVecTy(getBitWidth(ty->getElementType()),
-                                   ty->getNumElements(), /*isFP=*/true));
+                                   ty->getNumElements(), /*isFP=*/true, fmt));
 }
 
 Value *riscv2llvm::toVI(Value *v) {
@@ -76,21 +76,22 @@ Value *riscv2llvm::toVI(Value *v) {
 }
 
 // the f register operand `idx` as an SEW-bit float, NaN-boxing checked
-Value *riscv2llvm::readVFScalar(int idx, unsigned SEW) {
+Value *riscv2llvm::readVFScalar(int idx, unsigned SEW, FPFormat fmt) {
   assert(isFPRegOperand(idx));
-  return readFromFPRegOperand(idx, getFPType(SEW));
+  return readFromFPRegOperand(idx, getFPType(SEW, fmt));
 }
 
-Value *riscv2llvm::readVFGroup(unsigned first, unsigned EEW, int EMULLog2) {
-  return toVF(readVGroup(first, EEW, EMULLog2));
+Value *riscv2llvm::readVFGroup(unsigned first, unsigned EEW, int EMULLog2,
+                               FPFormat fmt) {
+  return toVF(readVGroup(first, EEW, EMULLog2), fmt);
 }
 
 // operand `idx` as a vector of VLMAX SEW-bit floats: a register group,
 // or an f register splatted to every lane
-Value *riscv2llvm::readVFOperand(int idx, const VConfig &cfg) {
+Value *riscv2llvm::readVFOperand(int idx, const VConfig &cfg, FPFormat fmt) {
   if (auto first = vgroupOperand(idx))
-    return readVFGroup(*first, cfg.SEW, cfg.LMULLog2);
-  return createVSplat(readVFScalar(idx, cfg.SEW),
+    return readVFGroup(*first, cfg.SEW, cfg.LMULLog2, fmt);
+  return createVSplat(readVFScalar(idx, cfg.SEW, fmt),
                       numVElts(cfg.SEW, cfg.LMULLog2));
 }
 
@@ -163,6 +164,8 @@ Value *riscv2llvm::createVFConvert(Value *v, VFCvtKind kind, bool isSigned,
                            : static_cast<Value *>(createFPTrunc(v, toTy));
     return canonicalizeNaN(res);
   }
+  case VFCvtKind::FToFRod:
+    return canonicalizeNaN(createRoundOddTrunc(v, toTy));
   }
   assert(false && "unhandled VFCvtKind");
   return nullptr;
@@ -306,10 +309,15 @@ void riscv2llvm::liftVFMvFS() {
  * narrowing vfncvt (vs2 has EEW = 2 * SEW). the integer side of a
  * conversion may have any element width, and the FP side has to be f32
  * or f64, except that vfwcvt.f.f.v and vfncvt.f.f.w also convert between
- * f16 and f32 (Zvfhmin)
+ * f16 and f32 (Zvfhmin), and vfwcvtbf16.f.f.v and vfncvtbf16.f.f.w between
+ * bf16 and f32 (Zvfbfmin; fmt16 is BFloat). those two need SEW = 16, and
+ * as for the other conversions a NaN result is the canonical NaN
  */
-void riscv2llvm::liftVFCvt(VFCvtKind kind, bool isSigned, int widthChange) {
+void riscv2llvm::liftVFCvt(VFCvtKind kind, bool isSigned, int widthChange,
+                           FPFormat fmt16) {
   auto cfg = getVConfig();
+  if (fmt16 == FPFormat::BFloat && cfg.SEW != 16)
+    vectorError("the BF16 conversions are reserved unless SEW = 16");
   if (widthChange != 0)
     checkVWidenable(cfg);
   auto n = numVElts(cfg.SEW, cfg.LMULLog2);
@@ -320,7 +328,8 @@ void riscv2llvm::liftVFCvt(VFCvtKind kind, bool isSigned, int widthChange) {
   unsigned dstW = widthChange > 0 ? 2 * S : S;
   int dstL = widthChange > 0 ? L + 1 : L;
   bool srcFP = kind != VFCvtKind::IToF;
-  bool dstFP = kind == VFCvtKind::IToF || kind == VFCvtKind::FToF;
+  bool dstFP = kind == VFCvtKind::IToF || kind == VFCvtKind::FToF ||
+               kind == VFCvtKind::FToFRod;
   auto checkFP = [&](unsigned w) {
     if (!(kind == VFCvtKind::FToF && w == 16))
       checkVFWidth(w);
@@ -335,9 +344,11 @@ void riscv2llvm::liftVFCvt(VFCvtKind kind, bool isSigned, int widthChange) {
   auto vd = vopAt(0, dstW, dstL);
   bool agnostic = checkVOverlap(vd, {vs2}, mask != nullptr);
   Value *src = readVGroup(vs2.first, srcW, srcL);
+  auto fmtOf = [&](unsigned w) { return w == 16 ? fmt16 : FPFormat::IEEE; };
   if (srcFP)
-    src = toVF(src);
-  auto res = createVFConvert(src, kind, isSigned, getVecTy(dstW, n, dstFP));
+    src = toVF(src, fmtOf(srcW));
+  auto res = createVFConvert(src, kind, isSigned,
+                             getVecTy(dstW, n, dstFP, fmtOf(dstW)));
   if (dstFP)
     res = toVI(res);
   writeVGroup(vd.first, dstW, dstL, res, readVL(), mask,
@@ -371,9 +382,18 @@ void riscv2llvm::liftVFWidenBinary(VFOp op, bool wideVs2) {
 }
 
 // vfw{n}macc / vfw{n}msac .vv vd, vs1, vs2, vm / .vf vd, fs1, vs2, vm:
-// the wide accumulator vd is updated as for the single-width forms
-void riscv2llvm::liftVFWidenMulAdd(VFMacOp op) {
-  auto cfg = getVFConfig();
+// the wide accumulator vd is updated as for the single-width forms.
+// vfwmaccbf16 (Zvfbfwma; narrow is BFloat) is vfwmacc with bf16 operands,
+// and needs SEW = 16
+void riscv2llvm::liftVFWidenMulAdd(VFMacOp op, FPFormat narrow) {
+  VConfig cfg;
+  if (narrow == FPFormat::BFloat) {
+    cfg = getVConfig();
+    if (cfg.SEW != 16)
+      vectorError("vfwmaccbf16 is reserved unless SEW = 16");
+  } else {
+    cfg = getVFConfig();
+  }
   checkVWidenable(cfg);
   auto n = numVElts(cfg.SEW, cfg.LMULLog2);
   auto S = cfg.SEW, W = 2 * cfg.SEW;
@@ -385,8 +405,8 @@ void riscv2llvm::liftVFWidenMulAdd(VFMacOp op) {
   bool agnostic = checkVOverlap(vd, srcs, mask != nullptr);
   auto wideTy = getVecTy(W, n, /*isFP=*/true);
   auto d = readVFGroup(vd.first, W, WL);
-  auto s1 = createFPExt(readVFOperand(2, cfg), wideTy);
-  auto s2 = createFPExt(readVFGroup(srcs[1].first, S, L), wideTy);
+  auto s1 = createFPExt(readVFOperand(2, cfg, narrow), wideTy);
+  auto s2 = createFPExt(readVFGroup(srcs[1].first, S, L, narrow), wideTy);
   bool negProduct, negAddend, ofMultiplicand;
   vfMacFlags(op, negProduct, negAddend, ofMultiplicand);
   assert(!ofMultiplicand);

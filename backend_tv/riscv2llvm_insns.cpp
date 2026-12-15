@@ -1127,7 +1127,15 @@ void riscv2llvm::lift(MCInst &I) {
     VFCVT(VFNCVT_F_XU_W, IToF, false, -1)
     VFCVT(VFNCVT_F_X_W, IToF, true, -1)
     VFCVT(VFNCVT_F_F_W, FToF, false, -1)
+    VFCVT(VFNCVT_ROD_F_F_W, FToFRod, false, -1)
 #undef VFCVT
+  // Zvfbfmin
+  case RISCV::VFWCVTBF16_F_F_V:
+    liftVFCvt(VFCvtKind::FToF, false, 1, FPFormat::BFloat);
+    break;
+  case RISCV::VFNCVTBF16_F_F_W:
+    liftVFCvt(VFCvtKind::FToF, false, -1, FPFormat::BFloat);
+    break;
 
 #define VFWIDE(NAME, OP, WIDEVS2)                                              \
   case RISCV::NAME:                                                            \
@@ -1155,6 +1163,11 @@ void riscv2llvm::lift(MCInst &I) {
     VFWMAC(VFWMSAC, Msac)
     VFWMAC(VFWNMSAC, NMsac)
 #undef VFWMAC
+  // Zvfbfwma
+  case RISCV::VFWMACCBF16_VV:
+  case RISCV::VFWMACCBF16_VF:
+    liftVFWidenMulAdd(VFMacOp::Macc, FPFormat::BFloat);
+    break;
 
   case RISCV::VFREDOSUM_VS:
     liftVFReduce(VFRedOp::OSum, /*widen=*/false);

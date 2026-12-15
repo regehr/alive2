@@ -4,7 +4,7 @@ declare float @llvm.experimental.constrained.fdiv.f32(float, float, metadata, me
 ; Function Attrs: strictfp
 define float @rule_follow_leader() #1 {
 entry:
-  %div = tail call float @llvm.experimental.constrained.fdiv.f32(float 0.000000e+00, float 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.strict") #1
+  %div = tail call float @llvm.experimental.constrained.fdiv.f32(float 0.000000e+00, float 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.ignore") #1
   ret float %div
 }
 

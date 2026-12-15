@@ -711,21 +711,8 @@ void arm2llvm::lift_fcvt_4() {
 // least significant bit is set. infinities, zeros, and NaNs are handled as
 // in any other FPConvert. op and dstTy may be vectors
 Value *arm2llvm::armConvertRoundOdd(Value *op, Type *dstTy) {
-  auto *srcTy = op->getType();
-  auto *decl = Intrinsic::getOrInsertDeclaration(
-      LiftedModule, Intrinsic::fptrunc_round, {dstTy, srcTy});
-  auto *md = MetadataAsValue::get(Ctx, MDString::get(Ctx, "round.towardzero"));
-  Value *rtz = CallInst::Create(decl, {op, md}, nextName(), LLVMBB);
-  // inexact: the truncated value doesn't convert back to op. for an
-  // infinity or a NaN this is false, and a NaN is replaced below
-  auto *inexact = createFCmp(FCmpInst::FCMP_ONE, createFPExt(rtz, srcTy), op);
-  unsigned bits = dstTy->getScalarSizeInBits();
-  auto *intTy = dstTy->getWithNewType(Type::getIntNTy(Ctx, bits));
-  auto *odd = createBitCast(
-      createOr(createBitCast(rtz, intTy), ConstantInt::get(intTy, 1)), dstTy);
-  Value *res = createSelect(inexact, odd, rtz);
   return createSelect(createIsFPClass(op, fcNan), armConvertNaN(op, dstTy),
-                      res);
+                      createRoundOddTrunc(op, dstTy));
 }
 
 // FCVTXN Sd, Dn
@@ -742,10 +729,33 @@ void arm2llvm::lift_fcvtxn() {
  * Vd is tied) keeps the lower 64 bits. 16-bit elements are IEEE half,
  * since we assume FPCR.AHP is clear
  */
+// BFCVT Hd, Sn: FPConvertBF, which rounds with FPCR's rounding mode (assumed
+// RNE) and keeps subnormals (FPCR.FZ clear), like fptrunc; a NaN goes
+// through FPConvertNaN, which keeps the sign and the top of the payload
+void arm2llvm::lift_bfcvt() {
+  auto *src = readFromFPOperand(1);
+  auto *bfTy = getFPType(16, FPFormat::BFloat);
+  Value *res = createFPTrunc(src, bfTy);
+  res = createSelect(createIsFPClass(src, fcNan), armConvertNaN(src, bfTy),
+                     res);
+  updateOutputReg(res);
+}
+
 void arm2llvm::lift_fcvt_vec(unsigned opcode) {
   unsigned srcBits, dstBits;
   bool part1 = false, roundOdd = false;
+  FPFormat dstFmt = FPFormat::IEEE;
   switch (opcode) {
+  // BFCVTN and BFCVTN2: FPConvertBF in each lane, which is an ordinary
+  // conversion to bfloat (with FPCR.AH and FPCR.FZ clear)
+  case AArch64::BFCVTN2:
+    part1 = true;
+    [[fallthrough]];
+  case AArch64::BFCVTN:
+    srcBits = 32;
+    dstBits = 16;
+    dstFmt = FPFormat::BFloat;
+    break;
   case AArch64::FCVTLv8i16:
     part1 = true;
     [[fallthrough]];
@@ -794,7 +804,7 @@ void arm2llvm::lift_fcvt_vec(unsigned opcode) {
   // FCVTL2 reads the upper half of a Q register, FCVTL a D register
   Value *src = readFromVecOperand(srcIdx, srcBits, (widen && part1) ? 2 * n : n,
                                   widen && part1, /*isFP=*/true);
-  auto *dstTy = getVecTy(dstBits, n, /*isFP=*/true);
+  auto *dstTy = getVecTy(dstBits, n, /*isFP=*/true, dstFmt);
 
   Value *res;
   if (roundOdd) {

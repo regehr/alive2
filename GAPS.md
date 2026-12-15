@@ -191,8 +191,11 @@ split into those two before comparison.
   `llvm.set/get.rounding` and inline asm), any write or read of
   `frm`/`fflags`/`fcsr`, constrained intrinsics with a rounding mode other
   than `round.tonearest`, and a `denormal_fpenv` other than IEEE (including
-  `dynamic`, and a non-IEEE mode for `float` only). `fpexcept.strict` is
-  accepted, but its exception flags aren't checked.
+  `dynamic`, and a non-IEEE mode for `float` only), and, since FP exceptions
+  aren't modeled, constrained intrinsics with `fpexcept.strict` or
+  `fpexcept.maytrap` (2026-12-14). The 25 tests that used `fpexcept.strict`
+  only to stop llc from folding the instruction away are now asm-input
+  tests that keep llc's original assembly.
 - **Jump tables** are rejected, so a dense switch can't be verified.
   - AArch64 needs 13 or more dense cases at generic to get a table, and
     the error is "unsupported relocatable expression emitted into section
@@ -362,7 +365,7 @@ lifted (2026-12-13); llc emits them from plain IR (`llvm.clmul`,
 - Zbkx (`XPERM4/8`)
 - scalar and vector crypto (Zk*, Zvk*: AES, SHA, SM3/SM4, `VGHSH`, `VGMUL`)
 - Zvbc (`VCLMUL`), Zcmp/Zcmt (push/pop, table jumps)
-- vector BF16 instructions (Zvfbfmin conversions, Zvfbfwma)
+- (done 2026-12-14: Zvfbfmin conversions and Zvfbfwma, `tests/riscv-tv/extensions/zvfbf*`)
 - vendor extensions (XThead*, XSf*, XQci, XAndes, …)
 
 `fp128` is rejected at the IR level even though the Q instructions are lifted.
@@ -499,7 +502,8 @@ Other:
 LSE (`CAS`/`SWP`/`LDADD`…), RCPC `LDAPR`, CRC32, CSSC (`ABS/CNT/CTZ/SMAX/UMIN`
 scalar), dotprod (`SDOT/UDOT/USDOT`), v8.1 `SQRDMLAH/SQRDMLSH`, FlagM
 (`RMIF/SETF/CFINV`), `FRINT32/64`, FP16 `FMULX`/`FRECPE`/`FRSQRTE` and
-friends (the common FP16 forms are lifted, see 3.B), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
+friends (the common FP16 forms are lifted, see 3.B), BF16 `BFDOT`/`BFMLAL*`/
+`BFMMLA` (`BFCVT`/`BFCVTN`/`BFCVTN2` are lifted), `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
 
 ## 3.D Tooling and code structure
 

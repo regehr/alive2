@@ -353,6 +353,7 @@ public:
   void lift_fsqrt();
   // most vector FP arithmetic, in every arrangement: 4h, 8h, 2s, 4s, 2d
   void lift_vec_fp(unsigned opcode);
+  void lift_bfcvt();
   // a vector FP opcode's name, such as FADDv8f16, FCMGTv4i16rz,
   // FMLAv4i32_indexed or FMAXNMVv4i16v, split into its mnemonic (FADD,
   // FCMGT, FMLA, FMAXNMV), its lane width, and its number of lanes

@@ -1064,6 +1064,8 @@ public:
   // to sincos (double) or sincosf (float), which src doesn't declare. for
   // such a name, the FP type it works on; otherwise null
   llvm::Type *synthesizedSinCosType(llvm::StringRef name) const;
+  // narrowing FP conversion with round to odd; NaN results unspecified
+  llvm::Value *createRoundOddTrunc(llvm::Value *op, llvm::Type *dstTy);
   // give a synthesized, always-inlined helper srcFn's target attributes
   void copyTargetAttrs(llvm::Function *fn) const;
   llvm::Function *createSinCos(const std::string &name, llvm::Type *ty);

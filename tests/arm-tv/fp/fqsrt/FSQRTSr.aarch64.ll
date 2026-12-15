@@ -1,7 +1,7 @@
 ; Function Attrs: strictfp
 define float @dist_MinkovskyH() #0 {
 entry:
-  %0 = tail call float @llvm.experimental.constrained.sqrt.f32(float 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.strict") #0
+  %0 = tail call float @llvm.experimental.constrained.sqrt.f32(float 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.ignore") #0
   ret float %0
 }
 

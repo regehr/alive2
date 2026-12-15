@@ -1,7 +1,7 @@
 ; Function Attrs: strictfp
 define double @_ZNK11xalanc_1_107XString12stringLengthEv() #0 {
 entry:
-  %conv = tail call double @llvm.experimental.constrained.uitofp.f64.i32(i32 1, metadata !"round.tonearest", metadata !"fpexcept.strict") #0
+  %conv = tail call double @llvm.experimental.constrained.uitofp.f64.i32(i32 1, metadata !"round.tonearest", metadata !"fpexcept.ignore") #0
   ret double %conv
 }
 

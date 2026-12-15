@@ -668,6 +668,27 @@ Intrinsic::ID mc2llvm::intrinsicFor(StringRef name) const {
   return Intrinsic::lookupIntrinsicID(got->second);
 }
 
+// narrow op to dstTy, rounding to odd: a finite value is rounded toward
+// zero, which turns an overflow into the largest finite number, and then if
+// the result is inexact its least significant bit is set. infinities and
+// zeros convert exactly. the result for a NaN is unspecified: callers
+// replace it with their target's NaN. op and dstTy may be vectors
+Value *mc2llvm::createRoundOddTrunc(Value *op, Type *dstTy) {
+  auto *srcTy = op->getType();
+  auto *decl = Intrinsic::getOrInsertDeclaration(
+      LiftedModule, Intrinsic::fptrunc_round, {dstTy, srcTy});
+  auto *md = MetadataAsValue::get(Ctx, MDString::get(Ctx, "round.towardzero"));
+  Value *rtz = CallInst::Create(decl, {op, md}, nextName(), LLVMBB);
+  // inexact: the truncated value doesn't convert back to op. for an
+  // infinity or a NaN this is false
+  auto *inexact = createFCmp(FCmpInst::FCMP_ONE, createFPExt(rtz, srcTy), op);
+  unsigned bits = dstTy->getScalarSizeInBits();
+  auto *intTy = dstTy->getWithNewType(Type::getIntNTy(Ctx, bits));
+  auto *odd = createBitCast(
+      createOr(createBitCast(rtz, intTy), ConstantInt::get(intTy, 1)), dstTy);
+  return createSelect(inexact, odd, rtz);
+}
+
 // the inliner, even for an alwaysinline callee, refuses a callee whose
 // "target-cpu" or "target-features" differ from the caller's (see
 // TargetTransformInfo::areInlineCompatible). the lifted function has
@@ -1410,6 +1431,12 @@ void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
           avoidArgMD(ci, "round.upward");
           avoidArgMD(ci, "round.towardzero");
           avoidArgMD(ci, "round.tonearestaway");
+          // with these, FP exceptions (status flags and traps) are
+          // observable, but neither Alive2 nor the lifters model them, so
+          // a miscompile that only changes which exceptions are raised
+          // would go unnoticed. only fpexcept.ignore is accepted
+          avoidArgMD(ci, "fpexcept.strict");
+          avoidArgMD(ci, "fpexcept.maytrap");
         }
       } else {
         for (auto arg = callee->arg_begin(); arg != callee->arg_end(); ++arg) {

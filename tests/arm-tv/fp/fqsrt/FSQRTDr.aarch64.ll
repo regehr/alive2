@@ -1,7 +1,7 @@
 ; Function Attrs: strictfp
 define double @_ZN11xalanc_1_1013DoubleSupport10initializeEv() #0 {
 entry:
-  %0 = tail call double @llvm.experimental.constrained.sqrt.f64(double 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.strict") #0
+  %0 = tail call double @llvm.experimental.constrained.sqrt.f64(double 0.000000e+00, metadata !"round.tonearest", metadata !"fpexcept.ignore") #0
   ret double %0
 }
 

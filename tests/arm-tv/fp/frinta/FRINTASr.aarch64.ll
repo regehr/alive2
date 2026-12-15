@@ -1,7 +1,7 @@
 ; Function Attrs: strictfp
 define float @x264_weights_analyse() #0 {
 entry:
-  %0 = tail call float @llvm.experimental.constrained.round.f32(float 0.000000e+00, metadata !"fpexcept.strict") #0
+  %0 = tail call float @llvm.experimental.constrained.round.f32(float 0.000000e+00, metadata !"fpexcept.ignore") #0
   ret float %0
 }
 
