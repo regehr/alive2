@@ -1,5 +1,17 @@
 # backend-tv: missing and incomplete support
 
+Baseline for comparison: a 2026-12-15 RV64 run over LLVM's
+`CodeGen/Generic`, `CodeGen/RISCV`, and `Transforms` tests (175,340
+functions, `logs-rv64/`) gave 75,716 correct, 43,336 failed-to-prove
+(18,828 of them SMT timeouts), 40,265 unsupported, 13,680 llc aborts
+(mostly other targets' intrinsics and type legalization failures), 2,006
+wall-clock timeouts, 307 incorrect, and 29 Alive2 errors. Most of the
+incorrect results are false alarms that are still being triaged. The
+most common reasons for rejecting a function were non-zero address spaces
+(4,211), `bfloat` vectors without Zvfbfmin (3,936), `fpexcept.strict`
+(2,632), non-IEEE denormal modes (1,818), unsupported vector element types
+(1,786), and `fsrmi` (1,261, see 2.C).
+
 # Part 1: Shared by both targets
 
 ## 1.A Bugs and soundness holes
@@ -32,7 +44,9 @@
    }
    ```
    This looks fixable in the lifter, for example by lifting the realignment
-   as `llvm.ptrmask` on SP.
+   as `llvm.ptrmask` on SP. On RV64 it accounts for all 16 `caller*`
+   functions in `CodeGen/RISCV/stack-realignment.ll` and for
+   `stack-reorder.ll`.
 
 3. **Optimizing the target deletes loads that would fault.** Lifted loads are
    ordinary LLVM loads, and O3 runs before the comparison, so a load whose
@@ -138,6 +152,20 @@ symbol not found":
 
   Either way, support needs symbolic register contents, since the branch
   target is a value loaded from the table.
+- **Merged globals** are rejected. llc's GlobalMerge pass combines globals
+  into `.L_MergedGlobals`, which Alive2 reports as "Unsupported
+  interprocedural transformation: non-constant global variable
+  @.L_MergedGlobals is introduced in target" (46 functions in the 2026-12-15
+  RV64 run). backend-tv could probably turn global merging off when it runs
+  llc.
+- **Huge read-only globals:** a constant global that the target reads is
+  rejected ("Unsupported constant") when any array in its lifted
+  initializer has more than 100 × 1024 elements, the limit in Alive2's type
+  translation (5.N). The lifter keeps `.zero`/`.space`/`.fill` as runs, so
+  writable globals of any size are fine: their initializers aren't
+  translated.
+- **`.uleb128`, `.sleb128`, and `.org`** in a section that's loaded are
+  rejected rather than modeled.
 - **Solver scalability:** see 5.G (and the loop slowdown, 5.C).
 
 ## 1.G Tooling and code structure
@@ -192,6 +220,11 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 
 - **One VLEN per run:** VLEN = 64 × vscale (`--single-vscale`, default 2, so
   VLEN=128). Checking several VLENs waits on the multi-vscale work (5.L).
+  A function whose `"target-features"` require a larger VLEN (`+zvl256b`
+  and up) makes llc abort with "riscv-v-vector-bits-min specified is lower
+  than the Zvl\*b limitation" (854 functions in the 2026-12-15 run, 753 of
+  them LoopVectorize tests). backend-tv should raise vscale to match, or at
+  least give a clean error.
 - **vtype is tracked statically.** Vector instructions are not lifted where
   vtype is unknown: after `vsetvl` (register form), after a call, and where
   paths with different settings merge.
@@ -201,7 +234,11 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
   `fsrmi`/`fsrm` around a conversion, and `llvm.nearbyint` emits
   `frflags`/`fsflags`. Both fail with "Unsupported instruction:
   CSRRWI/CSRRS". `trunc`, `rint`, and `lrint` don't use these, but they
-  time out.
+  time out. This is the biggest single instruction gap: `fsrmi` blocked
+  1,261 functions in the 2026-12-15 run, about 1,200 of them in
+  `CodeGen/RISCV/rvv`, with modes 0, 2, 3, and 4 (RNE, RDN, RUP, RMM).
+  Supporting it means modeling `frm` as state, as `vxrm` already is, and
+  having the FP lifting honor it.
 
 ## 2.D Missing instructions (RVA23U64)
 
@@ -600,3 +637,21 @@ whether asm mode handles them correctly:
   stores an SP-derived address
 - the source returns `ptrtoint` of an alloca, and the target returns an
   SP-derived integer
+
+## 5.N Large arrays (1.F)
+
+`llvm_type2alive` rejects array types with more than 100 × 1024 elements
+(`llvm_util/utils.cpp`), and constant aggregates are translated element by
+element, so a large read-only global can't be used. backend-tv lifts
+`.zero`/`.space`/`.fill` runs as `[N x i8]` arrays, so for zero-filled runs
+a cheaper encoding of `zeroinitializer` would be enough.
+
+## 5.O SMT errors on valid input (needs triage)
+
+Neither has been reduced yet:
+- "SMT Error: invalid extract application": 66 functions in the 2026-12-15
+  RV64 run, all in `CodeGen/RISCV/rvv`, e.g.
+  `rvv/fixed-vectors-fp2i.ll:fp2si_v2f32_v2i1`.
+- "Invalid expr": 29 functions, mostly InstCombine, Attributor, and
+  DeadStoreElimination tests, e.g.
+  `Transforms/Attributor/memory_locations.ll:internal_only_rec`.
