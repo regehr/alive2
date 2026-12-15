@@ -303,7 +303,9 @@ tag ignores the offset, so a carry mismatch between `%hi(sym)` and
     segment load/store intrinsics use
 - **Half precision:** scalar `half` works (Zfhmin promotes to f32, and `+zfh`
   arithmetic lifts too). Vector `half` arithmetic needs Zvfh, which RVA23U64
-  lacks, so it is rejected with a clear error.
+  lacks: without `+zvfh` it is rejected with a clear error, and with it the
+  vector FP instructions lift at SEW = 16 (`tests/riscv-tv/extensions/zvfh`).
+  `vfredusum`/`vfwredusum` and `vfrsqrt7`/`vfrec7` aren't lifted at any width.
 
 ## 2.C RVV modeling
 
@@ -347,7 +349,7 @@ except for the items listed below.
 - `MOP.R`/`MOP.RR`/`C.MOP` (Zimop, Zcmop), and with them the Zicfiss
   shadow-stack and Zicfilp landing-pad sequences
 - RVV fault-only-first loads (`vleNff.v`, `vlsegNeNff.v`), `vfrec7.v`,
-  `vfrsqrt7.v`, `vfncvt.rod.f.f.w`
+  `vfrsqrt7.v` (`vfncvt.rod.f.f.w` is lifted since 2026-12-14)
 
 ### Beyond RVA23U64
 

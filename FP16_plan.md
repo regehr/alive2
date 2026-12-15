@@ -260,9 +260,20 @@ What llc emits for some small samples:
       lit tests are asm-input tests with constant inputs
       (`tests/riscv-tv/extensions/zvfbfwma`), which also check the operand
       roles and the NaN-boxing of the `.vf` scalar.
-- [ ] Zvfh: remove the SEW=16 `vectorError` gate
-      (`riscv2llvm_vector_fp.cpp:~52`), then check each vector FP lifter at
-      e16.
+- [x] Zvfh. Done 2026-12-14. `checkVFWidth` now accepts 16 bits when
+      `+zvfh` is on (it still rejects f16 arithmetic under Zvfhmin alone,
+      `tests/riscv-tv/extensions/v/vf-half-arith*` and
+      `zvfh/vfadd-no-zvfh*`). The lifters were already width-generic, and
+      90 probes (2 and 4 lanes, plus scalable) found no wrong results:
+      arithmetic, sign injection, min/max, compares, sqrt, every int<->f16
+      conversion (single, widening from i8, narrowing from i32), f16->f32/f64,
+      widening add, moves, splat, merge, slide1up, reductions. FMA (`vfmadd`,
+      `vfnmadd`, `vfwmacc`) and f64->f16 time out even at 2 lanes, and Alive2
+      doesn't model `vector.reduce.fadd`, so those have asm-input tests with
+      constant inputs: fused vs unfused rounding, operand roles, the canonical
+      NaN (0x7e00), NaN-boxing of the `.vf` scalar at 16 bits, ordered vs
+      reassociated sums, and round-to-odd avoiding double rounding on
+      f64->f16 (`tests/riscv-tv/extensions/zvfh`, 53 tests).
 - [ ] Audit the Zfa `.h` forms (`fli.h`, `fround.h`, `froundnx.h`,
       `fminm.h`/`fmaxm.h`, `fleq.h`/`fltq.h`).
 

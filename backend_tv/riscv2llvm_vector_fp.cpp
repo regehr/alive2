@@ -1,7 +1,10 @@
 /*
  * lifting for the floating-point instructions of the RVV vector
- * extension, as included in RVA23U64: V gives f32 and f64 arithmetic, and
- * Zvfhmin adds only the conversions between f16 and f32
+ * extension. V gives f32 and f64 arithmetic, and Zvfhmin (in RVA23U64)
+ * adds only the conversions between f16 and f32. Zvfh, when enabled, makes
+ * every instruction here also work on f16 (SEW = 16, or 2 * SEW = 16 for
+ * the widening and narrowing forms). Zvfbfmin and Zvfbfwma add bf16
+ * conversions and a widening multiply-add
  *
  * the register file holds every element as an integer, so FP elements
  * are bitcast to FP for arithmetic and back to integers to be written.
@@ -45,13 +48,14 @@ bool riscv2llvm::isFPRegOperand(int idx) {
          op.getReg() <= RISCV::F31_Q;
 }
 
-// the element width of an FP operand has to name a format that RVA23U64
-// does arithmetic on. the f16 conversions of Zvfhmin check for themselves
+// the element width of an FP operand has to name a format that the target
+// does arithmetic on: f16 needs Zvfh. the f16 conversions of Zvfhmin check
+// for themselves
 void riscv2llvm::checkVFWidth(unsigned width) {
-  if (width == 16)
+  if (width == 16 && !hasZvfh())
     vectorError("vector half-precision arithmetic needs Zvfh, which "
                 "RVA23U64 does not include");
-  if (width != 32 && width != 64)
+  if (width != 16 && width != 32 && width != 64)
     vectorError("vector floating-point instruction with an element width of " +
                 to_string(width) + " bits, which names no FP format");
 }

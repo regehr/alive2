@@ -192,6 +192,9 @@ class riscv2llvm final : public mc2llvm {
   bool hasZvfbfmin() const {
     return STI->checkFeatures("+zvfbfmin");
   }
+  bool hasZvfh() const {
+    return STI->checkFeatures("+zvfh");
+  }
 
   void checkArgSupport(llvm::Argument &arg) override;
   void checkTypeSupport(llvm::Type *ty) override;
