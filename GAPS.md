@@ -1,38 +1,5 @@
 # backend-tv: missing and incomplete support
 
-Two surveys, both from 2026-12-08 on the `arm-tv` branch, brought up to date
-on 2026-12-13 by re-running the reproducers below and reading the commits
-since.
-
-**AArch64** was surveyed with `ENABLE_ASLP=OFF`, so everything here is about
-the classic lifter. Method:
-
-- compared the ~1450 opcodes the lifter handles against LLVM's
-  `AArch64GenInstrInfo.inc`
-- read the ABI and support-check code
-- ran backend-tv one file at a time on about 225 small probe functions (no lit
-  runs)
-
-**RV64** method:
-
-- ran the preprocessor over the `riscv2llvm*.cpp` files so that the opcode
-  macros expand, then compared the case labels against LLVM's
-  `RISCVGenInstrInfo.inc`, keeping only the extensions in RVA23U64 or close
-  to it
-- read the ABI, support-check, and RVV code
-- ran backend-tv on about 250 probe functions, with `-smt-to=30000`, and
-  re-ran the timeouts at 300 s. Also ran 33 of them on AArch64 to sort
-  shared problems from target-specific ones, and re-ran the soundness
-  reproducers in `tests/riscv-tv/soundness`
-
-The document has five parts: problems shared by both targets, then
-RV64-only, then AArch64-only, then a work plan for supporting autovectorized
-code, which draws on the other three. Part 5 collects the items that can only
-be fixed by changing the Alive2 core (code outside `backend_tv/` and
-`tools/backend-tv.cpp`). The other parts point to it where those items used to
-be. Within each section, items are ordered by how much they matter for
-verifying code that `llc` actually emits.
-
 # Part 1: Shared by both targets
 
 ## 1.A Bugs and soundness holes
