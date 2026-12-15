@@ -48,6 +48,9 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
   MCInst i(Inst);
   i.setLoc(Loc);
   curBB->addInst(i);
+  // instruction sizes aren't tracked; nothing that comes after code in
+  // its section needs them
+  forgetPos();
 
   prev_line =
       IA.isTerminator(Inst) ? ASMLine::terminator : ASMLine::non_term_instr;
@@ -101,6 +104,7 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
     debug() << "[emitValue MCSymbolRefExpr= " << name << "]\n";
     OffsetSym s{name, 0};
     curROData.push_back(RODataItem{s});
+    advancePos(Size);
   } else if (isa<MCConstantExpr>(Value)) {
     unsupported("constant expression");
   } else if (isa<MCUnaryExpr>(Value)) {
@@ -127,6 +131,7 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
     int64_t off = isSub ? (int64_t)(0 - (uint64_t)C) : C;
     OffsetSym s{(std::string)LHS->getSymbol().getName(), off};
     curROData.push_back(RODataItem{s});
+    advancePos(Size);
   } else if (isa<MCTargetExpr>(Value)) {
     unsupported("target-specific expression");
   } else if (isa<MCSpecifierExpr>(Value)) {
@@ -157,10 +162,10 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
 
   addConstant();
 
-  // a .p2align before this label aligns what the label names; without
-  // one, nothing is known beyond byte alignment
-  curAlign = pendingAlign;
-  pendingAlign = Align(1);
+  // the label is as aligned as its position in the section is known to
+  // be: by a .p2align before it, or by the size of what came between the
+  // last .p2align and it
+  curAlign = posAlign();
   curSym = lab;
   curSec = secName;
   curReadOnly = isReadOnly(sec);
@@ -239,8 +244,8 @@ void MCStreamerWrapper::emitCommonSymbol(MCSymbol *Symbol, uint64_t Size,
                                          Align ByteAlignment) {
   vector<RODataItem> data;
   std::string name{Symbol->getName()};
-  for (uint64_t i = 0; i < Size; ++i)
-    data.push_back(RODataItem{'\0'});
+  if (Size > 0)
+    data.push_back(RODataItem{FillRun{Size, '\0'}});
   MCGlobal g{
       .name = name,
       .align = ByteAlignment,
@@ -263,6 +268,7 @@ void MCStreamerWrapper::emitBytes(StringRef Data) {
     auto rod = RODataItem{Data[i]};
     curROData.push_back(rod);
   }
+  advancePos(len);
 }
 
 void MCStreamerWrapper::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
@@ -280,6 +286,8 @@ void MCStreamerWrapper::emitFill(const MCExpr &NumBytes, uint64_t FillValue,
   auto bytes = ce->getValue();
   debug() << "[emitFill value = " << FillValue << ", size = " << bytes << "]\n";
   flushPadding();
-  for (int64_t i = 0; i < bytes; ++i)
-    curROData.push_back(RODataItem{(char)FillValue});
+  if (bytes <= 0)
+    return;
+  curROData.push_back(RODataItem{FillRun{(uint64_t)bytes, (char)FillValue}});
+  advancePos(bytes);
 }

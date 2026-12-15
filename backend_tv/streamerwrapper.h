@@ -55,7 +55,14 @@ struct OffsetSym {
   long offset;
 };
 
-typedef std::variant<OffsetSym, char> RODataItem;
+// count copies of one byte, from .zero, .space, or .fill. kept as a run
+// rather than as count chars: a .zero can be hundreds of megabytes
+struct FillRun {
+  uint64_t count;
+  char value;
+};
+
+typedef std::variant<OffsetSym, char, FillRun> RODataItem;
 
 struct MCGlobal {
   std::string name;
@@ -113,13 +120,59 @@ private:
   // the global being collected: the label that starts it, the section
   // it's in, its alignment, and its bytes so far. curSym is empty when
   // there's no label to attach data to, e.g. right after a section
-  // switch; data emitted then is dropped. pendingAlign is set by the
-  // most recent .p2align, and belongs to the next label
+  // switch; data emitted then is dropped.
   std::string curSym;
   std::string curSec;
   bool curReadOnly{false};
   llvm::Align curAlign;
-  llvm::Align pendingAlign;
+  // what's known about where we are in the current section: posOff bytes
+  // past a point that's a multiple of posBase. a label's alignment comes
+  // from this, so a label that follows another global without a .p2align
+  // of its own -- as the second of two constant pool entries in a
+  // .rodata.cst section does -- gets the alignment that its position
+  // implies. anything we can't follow the size of resets it to nothing
+  // known
+  llvm::Align posBase;
+  uint64_t posOff{0};
+
+  llvm::Align posAlign() const {
+    if (posOff == 0)
+      return posBase;
+    return std::min(posBase, llvm::Align(posOff & -posOff));
+  }
+
+  void advancePos(uint64_t bytes) {
+    posOff += bytes;
+  }
+
+  void forgetPos() {
+    posBase = llvm::Align(1);
+    posOff = 0;
+  }
+
+  // the position after an alignment directive. MaxBytes says to skip the
+  // padding if it would take more than that many bytes; 0 means no limit
+  void alignPos(llvm::Align A, unsigned MaxBytes) {
+    if (A <= posAlign())
+      return;
+    if (A <= posBase) {
+      // the padding is known exactly
+      uint64_t pad = llvm::alignTo(posOff, A) - posOff;
+      if (MaxBytes == 0 || pad <= MaxBytes)
+        posOff += pad;
+      return;
+    }
+    if (MaxBytes == 0 || MaxBytes >= A.value() - 1) {
+      // whatever the padding is, it's applied
+      posBase = A;
+      posOff = 0;
+      return;
+    }
+    // the padding may or may not be applied; either way, the position
+    // stays as aligned as it is now
+    posBase = posAlign();
+    posOff = 0;
+  }
   // the function's code: its symbol (the first code label), and the
   // section and subsection it's in. the function ends at its symbol's
   // .size; code anywhere else isn't laid out after the code before it,
@@ -161,8 +214,14 @@ private:
   // the global's size so far, in bytes; a symbolic item is a pointer
   uint64_t curOffset() const {
     uint64_t off = 0;
-    for (auto &item : curROData)
-      off += std::holds_alternative<char>(item) ? 1 : 8;
+    for (auto &item : curROData) {
+      if (std::holds_alternative<char>(item))
+        off += 1;
+      else if (auto *run = std::get_if<FillRun>(&item))
+        off += run->count;
+      else
+        off += 8;
+    }
     return off;
   }
 
@@ -171,9 +230,6 @@ private:
   // starts at a multiple of curAlign, so the padding is known exactly when
   // the directive asks for no more alignment than that
   void flushPadding() {
-    // data came between the last .p2align and the next label, so that
-    // label isn't aligned by it
-    pendingAlign = llvm::Align(1);
     if (curSym.empty()) {
       pendingPadding.clear();
       return;
@@ -259,12 +315,25 @@ public:
     exit(-1);
   }
 
+  // these aren't modeled; dropping one from a global would shift
+  // everything after it
   virtual void emitULEB128Value(const llvm::MCExpr *Value) override {
     checkDataInCode(".uleb128");
+    if (collectingData())
+      error(".uleb128 is not supported");
   }
 
   virtual void emitSLEB128Value(const llvm::MCExpr *Value) override {
     checkDataInCode(".sleb128");
+    if (collectingData())
+      error(".sleb128 is not supported");
+  }
+
+  virtual void emitValueToOffset(const llvm::MCExpr *Offset,
+                                 unsigned char Value,
+                                 llvm::SMLoc Loc) override {
+    if (collectingData())
+      error(".org is not supported");
   }
 
   // .fill with a size. llc doesn't emit these, and we don't model them;
@@ -326,8 +395,9 @@ public:
   virtual void changeSection(llvm::MCSection *Section,
                              uint32_t Subsection) override {
     addConstant();
-    // a .p2align applies to the section it appears in
-    pendingAlign = llvm::Align(1);
+    // we may be returning to a section we were in before, so its position
+    // isn't known
+    forgetPos();
     MCStreamer::changeSection(Section, Subsection);
   }
 
@@ -376,9 +446,9 @@ public:
                                     uint8_t FillLen = 1,
                                     unsigned MaxBytesToEmit = 0) override {
     debug() << "[emitValueToAlignment= " << Alignment.value() << "]\n";
-    // aligns the next label, if no data comes first; and pads the global
-    // being collected, if more of its data does
-    pendingAlign = Alignment;
+    // moves the position, which the next label takes its alignment from;
+    // and pads the global being collected, if more of its data follows
+    alignPos(Alignment, MaxBytesToEmit);
     if (collectingData() && !curSym.empty())
       pendingPadding.push_back({Alignment, Fill, FillLen, MaxBytesToEmit});
   }

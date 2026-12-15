@@ -107,6 +107,15 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
       if (holds_alternative<char>(data)) {
         tys.push_back(getIntTy(8));
         vals.push_back(ConstantInt::get(getIntTy(8), (uint8_t)get<char>(data)));
+      } else if (auto *run = get_if<FillRun>(&data)) {
+        auto *aty = ArrayType::get(getIntTy(8), run->count);
+        tys.push_back(aty);
+        if (run->value == 0) {
+          vals.push_back(ConstantAggregateZero::get(aty));
+        } else {
+          vector<uint8_t> bytes(run->count, (uint8_t)run->value);
+          vals.push_back(ConstantDataArray::get(Ctx, bytes));
+        }
       } else if (holds_alternative<OffsetSym>(data)) {
         auto s = get<OffsetSym>(data);
         // LLVMglobals and deferredGlobs are keyed by demangled name; a
