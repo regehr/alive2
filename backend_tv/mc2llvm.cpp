@@ -668,6 +668,17 @@ Intrinsic::ID mc2llvm::intrinsicFor(StringRef name) const {
   return Intrinsic::lookupIntrinsicID(got->second);
 }
 
+// the inliner, even for an alwaysinline callee, refuses a callee whose
+// "target-cpu" or "target-features" differ from the caller's (see
+// TargetTransformInfo::areInlineCompatible). the lifted function has
+// srcFn's, which llc's -mcpu and -mattr put there, so a helper that the
+// lifter synthesizes has to have them too, or it stays a call
+void mc2llvm::copyTargetAttrs(Function *fn) const {
+  for (auto kind : {"target-cpu", "target-features", "tune-cpu"})
+    if (srcFn->hasFnAttribute(kind))
+      fn->addFnAttr(srcFn->getFnAttribute(kind));
+}
+
 Type *mc2llvm::synthesizedSinCosType(StringRef name) const {
   if (srcFn->getParent()->getNamedValue(name))
     return nullptr;
@@ -688,6 +699,7 @@ Function *mc2llvm::createSinCos(const string &name, Type *ty) {
   auto *fn =
       Function::Create(fnTy, GlobalValue::InternalLinkage, name, LiftedModule);
   fn->addFnAttr(Attribute::AlwaysInline);
+  copyTargetAttrs(fn);
   auto *bb = BasicBlock::Create(Ctx, "", fn);
   IRBuilder<> B(bb);
   auto *x = fn->getArg(0);
@@ -730,6 +742,7 @@ Function *mc2llvm::createBFloatTrunc(const string &name, Type *ty) {
   auto *fn =
       Function::Create(fnTy, GlobalValue::InternalLinkage, name, LiftedModule);
   fn->addFnAttr(Attribute::AlwaysInline);
+  copyTargetAttrs(fn);
   fn->setMemoryEffects(MemoryEffects::none());
   auto *bb = BasicBlock::Create(Ctx, "", fn);
   IRBuilder<> B(bb);

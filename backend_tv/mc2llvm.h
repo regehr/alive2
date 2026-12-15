@@ -1064,6 +1064,8 @@ public:
   // to sincos (double) or sincosf (float), which src doesn't declare. for
   // such a name, the FP type it works on; otherwise null
   llvm::Type *synthesizedSinCosType(llvm::StringRef name) const;
+  // give a synthesized, always-inlined helper srcFn's target attributes
+  void copyTargetAttrs(llvm::Function *fn) const;
   llvm::Function *createSinCos(const std::string &name, llvm::Type *ty);
   // the backend lowers fptrunc to bfloat, where no instruction does it, to
   // a call to __truncsfbf2 (float) or __truncdfbf2 (double), which src
