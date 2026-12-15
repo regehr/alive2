@@ -86,20 +86,6 @@ by how much they matter for verifying code that `llc` actually emits.
    (`tests/riscv-tv/soundness/dead-load`). The code is shared; only RV64 was
    tested.
 
-4. **Data emitted into sections was laid out wrong.** Fixed 2026-12-13
-   (`global-align` and `global-layout` now get counterexamples):
-   - an alignment directive inside a global now emits its padding bytes,
-     or is rejected when the global's own alignment doesn't determine them
-   - globals are lifted as packed LLVM structs, so a pointer at an
-     unaligned offset stays where the assembly put it. This also makes
-     packed source globals such as `<{ i8, ptr }>` verifiable; before, they
-     failed Alive2's source/target size check.
-
-   Remaining: as a stopgap, symbolic values narrower than a pointer are rejected
-   (`global-width`). See `tests/riscv-tv/soundness/README.md`.
-   Symbolic data of the form `sym+c` and `sym-c` is now lifted with its
-   offset; any other expression is rejected.
-
 ## 1.B ABI / calling convention
 
 - **Aggregates:** struct and array arguments and returns are rejected, both in
@@ -257,33 +243,6 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
    XFAIL. The planned fix is a shared uninterpreted function for
    speculatable pure calls.
 
-Fixed (2026-12-13): **control running off the end of the function**, as
-when RV64's llc keeps `beqz a0, .LBB0_2` pointing at an empty label at the
-end for an `unreachable` block. The lifter used to reject this with
-"Assembly falls through past the end of the function". Now it lifts it as a
-call to an opaque function, `__backend_tv_fell_off_function_end`, so the
-code verifies only where the source is UB. A plain `unreachable` would be
-unsound, since the target is optimized before the comparison and the
-branch to it could be folded away; a trap would wrongly match a source
-trap (`tests/riscv-tv/branch/branch-to-*`, `fallthrough-*`). The lifter is
-shared, so AArch64 gets this too. A final conditional branch whose untaken
-path leaves the function with no block after it is still rejected with the
-old error, and so is falling out of inline asm.
-
-Fixed (2026-12-13): `unimp` (what llc emits for `llvm.trap`), `c.unimp`,
-`ebreak` and `c.ebreak` are lifted as a trap followed by `unreachable`, and
-any code after them is unreachable (`tests/riscv-tv/misc/trap*`,
-`*-then-code`, `ebreak-wrong-branch`).
-
-Fixed (2026-12-13): **the base register of a `%lo(sym)` operand was
-ignored**, so `addi a0, zero, %lo(g)` validated as returning `@g`. Now
-`lui %hi(sym)` writes a per-symbol unknown value, and every `%lo(sym)`
-user asserts that its base register holds that value. `reloc-base` now
-gets a counterexample, and `tests/riscv-tv/loads/hi-lo-*` cover a wrong
-base register, a wrong symbol, and one `%hi` shared by two `%lo`s. The
-tag ignores the offset, so a carry mismatch between `%hi(sym)` and
-`%lo(sym+c)` isn't caught.
-
 ## 2.B ABI / calling convention
 
 - **One profile and ABI:** RVA23U64 with LP64D. RV64GC, LP64/LP64F, and
@@ -401,25 +360,6 @@ probing, save-restore, CFI, kcfi) are rejected with clear errors.
    access memory through it, which faults on Linux. The RV64 lifter already
    asserts 16-byte alignment every time SP is written; doing the same here
    would fix this.
-
-Fixed (2026-12-14):
-- **Per-function `"target-features"` and `"target-cpu"` now reach the MC
-  asm parser.** llc honored them, but the lifter parsed with the default
-  features only, so any instruction from an extension (`crc32b`, `udot`,
-  CSSC, FP16, …) failed with "AsmParser failed". The lifter now builds its
-  subtarget from the same CPU and features llc used, so these get as far as
-  lifting (`tests/arm-tv/unhandled/crc-target-{features,cpu}`).
-
-Fixed (2026-12-13):
-- **SVE/scalable types no longer abort the tool.** llc used to die (exit
-  134) on `llvm.vscale` and on any scalable vector it had to lower. They
-  are now rejected before codegen with "scalable vectors and llvm.vscale
-  are not supported on AArch64" (`tests/arm-tv/unhandled/sve-*`). Unused
-  scalable arguments still get the calling convention model's message.
-- **A `brk` followed by more instructions** gave "Lifted module is broken".
-  The code after it is now lifted into an unreachable block, on the classic
-  path and (untested, since ASLP is off here) the ASLP path
-  (`tests/arm-tv/misc/brk-*`).
 
 ## 3.B ABI / calling convention
 
@@ -616,10 +556,6 @@ stores; only the IR-side type check blocks them. See also 1.B.
   - `FADDP`: fast-math float reductions
   - vector `FCVTZS`/`SCVTF`: int↔float loops
   - `FMLA` by element: saxpy
-- Fixed: the `UABAL` assertion failure (the 128-bit accumulator was read at
-  the 64-bit sources' width) that the SAD kernel hit. The old
-  `uabal v0.4s, v1.4h, v2.4h` reproducer now verifies on both targets;
-  the regression test is `tests/arm-tv/vectors/uabal/UABALv8i8_v8i16`.
 
 ## 4.F Fast-math FP reductions (both targets)
 
@@ -631,13 +567,6 @@ any order of association.
 
 ## 4.G Longer term
 
-- **RV64 checks one VLEN per run** (VLEN=128 by default; see 2.C).
-  Vectorized code works for any VLEN, and clang marks it
-  `vscale_range(2,1024)`, so it should be checked at several. This waits on
-  the multi-vscale work.
-- **AArch64 SVE isn't modeled at all**; it is rejected cleanly (3.A).
-  Generic AArch64 doesn't use it, but `-march=armv9-a` and Neoverse targets
-  do.
 - **Vector FP is expensive for the solver even outside loops:** small-vector
   `fptosi`, `sqrt`, and `fma` time out on RV64 at 30 s (1.F).
 - **A loop that calls `sqrt`** (math-errno is on by default, so llc emits
