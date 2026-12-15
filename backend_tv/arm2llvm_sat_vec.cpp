@@ -1,7 +1,6 @@
 #include "backend_tv/arm2llvm.h"
 
 #include "Target/AArch64/MCTargetDesc/AArch64MCAsmInfo.h"
-#include "llvm/ADT/DenseMap.h"
 
 using namespace lifter;
 using namespace llvm;
@@ -341,15 +340,7 @@ const SatInfo satInfos[] = {
 };
 
 const SatInfo &getSatInfo(unsigned opcode) {
-  static const DenseMap<unsigned, const SatInfo *> map = [] {
-    DenseMap<unsigned, const SatInfo *> m;
-    for (auto &info : satInfos)
-      m[info.opcode] = &info;
-    return m;
-  }();
-  auto it = map.find(opcode);
-  assert(it != map.end() && "opcode missing from satInfos");
-  return *it->second;
+  return lookupOpcode(satInfos, opcode);
 }
 
 } // namespace

@@ -14,6 +14,16 @@ const unsigned V = 100000003;
 
 namespace lifter {
 
+// the entry for opcode in a lifter's table of per-opcode facts: an array
+// of structs whose first member is `unsigned opcode`
+template <typename T, size_t N>
+const T &lookupOpcode(const T (&table)[N], unsigned opcode) {
+  for (auto &entry : table)
+    if (entry.opcode == opcode)
+      return entry;
+  llvm_unreachable("opcode missing from its lifter's table");
+}
+
 class arm2llvm final : public mc2llvm {
 public:
   arm2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
@@ -362,14 +372,6 @@ public:
   // most vector FP arithmetic, in every arrangement: 4h, 8h, 2s, 4s, 2d
   void lift_vec_fp(unsigned opcode);
   void lift_bfcvt();
-  // a vector FP opcode's name, such as FADDv8f16, FCMGTv4i16rz,
-  // FMLAv4i32_indexed or FMAXNMVv4i16v, split into its mnemonic (FADD,
-  // FCMGT, FMLA, FMAXNMV), its lane width, and its number of lanes
-  struct VecFPName {
-    llvm::StringRef mnemonic;
-    unsigned eltSize, numElts;
-  };
-  VecFPName splitVecFPName(unsigned opcode) const;
   llvm::Value *armSqrt(llvm::Value *a);
   // FPRoundInt with the rounding of FRINT<kind>, kind one of AIMNPXZ
   llvm::Value *armRoundInt(llvm::Value *v, char kind);

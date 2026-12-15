@@ -477,7 +477,78 @@ void arm2llvm::lift_ld2(unsigned opcode) {
 
   // LD2-LD4 deinterleave the loaded vector into nregs vectors, while LD1
   // with several registers fills them from consecutive memory
-  bool interleaved = !InstPrinter->getOpcodeName(opcode).starts_with("LD1");
+  bool interleaved;
+  switch (opcode) {
+  case AArch64::LD1Fourv16b:
+  case AArch64::LD1Fourv16b_POST:
+  case AArch64::LD1Fourv1d:
+  case AArch64::LD1Fourv1d_POST:
+  case AArch64::LD1Fourv2d:
+  case AArch64::LD1Fourv2d_POST:
+  case AArch64::LD1Fourv2s:
+  case AArch64::LD1Fourv2s_POST:
+  case AArch64::LD1Fourv4h:
+  case AArch64::LD1Fourv4h_POST:
+  case AArch64::LD1Fourv4s:
+  case AArch64::LD1Fourv4s_POST:
+  case AArch64::LD1Fourv8b:
+  case AArch64::LD1Fourv8b_POST:
+  case AArch64::LD1Fourv8h:
+  case AArch64::LD1Fourv8h_POST:
+  case AArch64::LD1Onev16b:
+  case AArch64::LD1Onev16b_POST:
+  case AArch64::LD1Onev1d:
+  case AArch64::LD1Onev1d_POST:
+  case AArch64::LD1Onev2d:
+  case AArch64::LD1Onev2d_POST:
+  case AArch64::LD1Onev2s:
+  case AArch64::LD1Onev2s_POST:
+  case AArch64::LD1Onev4h:
+  case AArch64::LD1Onev4h_POST:
+  case AArch64::LD1Onev4s:
+  case AArch64::LD1Onev4s_POST:
+  case AArch64::LD1Onev8b:
+  case AArch64::LD1Onev8b_POST:
+  case AArch64::LD1Onev8h:
+  case AArch64::LD1Onev8h_POST:
+  case AArch64::LD1Threev16b:
+  case AArch64::LD1Threev16b_POST:
+  case AArch64::LD1Threev1d:
+  case AArch64::LD1Threev1d_POST:
+  case AArch64::LD1Threev2d:
+  case AArch64::LD1Threev2d_POST:
+  case AArch64::LD1Threev2s:
+  case AArch64::LD1Threev2s_POST:
+  case AArch64::LD1Threev4h:
+  case AArch64::LD1Threev4h_POST:
+  case AArch64::LD1Threev4s:
+  case AArch64::LD1Threev4s_POST:
+  case AArch64::LD1Threev8b:
+  case AArch64::LD1Threev8b_POST:
+  case AArch64::LD1Threev8h:
+  case AArch64::LD1Threev8h_POST:
+  case AArch64::LD1Twov16b:
+  case AArch64::LD1Twov16b_POST:
+  case AArch64::LD1Twov1d:
+  case AArch64::LD1Twov1d_POST:
+  case AArch64::LD1Twov2d:
+  case AArch64::LD1Twov2d_POST:
+  case AArch64::LD1Twov2s:
+  case AArch64::LD1Twov2s_POST:
+  case AArch64::LD1Twov4h:
+  case AArch64::LD1Twov4h_POST:
+  case AArch64::LD1Twov4s:
+  case AArch64::LD1Twov4s_POST:
+  case AArch64::LD1Twov8b:
+  case AArch64::LD1Twov8b_POST:
+  case AArch64::LD1Twov8h:
+  case AArch64::LD1Twov8h_POST:
+    interleaved = false;
+    break;
+  default:
+    interleaved = true;
+    break;
+  }
   vector<int> mask(numElts);
   Value *res;
 

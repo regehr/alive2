@@ -353,77 +353,132 @@ Value *arm2llvm::createArmFPMinMax(Value *a, Value *b, bool isMin, bool isNum) {
   return createSelect(anyNaN, quieted, num);
 }
 
+namespace {
+
+// FMIN, FMAX, FMINNM, FMAXNM. isNum selects the NM forms (FPMinNum,
+// FPMaxNum). the scalar forms (Hrr, Srr, Drr) read FP registers
+struct FMinMaxInfo {
+  unsigned opcode;
+  bool isMin;
+  bool isNum;
+  bool scalar;
+  unsigned eltSize;
+  unsigned numElts;
+};
+
+const FMinMaxInfo fminmaxInfos[] = {
+    {AArch64::FMINHrr, true, false, true, 16, 1},
+    {AArch64::FMINSrr, true, false, true, 32, 1},
+    {AArch64::FMINDrr, true, false, true, 64, 1},
+    {AArch64::FMINv4f16, true, false, false, 16, 4},
+    {AArch64::FMINv8f16, true, false, false, 16, 8},
+    {AArch64::FMINv2f32, true, false, false, 32, 2},
+    {AArch64::FMINv4f32, true, false, false, 32, 4},
+    {AArch64::FMINv2f64, true, false, false, 64, 2},
+    {AArch64::FMAXHrr, false, false, true, 16, 1},
+    {AArch64::FMAXSrr, false, false, true, 32, 1},
+    {AArch64::FMAXDrr, false, false, true, 64, 1},
+    {AArch64::FMAXv4f16, false, false, false, 16, 4},
+    {AArch64::FMAXv8f16, false, false, false, 16, 8},
+    {AArch64::FMAXv2f32, false, false, false, 32, 2},
+    {AArch64::FMAXv4f32, false, false, false, 32, 4},
+    {AArch64::FMAXv2f64, false, false, false, 64, 2},
+    {AArch64::FMINNMHrr, true, true, true, 16, 1},
+    {AArch64::FMINNMSrr, true, true, true, 32, 1},
+    {AArch64::FMINNMDrr, true, true, true, 64, 1},
+    {AArch64::FMINNMv4f16, true, true, false, 16, 4},
+    {AArch64::FMINNMv8f16, true, true, false, 16, 8},
+    {AArch64::FMINNMv2f32, true, true, false, 32, 2},
+    {AArch64::FMINNMv4f32, true, true, false, 32, 4},
+    {AArch64::FMINNMv2f64, true, true, false, 64, 2},
+    {AArch64::FMAXNMHrr, false, true, true, 16, 1},
+    {AArch64::FMAXNMSrr, false, true, true, 32, 1},
+    {AArch64::FMAXNMDrr, false, true, true, 64, 1},
+    {AArch64::FMAXNMv4f16, false, true, false, 16, 4},
+    {AArch64::FMAXNMv8f16, false, true, false, 16, 8},
+    {AArch64::FMAXNMv2f32, false, true, false, 32, 2},
+    {AArch64::FMAXNMv4f32, false, true, false, 32, 4},
+    {AArch64::FMAXNMv2f64, false, true, false, 64, 2},
+};
+
+enum class PairwiseKind {
+  Vector,     // FMINP etc: lane e combines lanes 2e and 2e+1 of Vm:Vn
+  ScalarPair, // FMINP etc, scalar: combines the source's two lanes
+  Across,     // FMINV etc: reduces all the source's lanes
+};
+
+// numElts is the lane count of each source
+struct FMinMaxPairwiseInfo {
+  unsigned opcode;
+  bool isMin;
+  bool isNum;
+  PairwiseKind kind;
+  unsigned eltSize;
+  unsigned numElts;
+};
+
+const FMinMaxPairwiseInfo fminmaxPairwiseInfos[] = {
+    {AArch64::FMINPv4f16, true, false, PairwiseKind::Vector, 16, 4},
+    {AArch64::FMINPv8f16, true, false, PairwiseKind::Vector, 16, 8},
+    {AArch64::FMINPv2f32, true, false, PairwiseKind::Vector, 32, 2},
+    {AArch64::FMINPv4f32, true, false, PairwiseKind::Vector, 32, 4},
+    {AArch64::FMINPv2f64, true, false, PairwiseKind::Vector, 64, 2},
+    {AArch64::FMINPv2i16p, true, false, PairwiseKind::ScalarPair, 16, 2},
+    {AArch64::FMINPv2i32p, true, false, PairwiseKind::ScalarPair, 32, 2},
+    {AArch64::FMINPv2i64p, true, false, PairwiseKind::ScalarPair, 64, 2},
+    {AArch64::FMINVv4i16v, true, false, PairwiseKind::Across, 16, 4},
+    {AArch64::FMINVv8i16v, true, false, PairwiseKind::Across, 16, 8},
+    {AArch64::FMINVv4i32v, true, false, PairwiseKind::Across, 32, 4},
+    {AArch64::FMAXPv4f16, false, false, PairwiseKind::Vector, 16, 4},
+    {AArch64::FMAXPv8f16, false, false, PairwiseKind::Vector, 16, 8},
+    {AArch64::FMAXPv2f32, false, false, PairwiseKind::Vector, 32, 2},
+    {AArch64::FMAXPv4f32, false, false, PairwiseKind::Vector, 32, 4},
+    {AArch64::FMAXPv2f64, false, false, PairwiseKind::Vector, 64, 2},
+    {AArch64::FMAXPv2i16p, false, false, PairwiseKind::ScalarPair, 16, 2},
+    {AArch64::FMAXPv2i32p, false, false, PairwiseKind::ScalarPair, 32, 2},
+    {AArch64::FMAXPv2i64p, false, false, PairwiseKind::ScalarPair, 64, 2},
+    {AArch64::FMAXVv4i16v, false, false, PairwiseKind::Across, 16, 4},
+    {AArch64::FMAXVv8i16v, false, false, PairwiseKind::Across, 16, 8},
+    {AArch64::FMAXVv4i32v, false, false, PairwiseKind::Across, 32, 4},
+    {AArch64::FMINNMPv4f16, true, true, PairwiseKind::Vector, 16, 4},
+    {AArch64::FMINNMPv8f16, true, true, PairwiseKind::Vector, 16, 8},
+    {AArch64::FMINNMPv2f32, true, true, PairwiseKind::Vector, 32, 2},
+    {AArch64::FMINNMPv4f32, true, true, PairwiseKind::Vector, 32, 4},
+    {AArch64::FMINNMPv2f64, true, true, PairwiseKind::Vector, 64, 2},
+    {AArch64::FMINNMPv2i16p, true, true, PairwiseKind::ScalarPair, 16, 2},
+    {AArch64::FMINNMPv2i32p, true, true, PairwiseKind::ScalarPair, 32, 2},
+    {AArch64::FMINNMPv2i64p, true, true, PairwiseKind::ScalarPair, 64, 2},
+    {AArch64::FMINNMVv4i16v, true, true, PairwiseKind::Across, 16, 4},
+    {AArch64::FMINNMVv8i16v, true, true, PairwiseKind::Across, 16, 8},
+    {AArch64::FMINNMVv4i32v, true, true, PairwiseKind::Across, 32, 4},
+    {AArch64::FMAXNMPv4f16, false, true, PairwiseKind::Vector, 16, 4},
+    {AArch64::FMAXNMPv8f16, false, true, PairwiseKind::Vector, 16, 8},
+    {AArch64::FMAXNMPv2f32, false, true, PairwiseKind::Vector, 32, 2},
+    {AArch64::FMAXNMPv4f32, false, true, PairwiseKind::Vector, 32, 4},
+    {AArch64::FMAXNMPv2f64, false, true, PairwiseKind::Vector, 64, 2},
+    {AArch64::FMAXNMPv2i16p, false, true, PairwiseKind::ScalarPair, 16, 2},
+    {AArch64::FMAXNMPv2i32p, false, true, PairwiseKind::ScalarPair, 32, 2},
+    {AArch64::FMAXNMPv2i64p, false, true, PairwiseKind::ScalarPair, 64, 2},
+    {AArch64::FMAXNMVv4i16v, false, true, PairwiseKind::Across, 16, 4},
+    {AArch64::FMAXNMVv8i16v, false, true, PairwiseKind::Across, 16, 8},
+    {AArch64::FMAXNMVv4i32v, false, true, PairwiseKind::Across, 32, 4},
+};
+
+} // namespace
+
 void arm2llvm::lift_fminmax(unsigned opcode) {
-  bool isMin, isNum;
-  switch (opcode) {
-  case AArch64::FMINHrr:
-  case AArch64::FMINSrr:
-  case AArch64::FMINDrr:
-  case AArch64::FMINv4f16:
-  case AArch64::FMINv8f16:
-  case AArch64::FMINv2f32:
-  case AArch64::FMINv4f32:
-  case AArch64::FMINv2f64:
-    isMin = true;
-    isNum = false;
-    break;
-  case AArch64::FMAXHrr:
-  case AArch64::FMAXSrr:
-  case AArch64::FMAXDrr:
-  case AArch64::FMAXv4f16:
-  case AArch64::FMAXv8f16:
-  case AArch64::FMAXv2f32:
-  case AArch64::FMAXv4f32:
-  case AArch64::FMAXv2f64:
-    isMin = false;
-    isNum = false;
-    break;
-  case AArch64::FMINNMHrr:
-  case AArch64::FMINNMSrr:
-  case AArch64::FMINNMDrr:
-  case AArch64::FMINNMv4f16:
-  case AArch64::FMINNMv8f16:
-  case AArch64::FMINNMv2f32:
-  case AArch64::FMINNMv4f32:
-  case AArch64::FMINNMv2f64:
-    isMin = true;
-    isNum = true;
-    break;
-  case AArch64::FMAXNMHrr:
-  case AArch64::FMAXNMSrr:
-  case AArch64::FMAXNMDrr:
-  case AArch64::FMAXNMv4f16:
-  case AArch64::FMAXNMv8f16:
-  case AArch64::FMAXNMv2f32:
-  case AArch64::FMAXNMv4f32:
-  case AArch64::FMAXNMv2f64:
-    isMin = false;
-    isNum = true;
-    break;
-  default:
-    assert(false);
-  }
-
-  // the scalar forms end in Hrr, Srr, or Drr
-  int eltSize = -1, numElts = -1;
-  if (!MCII->getName(opcode).ends_with("rr")) {
-    auto shape = splitVecFPName(opcode);
-    eltSize = shape.eltSize;
-    numElts = shape.numElts;
-  }
-
+  auto &info = lookupOpcode(fminmaxInfos, opcode);
   Value *a, *b;
-  if (numElts == -1) {
+  if (info.scalar) {
     a = readFromFPOperand(1);
     b = readFromFPOperand(2);
   } else {
-    a = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
-                           /*isFP=*/true);
-    b = readFromVecOperand(2, eltSize, numElts, /*isUpperHalf=*/false,
-                           /*isFP=*/true);
+    a = readFromVecOperand(1, info.eltSize, info.numElts,
+                           /*isUpperHalf=*/false, /*isFP=*/true);
+    b = readFromVecOperand(2, info.eltSize, info.numElts,
+                           /*isUpperHalf=*/false, /*isFP=*/true);
   }
-
-  updateOutputReg(createArmFPMinMax(a, b, isMin, isNum));
+  updateOutputReg(createArmFPMinMax(a, b, info.isMin, info.isNum));
 }
 
 // Pairwise and across-vector forms of FMIN, FMAX, FMINNM, and FMAXNM. These
@@ -431,67 +486,9 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
 // instructions, so they use createArmFPMinMax too, and keep the operand order
 // of the Arm pseudocode, which determines which NaN is returned.
 void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
-  bool isMin, isNum;
-  switch (opcode) {
-  case AArch64::FMINPv4f16:
-  case AArch64::FMINPv8f16:
-  case AArch64::FMINPv2f32:
-  case AArch64::FMINPv4f32:
-  case AArch64::FMINPv2f64:
-  case AArch64::FMINPv2i16p:
-  case AArch64::FMINPv2i32p:
-  case AArch64::FMINPv2i64p:
-  case AArch64::FMINVv4i16v:
-  case AArch64::FMINVv8i16v:
-  case AArch64::FMINVv4i32v:
-    isMin = true;
-    isNum = false;
-    break;
-  case AArch64::FMAXPv4f16:
-  case AArch64::FMAXPv8f16:
-  case AArch64::FMAXPv2f32:
-  case AArch64::FMAXPv4f32:
-  case AArch64::FMAXPv2f64:
-  case AArch64::FMAXPv2i16p:
-  case AArch64::FMAXPv2i32p:
-  case AArch64::FMAXPv2i64p:
-  case AArch64::FMAXVv4i16v:
-  case AArch64::FMAXVv8i16v:
-  case AArch64::FMAXVv4i32v:
-    isMin = false;
-    isNum = false;
-    break;
-  case AArch64::FMINNMPv4f16:
-  case AArch64::FMINNMPv8f16:
-  case AArch64::FMINNMPv2f32:
-  case AArch64::FMINNMPv4f32:
-  case AArch64::FMINNMPv2f64:
-  case AArch64::FMINNMPv2i16p:
-  case AArch64::FMINNMPv2i32p:
-  case AArch64::FMINNMPv2i64p:
-  case AArch64::FMINNMVv4i16v:
-  case AArch64::FMINNMVv8i16v:
-  case AArch64::FMINNMVv4i32v:
-    isMin = true;
-    isNum = true;
-    break;
-  case AArch64::FMAXNMPv4f16:
-  case AArch64::FMAXNMPv8f16:
-  case AArch64::FMAXNMPv2f32:
-  case AArch64::FMAXNMPv4f32:
-  case AArch64::FMAXNMPv2f64:
-  case AArch64::FMAXNMPv2i16p:
-  case AArch64::FMAXNMPv2i32p:
-  case AArch64::FMAXNMPv2i64p:
-  case AArch64::FMAXNMVv4i16v:
-  case AArch64::FMAXNMVv8i16v:
-  case AArch64::FMAXNMVv4i32v:
-    isMin = false;
-    isNum = true;
-    break;
-  default:
-    assert(false);
-  }
+  auto &info = lookupOpcode(fminmaxPairwiseInfos, opcode);
+  bool isMin = info.isMin, isNum = info.isNum;
+  unsigned eltSize = info.eltSize, numElts = info.numElts;
 
   // the even-numbered and odd-numbered lanes of a vector of n lanes
   auto evens = [&](Value *v, Value *w, unsigned n) {
@@ -507,88 +504,30 @@ void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
     return w ? createShuffleVector(v, w, mask) : createShuffleVector(v, mask);
   };
 
-  switch (opcode) {
-  // vector pairwise: concatenate Vm:Vn, then lane e of the result combines
-  // lanes 2e and 2e+1 of the concatenation
-  case AArch64::FMINPv4f16:
-  case AArch64::FMINPv8f16:
-  case AArch64::FMINPv2f32:
-  case AArch64::FMINPv4f32:
-  case AArch64::FMINPv2f64:
-  case AArch64::FMAXPv4f16:
-  case AArch64::FMAXPv8f16:
-  case AArch64::FMAXPv2f32:
-  case AArch64::FMAXPv4f32:
-  case AArch64::FMAXPv2f64:
-  case AArch64::FMINNMPv4f16:
-  case AArch64::FMINNMPv8f16:
-  case AArch64::FMINNMPv2f32:
-  case AArch64::FMINNMPv4f32:
-  case AArch64::FMINNMPv2f64:
-  case AArch64::FMAXNMPv4f16:
-  case AArch64::FMAXNMPv8f16:
-  case AArch64::FMAXNMPv2f32:
-  case AArch64::FMAXNMPv4f32:
-  case AArch64::FMAXNMPv2f64: {
-    auto [mnemonic, eltSize, numElts] = splitVecFPName(opcode);
-    auto a = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
+  Value *v = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
                                 /*isFP=*/true);
+  switch (info.kind) {
+  case PairwiseKind::Vector: {
     auto b = readFromVecOperand(2, eltSize, numElts, /*isUpperHalf=*/false,
                                 /*isFP=*/true);
-    auto res = createArmFPMinMax(evens(a, b, 2 * numElts),
-                                 odds(a, b, 2 * numElts), isMin, isNum);
-    updateOutputReg(res);
+    updateOutputReg(createArmFPMinMax(evens(v, b, 2 * numElts),
+                                      odds(v, b, 2 * numElts), isMin, isNum));
     break;
   }
-
-  // scalar pairwise: combine the two lanes of the source
-  case AArch64::FMINPv2i16p:
-  case AArch64::FMINPv2i32p:
-  case AArch64::FMAXPv2i16p:
-  case AArch64::FMAXPv2i32p:
-  case AArch64::FMINNMPv2i16p:
-  case AArch64::FMINNMPv2i32p:
-  case AArch64::FMAXNMPv2i16p:
-  case AArch64::FMAXNMPv2i32p:
-  case AArch64::FMINPv2i64p:
-  case AArch64::FMAXPv2i64p:
-  case AArch64::FMINNMPv2i64p:
-  case AArch64::FMAXNMPv2i64p: {
-    auto v = readFromVecOperand(1, splitVecFPName(opcode).eltSize, 2,
-                                /*isUpperHalf=*/false, /*isFP=*/true);
-    auto res = createArmFPMinMax(createExtractElement(v, 0),
-                                 createExtractElement(v, 1), isMin, isNum);
-    updateOutputReg(res);
+  case PairwiseKind::ScalarPair:
+    updateOutputReg(createArmFPMinMax(createExtractElement(v, 0),
+                                      createExtractElement(v, 1), isMin,
+                                      isNum));
     break;
-  }
-
-  // across vector: FPReduce splits the vector into halves, reduces each, and
-  // combines them as op(lo, hi); for a power-of-two number of lanes, that is
-  // the same as repeatedly combining adjacent lanes, lower lane first
-  case AArch64::FMINVv4i16v:
-  case AArch64::FMINVv8i16v:
-  case AArch64::FMINVv4i32v:
-  case AArch64::FMAXVv4i16v:
-  case AArch64::FMAXVv8i16v:
-  case AArch64::FMAXVv4i32v:
-  case AArch64::FMINNMVv4i16v:
-  case AArch64::FMINNMVv8i16v:
-  case AArch64::FMINNMVv4i32v:
-  case AArch64::FMAXNMVv4i16v:
-  case AArch64::FMAXNMVv8i16v:
-  case AArch64::FMAXNMVv4i32v: {
-    auto [mnemonic, eltSize, numElts] = splitVecFPName(opcode);
-    Value *v = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
-                                  /*isFP=*/true);
+  // FPReduce splits the vector into halves, reduces each, and combines them
+  // as op(lo, hi); for a power-of-two number of lanes, that is the same as
+  // repeatedly combining adjacent lanes, lower lane first
+  case PairwiseKind::Across:
     for (; numElts > 1; numElts /= 2)
       v = createArmFPMinMax(evens(v, nullptr, numElts),
                             odds(v, nullptr, numElts), isMin, isNum);
     updateOutputReg(createExtractElement(v, 0));
     break;
-  }
-
-  default:
-    assert(false);
   }
 }
 

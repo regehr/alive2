@@ -460,7 +460,78 @@ void arm2llvm::lift_str_5(unsigned opcode) {
 
   // ST2-ST4 interleave the nregs vectors in memory, while ST1 with several
   // registers stores them one after another
-  bool interleaved = !InstPrinter->getOpcodeName(opcode).starts_with("ST1");
+  bool interleaved;
+  switch (opcode) {
+  case AArch64::ST1Fourv16b:
+  case AArch64::ST1Fourv16b_POST:
+  case AArch64::ST1Fourv1d:
+  case AArch64::ST1Fourv1d_POST:
+  case AArch64::ST1Fourv2d:
+  case AArch64::ST1Fourv2d_POST:
+  case AArch64::ST1Fourv2s:
+  case AArch64::ST1Fourv2s_POST:
+  case AArch64::ST1Fourv4h:
+  case AArch64::ST1Fourv4h_POST:
+  case AArch64::ST1Fourv4s:
+  case AArch64::ST1Fourv4s_POST:
+  case AArch64::ST1Fourv8b:
+  case AArch64::ST1Fourv8b_POST:
+  case AArch64::ST1Fourv8h:
+  case AArch64::ST1Fourv8h_POST:
+  case AArch64::ST1Onev16b:
+  case AArch64::ST1Onev16b_POST:
+  case AArch64::ST1Onev1d:
+  case AArch64::ST1Onev1d_POST:
+  case AArch64::ST1Onev2d:
+  case AArch64::ST1Onev2d_POST:
+  case AArch64::ST1Onev2s:
+  case AArch64::ST1Onev2s_POST:
+  case AArch64::ST1Onev4h:
+  case AArch64::ST1Onev4h_POST:
+  case AArch64::ST1Onev4s:
+  case AArch64::ST1Onev4s_POST:
+  case AArch64::ST1Onev8b:
+  case AArch64::ST1Onev8b_POST:
+  case AArch64::ST1Onev8h:
+  case AArch64::ST1Onev8h_POST:
+  case AArch64::ST1Threev16b:
+  case AArch64::ST1Threev16b_POST:
+  case AArch64::ST1Threev1d:
+  case AArch64::ST1Threev1d_POST:
+  case AArch64::ST1Threev2d:
+  case AArch64::ST1Threev2d_POST:
+  case AArch64::ST1Threev2s:
+  case AArch64::ST1Threev2s_POST:
+  case AArch64::ST1Threev4h:
+  case AArch64::ST1Threev4h_POST:
+  case AArch64::ST1Threev4s:
+  case AArch64::ST1Threev4s_POST:
+  case AArch64::ST1Threev8b:
+  case AArch64::ST1Threev8b_POST:
+  case AArch64::ST1Threev8h:
+  case AArch64::ST1Threev8h_POST:
+  case AArch64::ST1Twov16b:
+  case AArch64::ST1Twov16b_POST:
+  case AArch64::ST1Twov1d:
+  case AArch64::ST1Twov1d_POST:
+  case AArch64::ST1Twov2d:
+  case AArch64::ST1Twov2d_POST:
+  case AArch64::ST1Twov2s:
+  case AArch64::ST1Twov2s_POST:
+  case AArch64::ST1Twov4h:
+  case AArch64::ST1Twov4h_POST:
+  case AArch64::ST1Twov4s:
+  case AArch64::ST1Twov4s_POST:
+  case AArch64::ST1Twov8b:
+  case AArch64::ST1Twov8b_POST:
+  case AArch64::ST1Twov8h:
+  case AArch64::ST1Twov8h_POST:
+    interleaved = false;
+    break;
+  default:
+    interleaved = true;
+    break;
+  }
   vector<int> mask(nregs * numElts);
 
   Value *valueToStore = getUndefVec(nregs, numElts * eltSize);
