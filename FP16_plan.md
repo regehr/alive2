@@ -22,6 +22,8 @@ backend-tv.
   returns, calls, loads, stores, lane moves, conversions, and inline asm).
   Vector arithmetic is promoted to f32 lanes and usually times out at 4
   lanes; vector `fdiv` needs `FDIVv4f32`, which isn't lifted.
+  With `+fullfp16`, the scalar `H` forms are lifted natively (2026-12-14),
+  which verifies quickly; the `v4f16`/`v8f16` forms are next.
 - **Done (2026-12-14):** per-function `"target-cpu"`/`"target-features"`
   now reach the MC asm parser (the old GAPS 3.A.1), so `+fullfp16` and
   `+bf16` code parses on AArch64.
@@ -123,9 +125,15 @@ What llc emits for some small samples:
       argument for 16-bit lanes.
 - [x] Inline asm: allow 16-bit FP with the `w` constraint (and `r`).
       Done 2026-12-14 (`tests/arm-tv/inline-asm/{half,bfloat}-*`).
-- [ ] Decide how to model FPCR.FZ16, and FPCR.AH if any BF16 instruction
-      depends on it. Probably assume the defaults, as is already done for
-      rounding (RNE).
+- [x] Decide how to model FPCR.FZ16, and FPCR.AH if any BF16 instruction
+      depends on it. Decided 2026-12-14: assume FPCR is all defaults (RNE;
+      FZ, FZ16, DN, AH clear), and reject code that could break that:
+      `MSR`/`MRS` FPCR (already rejected; now tested), RV64 `frm`/`fflags`/
+      `fcsr` accesses (already rejected; now tested), constrained intrinsics
+      other than `round.tonearest` (already rejected), and, new, a
+      `denormal_fpenv` other than IEEE (`mc2llvm::checkSupport`). Tests in
+      `tests/{arm,riscv}-tv/fp-env`. Re-check AH when lifting BF16
+      instructions, since BFCVT and friends depend on it in newer specs.
 - [ ] Check the AArch64 NaN-propagation and default-NaN handling at 16 bits.
   - Done 2026-12-14 for FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT, FCVT and FCVTXN,
     at every width: `armProcessNaNs`, `armDefaultNaN`, `armConvertNaN`
@@ -133,9 +141,16 @@ What llc emits for some small samples:
     FPCR.DN/AH/AHP/FZ/FZ16 clear. Lifting to plain LLVM FP operations gave
     nondeterministic NaNs and false alarms (`tests/arm-tv/bfloat/fadd`).
   - Vector FCVTL/FCVTN/FCVTXN use the same helpers (2026-12-14).
-  - Still LLVM-style NaNs: the FMADD family (`FPMulAdd`: the addend is
-    checked first, and 0 * inf + qNaN gives the default NaN), FRINT*,
-    and all vector FP arithmetic.
+  - Done 2026-12-14 for the FMADD family and by-element FMLA/FMLS
+    (`armMulAdd`, from `FPMulAdd`: the addend is checked first, and 0 * inf
+    + qNaN gives the default NaN), FRINT* (`FPRoundInt`: FPProcessNaN), and
+    by-element FMUL. The NaN-rule tests are asm-input tests with constant
+    inputs (`tests/arm-tv/fullfp16/f*nan*`, `fp/fmadd-s-*`,
+    `fp/frintx/frintx-s-snan`).
+  - Still LLVM-style NaNs: all vector FP arithmetic.
+  - The ASL used is ASLp's copy of the v8.6 (2019-12) spec, in the nix
+    store (`.../share/asli/mra_tools/arch/arch.asl`); the paths in AGENTS.md
+    don't exist on this Linux machine.
 
 ### RV64
 
@@ -177,8 +192,10 @@ What llc emits for some small samples:
 
 ### AArch64 `+fullfp16`
 
-- [ ] H forms of the scalar FP instructions. Most lifters already work at
-      any width, so this is mostly adding `...Hrr`/`...Hr` cases:
+- [x] H forms of the scalar FP instructions. Done 2026-12-14
+      (`tests/arm-tv/fullfp16`): every probe verifies in seconds, unlike
+      the promoted forms at default features. `FCCMPE{S,D}rr` were missing
+      too and were added.
   - arithmetic: `FADD`, `FSUB`, `FMUL`, `FDIV`, `FMADD`/`FMSUB`, `FNM*`,
     `FABS`, `FNEG`, `FSQRT`
   - compare and select: `FCMP`, `FCCMP`, `FCSEL`

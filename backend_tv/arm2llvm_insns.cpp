@@ -147,6 +147,7 @@ void arm2llvm::lift(MCInst &I) {
 
   case AArch64::FCSELDrrr:
   case AArch64::FCSELSrrr:
+  case AArch64::FCSELHrrr:
   case AArch64::CSELWr:
   case AArch64::CSELXr:
     lift_csel();
@@ -759,6 +760,7 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FNEGSr:
+  case AArch64::FNEGHr:
   case AArch64::FNEGDr:
     lift_fneg();
     break;
@@ -927,6 +929,13 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FRINTXSr:
+  case AArch64::FRINTXHr:
+  case AArch64::FRINTAHr:
+  case AArch64::FRINTMHr:
+  case AArch64::FRINTPHr:
+  case AArch64::FRINTZHr:
+  case AArch64::FRINTNHr:
+  case AArch64::FRINTIHr:
   case AArch64::FRINTXDr:
   case AArch64::FRINTASr:
   case AArch64::FRINTADr:
@@ -991,6 +1000,7 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FMOVWSr:
   case AArch64::FMOVXDr:
   case AArch64::FMOVDr:
+  case AArch64::FMOVHr:
   case AArch64::FMOVSr:
     lift_fmov_1();
     break;
@@ -1003,6 +1013,7 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FMOVSi:
+  case AArch64::FMOVHi:
   case AArch64::FMOVDi:
     lift_fmov_2(opcode);
     break;
@@ -1014,11 +1025,16 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FABSSr:
+  case AArch64::FABSHr:
   case AArch64::FABSDr:
     lift_fabs();
     break;
 
   case AArch64::FMINSrr:
+  case AArch64::FMINHrr:
+  case AArch64::FMINNMHrr:
+  case AArch64::FMAXHrr:
+  case AArch64::FMAXNMHrr:
   case AArch64::FMINNMSrr:
   case AArch64::FMAXSrr:
   case AArch64::FMAXNMSrr:
@@ -1069,6 +1085,11 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FMULSrr:
+  case AArch64::FMULHrr:
+  case AArch64::FNMULHrr:
+  case AArch64::FDIVHrr:
+  case AArch64::FADDHrr:
+  case AArch64::FSUBHrr:
   case AArch64::FMULDrr:
   case AArch64::FNMULSrr:
   case AArch64::FNMULDrr:
@@ -1094,6 +1115,10 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FMADDSrrr:
+  case AArch64::FMADDHrrr:
+  case AArch64::FMSUBHrrr:
+  case AArch64::FNMADDHrrr:
+  case AArch64::FNMSUBHrrr:
   case AArch64::FMADDDrrr:
   case AArch64::FMSUBSrrr:
   case AArch64::FMSUBDrrr:
@@ -1105,6 +1130,7 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FSQRTSr:
+  case AArch64::FSQRTHr:
   case AArch64::FSQRTDr:
     lift_fsqrt();
     break;
@@ -1122,6 +1148,10 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FCMPSri:
+  case AArch64::FCMPHri:
+  case AArch64::FCMPEHri:
+  case AArch64::FCMPHrr:
+  case AArch64::FCMPEHrr:
   case AArch64::FCMPDri:
   case AArch64::FCMPESri:
   case AArch64::FCMPEDri:
@@ -1133,6 +1163,10 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::FCCMPSrr:
+  case AArch64::FCCMPHrr:
+  case AArch64::FCCMPEHrr:
+  case AArch64::FCCMPESrr:
+  case AArch64::FCCMPEDrr:
   case AArch64::FCCMPDrr:
     lift_fccmp();
     break;

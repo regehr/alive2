@@ -1496,6 +1496,22 @@ static string typeToString(Type *ty) {
 
 void mc2llvm::checkSupport(Function *srcFn) {
   checkCallingConv(srcFn->getCallingConv());
+
+  // the lifters assume the default floating-point environment: subnormals
+  // are kept (AArch64 FPCR.FZ and FPCR.FZ16 clear; RV64 has no flushing at
+  // all). a function that says it runs with subnormals flushed, or with an
+  // unknown ("dynamic") mode, would be checked against a machine other than
+  // the one it is meant to run on, so reject it. the rounding mode needs no
+  // check here: constrained intrinsics with a mode other than
+  // round.tonearest are rejected in the source, and the code that would
+  // change the mode at run time (MSR FPCR, a write to frm or fcsr) is
+  // rejected by the lifters
+  if (srcFn->getDenormalFPEnv() !=
+      DenormalFPEnv{DenormalMode::getIEEE(), DenormalMode::getIEEE()}) {
+    *out << "\nERROR: only the IEEE denormal mode is supported (the lifter "
+            "assumes subnormals are not flushed)\n\n";
+    exit(-1);
+  }
   checkCodegenSupport(srcFn);
   if (srcFn->getLinkage() ==
       GlobalValue::LinkageTypes::AvailableExternallyLinkage) {

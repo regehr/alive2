@@ -182,9 +182,17 @@ split into those two before comparison.
 ## 1.F Other modeling gaps
 
 - **FP environment** isn't modeled. The lifters assume the default rounding
-  mode (RV64 treats `rm=dyn` as RNE) and ignore exception flags. On AArch64
-  this covers FPCR/FPSR, including QC saturation updates. RV64 allocates
-  an `FCSR`, but no instruction can reach it (see 2.D).
+  mode (RV64 treats `rm=dyn` as RNE), keep subnormals (AArch64 FPCR.FZ and
+  FZ16 clear), assume FPCR.DN and AH are clear, and ignore exception flags. On
+  AArch64 this covers FPCR/FPSR, including QC saturation updates. RV64
+  allocates an `FCSR`, but no instruction can reach it (see 2.D). Code that
+  would break these assumptions is rejected (2026-12-14,
+  `tests/{arm,riscv}-tv/fp-env`): `MSR`/`MRS` of FPCR (so
+  `llvm.set/get.rounding` and inline asm), any write or read of
+  `frm`/`fflags`/`fcsr`, constrained intrinsics with a rounding mode other
+  than `round.tonearest`, and a `denormal_fpenv` other than IEEE (including
+  `dynamic`, and a non-IEEE mode for `float` only). `fpexcept.strict` is
+  accepted, but its exception flags aren't checked.
 - **Jump tables** are rejected, so a dense switch can't be verified.
   - AArch64 needs 13 or more dense cases at generic to get a table, and
     the error is "unsupported relocatable expression emitted into section
@@ -418,11 +426,14 @@ Fixed (2026-12-13):
   as 4- and 8-element vectors (arguments, returns, calls, loads, stores, lane
   moves, and inline asm with `r` or `w`). Vector arithmetic on them is
   promoted to f32 lanes, and 4 lanes is usually too slow for the solver.
-  Scalar FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT, FCVT, FCVTXN, vector
-  FCVTL/FCVTN/FCVTXN and FMIN/FMAX return exactly the NaN the Arm pseudocode
-  does (FPCR.DN/AH/FZ clear); the FMADD family, FRINT*, and vector FP
-  arithmetic still return LLVM's nondeterministic NaNs, which can cause false
-  alarms.
+  Scalar FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT, FCVT, FCVTXN, the FMADD family,
+  FRINT*, by-element FMLA/FMLS/FMUL, vector FCVTL/FCVTN/FCVTXN and
+  FMIN/FMAX return exactly the NaN the Arm pseudocode does (FPCR.DN/AH/FZ
+  clear); vector FP arithmetic still returns LLVM's nondeterministic NaNs,
+  which can cause false alarms. With `+fullfp16`, every scalar `H` form of
+  those instructions, plus FABS, FNEG, FCMP/FCMPE, FCCMP/FCCMPE, FCSEL,
+  FMIN/FMAX(NM), FMOV (register and immediate), is lifted (2026-12-14,
+  `tests/arm-tv/fullfp16`); `v4f16`/`v8f16` forms are not.
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
 - **Other platforms:** because of the hard-coded target (1.B), Darwin's ABI
@@ -486,8 +497,8 @@ Other:
 
 LSE (`CAS`/`SWP`/`LDADD`…), RCPC `LDAPR`, CRC32, CSSC (`ABS/CNT/CTZ/SMAX/UMIN`
 scalar), dotprod (`SDOT/UDOT/USDOT`), v8.1 `SQRDMLAH/SQRDMLSH`, FlagM
-(`RMIF/SETF/CFINV`), `FRINT32/64`, FP16 arithmetic (every `H`/`v4f16`/`v8f16`
-form), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
+(`RMIF/SETF/CFINV`), `FRINT32/64`, FP16 vector arithmetic (`v4f16`/`v8f16`
+forms; the scalar `H` forms are lifted, see 3.B), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
 
 ## 3.D Tooling and code structure
 

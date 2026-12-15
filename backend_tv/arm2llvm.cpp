@@ -600,13 +600,14 @@ static uint64_t replicateBit(uint64_t bit, int N) {
 
 // From https://github.com/agustingianni/retools
 uint64_t arm2llvm::VFPExpandImm(uint64_t imm8, unsigned N) {
-  unsigned E = ((N == 32) ? 8 : 11) - 2; // E in {6, 9}
-  unsigned F = N - E - 1;                // F in {25, 54}
+  // the exponent width, less 2
+  unsigned E = (N == 16 ? 5 : N == 32 ? 8 : 11) - 2; // E in {3, 6, 9}
+  unsigned F = N - E - 1;                             // F in {12, 25, 54}
   uint64_t imm8_6 = (imm8 >> 6) & 1;     // imm8<6>
   uint64_t sign = (imm8 >> 7) & 1;       // imm8<7>
-  // NOT(imm8<6>):Replicate(imm8<6>,{5, 8})
+  // NOT(imm8<6>):Replicate(imm8<6>,{2, 5, 8})
   uint64_t exp = ((imm8_6 ^ 1) << (E - 1)) | replicateBit(imm8_6, E - 1);
-  // imm8<5:0> : Zeros({19, 48})
+  // imm8<5:0> : Zeros({6, 19, 48})
   uint64_t frac = ((imm8 & 0x3f) << (F - 6)) | replicateBit(0, F - 6);
   uint64_t res = (sign << (E + F)) | (exp << F) | frac;
   return res;

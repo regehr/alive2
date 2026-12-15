@@ -33,7 +33,8 @@ void arm2llvm::lift_fcmp(unsigned opcode) {
   auto operandSize = getRegSize(CurInst->getOperand(0).getReg());
   auto a = readFromFPOperand(0);
   Value *b;
-  if (opcode == AArch64::FCMPSri || opcode == AArch64::FCMPDri ||
+  if (opcode == AArch64::FCMPHri || opcode == AArch64::FCMPSri ||
+      opcode == AArch64::FCMPDri || opcode == AArch64::FCMPEHri ||
       opcode == AArch64::FCMPESri || opcode == AArch64::FCMPEDri) {
     b = ConstantFP::get(getFPType(operandSize), 0.0);
   } else {
@@ -66,17 +67,20 @@ void arm2llvm::lift_fnm(unsigned opcode) {
 
   bool negateProduct = false, negateAddend = false;
   switch (opcode) {
+  case AArch64::FMSUBHrrr:
   case AArch64::FMSUBSrrr:
   case AArch64::FMSUBDrrr: {
     negateProduct = true;
     break;
   }
+  case AArch64::FNMADDHrrr:
   case AArch64::FNMADDSrrr:
   case AArch64::FNMADDDrrr: {
     negateAddend = true;
     negateProduct = true;
     break;
   }
+  case AArch64::FNMSUBHrrr:
   case AArch64::FNMSUBSrrr:
   case AArch64::FNMSUBDrrr: {
     negateAddend = true;
@@ -88,6 +92,7 @@ void arm2llvm::lift_fnm(unsigned opcode) {
   auto b = readFromFPOperand(2);
   auto c = readFromFPOperand(3);
 
+  // FPNeg flips the sign bit of a NaN too, before FPMulAdd sees it
   if (negateProduct) {
     a = createFNeg(a);
   }
@@ -95,9 +100,47 @@ void arm2llvm::lift_fnm(unsigned opcode) {
     c = createFNeg(c);
   }
 
-  auto res = createFusedMultiplyAdd(a, b, c);
+  updateOutputReg(armMulAdd(c, a, b));
+}
 
-  updateOutputReg(res);
+// FPMulAdd(addend, op1, op2): the NaN cases, as in the Arm pseudocode with
+// FPCR.AH and FPCR.DN clear. otherwise LLVM's fma is exact, including the
+// sign of a zero result in round to nearest. works lane-wise on vectors
+Value *arm2llvm::armMulAdd(Value *addend, Value *op1, Value *op2) {
+  auto *ty = addend->getType();
+  Value *res = createFusedMultiplyAdd(op1, op2, addend);
+  // with no NaN operand, a NaN result is an invalid operation (inf * 0, or
+  // inf - inf), which gives the default NaN
+  res = createSelect(createIsFPClass(res, fcNan), armDefaultNaN(ty), res);
+
+  // FPProcessNaNs3(addend, op1, op2): the first sNaN, else the first qNaN,
+  // quieted
+  auto *aS = createIsFPClass(addend, fcSNan);
+  auto *s1 = createIsFPClass(op1, fcSNan);
+  auto *s2 = createIsFPClass(op2, fcSNan);
+  auto *aN = createIsFPClass(addend, fcNan);
+  auto *n1 = createIsFPClass(op1, fcNan);
+  Value *nan = createSelect(
+      aS, addend,
+      createSelect(
+          s1, op1,
+          createSelect(s2, op2,
+                       createSelect(aN, addend, createSelect(n1, op1, op2)))));
+  nan = armQuietNaN(nan);
+  // a qNaN addend with inf * 0 gives the default NaN instead
+  auto *inf1 = createIsFPClass(op1, fcInf);
+  auto *inf2 = createIsFPClass(op2, fcInf);
+  auto *zero1 = createIsFPClass(op1, fcZero);
+  auto *zero2 = createIsFPClass(op2, fcZero);
+  auto *infTimesZero =
+      createOr(createAnd(inf1, zero2), createAnd(zero1, inf2));
+  nan = createSelect(
+      createAnd(createIsFPClass(addend, fcQNan), infTimesZero),
+      armDefaultNaN(ty), nan);
+
+  auto *anyNaN =
+      createOr(aN, createOr(n1, createIsFPClass(op2, fcNan)));
+  return createSelect(anyNaN, nan, res);
 }
 
 void arm2llvm::lift_fmla_mls(unsigned opcode) {
@@ -121,10 +164,10 @@ void arm2llvm::lift_fmla_mls(unsigned opcode) {
   auto a = readFromFPOperand(2);
   auto b = getIndexedFPElement(op4.getImm(), eltSize, op3.getReg());
 
+  // FPMulAdd(c, a, b), with FPNeg applied to a first for FMLS
   if (negateProduct)
     a = createFNeg(a);
-  auto res = createFusedMultiplyAdd(a, b, c);
-  updateOutputReg(res);
+  updateOutputReg(armMulAdd(c, a, b));
 }
 
 void arm2llvm::lift_fmul_idx(unsigned opcode) {
@@ -148,20 +191,23 @@ void arm2llvm::lift_fmul_idx(unsigned opcode) {
   auto eltSize = getRegSize(op1.getReg());
   auto a = readFromFPOperand(1);
   auto b = getIndexedFPElement(op3.getImm(), eltSize, op2.getReg());
-  auto res = createBinop(a, b, op);
-  updateOutputReg(res);
+  updateOutputReg(armBinopNaNs(a, b, createBinop(a, b, op)));
 }
 
 void arm2llvm::lift_fpbinop(unsigned opcode) {
   Instruction::BinaryOps op;
-  if (opcode == AArch64::FADDSrr || opcode == AArch64::FADDDrr) {
+  if (opcode == AArch64::FADDHrr || opcode == AArch64::FADDSrr ||
+      opcode == AArch64::FADDDrr) {
     op = Instruction::FAdd;
-  } else if (opcode == AArch64::FMULSrr || opcode == AArch64::FMULDrr ||
+  } else if (opcode == AArch64::FMULHrr || opcode == AArch64::FMULSrr ||
+             opcode == AArch64::FMULDrr || opcode == AArch64::FNMULHrr ||
              opcode == AArch64::FNMULSrr || opcode == AArch64::FNMULDrr) {
     op = Instruction::FMul;
-  } else if (opcode == AArch64::FDIVSrr || opcode == AArch64::FDIVDrr) {
+  } else if (opcode == AArch64::FDIVHrr || opcode == AArch64::FDIVSrr ||
+             opcode == AArch64::FDIVDrr) {
     op = Instruction::FDiv;
-  } else if (opcode == AArch64::FSUBSrr || opcode == AArch64::FSUBDrr) {
+  } else if (opcode == AArch64::FSUBHrr || opcode == AArch64::FSUBSrr ||
+             opcode == AArch64::FSUBDrr) {
     op = Instruction::FSub;
   } else {
     assert(false && "missed a case");
@@ -172,7 +218,8 @@ void arm2llvm::lift_fpbinop(unsigned opcode) {
 
   // FPAdd, FPSub, FPMul, FPDiv; FNMUL negates FPMul's result, NaN or not
   Value *res = armBinopNaNs(a, b, createBinop(a, b, op));
-  if (opcode == AArch64::FNMULSrr || opcode == AArch64::FNMULDrr) {
+  if (opcode == AArch64::FNMULHrr || opcode == AArch64::FNMULSrr ||
+      opcode == AArch64::FNMULDrr) {
     res = createFNeg(res);
   }
   updateOutputReg(res);
@@ -266,7 +313,7 @@ Value *arm2llvm::armConvertNaN(Value *op, Type *dstTy) {
 // The exact semantics of the Arm pseudocode functions FPMin, FPMax, FPMinNum
 // and FPMaxNum (shared/functions/float/fpmin etc. in the ISA XML), assuming
 // FPCR.AH, FPCR.DN, and FPCR.FZ are all clear. a and b are scalars or vectors
-// of float or double; vectors are handled lane-wise.
+// of half, float or double; vectors are handled lane-wise.
 //
 // We don't lift to llvm.minnum and friends: those leave the NaN result and the
 // treatment of sNaN operands non-deterministic, which makes the lifted code
@@ -306,6 +353,7 @@ Value *arm2llvm::createArmFPMinMax(Value *a, Value *b, bool isMin, bool isNum) {
 void arm2llvm::lift_fminmax(unsigned opcode) {
   bool isMin, isNum;
   switch (opcode) {
+  case AArch64::FMINHrr:
   case AArch64::FMINSrr:
   case AArch64::FMINDrr:
   case AArch64::FMINv2f32:
@@ -314,6 +362,7 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
     isMin = true;
     isNum = false;
     break;
+  case AArch64::FMAXHrr:
   case AArch64::FMAXSrr:
   case AArch64::FMAXDrr:
   case AArch64::FMAXv2f32:
@@ -322,6 +371,7 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
     isMin = false;
     isNum = false;
     break;
+  case AArch64::FMINNMHrr:
   case AArch64::FMINNMSrr:
   case AArch64::FMINNMDrr:
   case AArch64::FMINNMv2f32:
@@ -330,6 +380,7 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
     isMin = true;
     isNum = true;
     break;
+  case AArch64::FMAXNMHrr:
   case AArch64::FMAXNMSrr:
   case AArch64::FMAXNMDrr:
   case AArch64::FMAXNMv2f32:
@@ -541,7 +592,9 @@ void arm2llvm::lift_fabs() {
 void arm2llvm::lift_fmov_2(unsigned opcode) {
   auto imm = getImm(1);
   assert(imm <= 256);
-  int w = (opcode == AArch64::FMOVSi) ? 32 : 64;
+  int w = opcode == AArch64::FMOVHi   ? 16
+          : opcode == AArch64::FMOVSi ? 32
+                                      : 64;
   auto floatVal = getUnsignedIntConst(VFPExpandImm(imm, w), 64);
   updateOutputReg(floatVal);
 }
@@ -568,38 +621,47 @@ void arm2llvm::lift_frint(unsigned opcode) {
   auto md = MDString::get(Ctx, "fpexcept.strict");
   Value *converted{nullptr};
   switch (opcode) {
+  case AArch64::FRINTXHr:
   case AArch64::FRINTXSr:
   case AArch64::FRINTXDr: {
     converted = createRound(v);
     break;
   }
+  case AArch64::FRINTAHr:
   case AArch64::FRINTASr:
   case AArch64::FRINTADr: {
     converted = createConstrainedRound(v, md);
     break;
   }
+  case AArch64::FRINTMHr:
   case AArch64::FRINTMSr:
   case AArch64::FRINTMDr: {
     converted = createConstrainedFloor(v, md);
     break;
   }
+  case AArch64::FRINTPHr:
   case AArch64::FRINTPSr:
   case AArch64::FRINTPDr: {
     converted = createConstrainedCeil(v, md);
     break;
   }
+  case AArch64::FRINTZHr:
   case AArch64::FRINTZSr:
   case AArch64::FRINTZDr:
+  case AArch64::FRINTNHr:
   case AArch64::FRINTNSr:
   case AArch64::FRINTNDr:
+  case AArch64::FRINTIHr:
   case AArch64::FRINTISr:
   case AArch64::FRINTIDr: {
     // FRINTI uses the FPCR rounding mode, which we assume is RNE (the
     // default) and doesn't raise inexact, so it is nearbyint
     Intrinsic::ID IID;
-    if (opcode == AArch64::FRINTZSr || opcode == AArch64::FRINTZDr)
+    if (opcode == AArch64::FRINTZHr || opcode == AArch64::FRINTZSr ||
+        opcode == AArch64::FRINTZDr)
       IID = Intrinsic::trunc;
-    else if (opcode == AArch64::FRINTNSr || opcode == AArch64::FRINTNDr)
+    else if (opcode == AArch64::FRINTNHr || opcode == AArch64::FRINTNSr ||
+             opcode == AArch64::FRINTNDr)
       IID = Intrinsic::roundeven;
     else
       IID = Intrinsic::nearbyint;
@@ -611,6 +673,10 @@ void arm2llvm::lift_frint(unsigned opcode) {
   default:
     assert(false);
   }
+  // FPRoundInt: a NaN goes through FPProcessNaN; LLVM leaves the NaN
+  // result unspecified
+  converted =
+      createSelect(createIsFPClass(v, fcNan), armQuietNaN(v), converted);
   updateOutputReg(converted);
 }
 

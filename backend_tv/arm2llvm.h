@@ -341,6 +341,8 @@ public:
   llvm::Value *armQuietNaN(llvm::Value *nan);
   llvm::Value *armProcessNaNs(llvm::Value *a, llvm::Value *b);
   llvm::Value *armDefaultNaN(llvm::Type *ty);
+  llvm::Value *armMulAdd(llvm::Value *addend, llvm::Value *op1,
+                         llvm::Value *op2);
   llvm::Value *armBinopNaNs(llvm::Value *a, llvm::Value *b, llvm::Value *res);
   llvm::Value *armConvertNaN(llvm::Value *op, llvm::Type *dstTy);
   void lift_fminmax(unsigned opcode);
