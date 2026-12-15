@@ -106,9 +106,9 @@ llvm::cl::opt<bool> opt_skip_verification(
 llvm::cl::opt<bool> opt_terse(
     LLVM_ARGS_PREFIX "terse",
     llvm::cl::desc("Report only the assembly, the refinement check and any "
-                   "errors, without the lifter's progress trace "
-                   "(default=false)"),
-    llvm::cl::cat(alive_cmdargs), llvm::cl::init(false));
+                   "errors, without the lifter's progress trace; use "
+                   "--terse=false for the full output (default=true)"),
+    llvm::cl::cat(alive_cmdargs), llvm::cl::init(true));
 
 llvm::cl::opt<string> opt_asm_output("asm-output",
                                      llvm::cl::desc("Save assembly to file "
@@ -138,9 +138,11 @@ llvm::cl::opt<string> opt_asm_input(
 // when --terse is set.
 void printAsm(llvm::StringRef Asm) {
   // whether the current section, and the one .previous returns to, is a
-  // debug section; and the sections that .popsection returns to
+  // debug section. as in MCStreamer, every section change makes the old
+  // current section the previous one, .pushsection saves both, and
+  // .popsection restores both
   bool inDebugSection = false, prevDebugSection = false;
-  llvm::SmallVector<bool, 4> pushed;
+  llvm::SmallVector<std::pair<bool, bool>, 4> pushed;
   while (!Asm.empty()) {
     auto eol = Asm.find('\n');
     auto line = eol == llvm::StringRef::npos ? Asm : Asm.take_front(eol + 1);
@@ -154,11 +156,12 @@ void printAsm(llvm::StringRef Asm) {
         prevDebugSection = inDebugSection;
         inDebugSection = isDebug;
       } else if (name == ".pushsection") {
-        pushed.push_back(inDebugSection);
+        pushed.push_back({inDebugSection, prevDebugSection});
+        prevDebugSection = inDebugSection;
         inDebugSection = isDebug;
       } else if (name == ".popsection") {
         if (!pushed.empty())
-          inDebugSection = pushed.pop_back_val();
+          std::tie(inDebugSection, prevDebugSection) = pushed.pop_back_val();
       } else if (name == ".previous") {
         std::swap(inDebugSection, prevDebugSection);
       } else if (name == ".text" || name == ".data" || name == ".bss") {
@@ -200,9 +203,10 @@ bool tryReplaceRoundTrip(llvm::IntToPtrInst *intToPtr) {
     return false;
 
   // a narrower ptrtoint truncates the pointer, and the GEP would not, which
-  // would make the result more defined than the round trip it replaces
+  // would make the result more defined than the round trip it replaces.
+  // the round trip may be on vectors, so compare element widths
   auto &DL = intToPtr->getModule()->getDataLayout();
-  if (ptrToInt->getType()->getIntegerBitWidth() !=
+  if (ptrToInt->getType()->getScalarSizeInBits() !=
       DL.getPointerSizeInBits(ptrToInt->getPointerAddressSpace()))
     return false;
 
@@ -593,10 +597,32 @@ int main(int argc, char **argv) {
       R"EOF(Alive2-based backend translation validator:
 version )EOF";
   Usage += alive_version;
+  Usage += R"EOF(
+see backend-tv --version for LLVM version info.
 
-  // as in llc, the targets must be initialized before the command line is
-  // parsed: initializing a target registers its own options, such as
-  // -riscv-v-vector-bits-min and -aarch64-sve-vector-bits-min
+This program checks LLVM's code generator for one function. It takes
+an LLVM IR file (.bc or .ll) as its command-line argument, compiles
+the function named by -fn (by default, the first function defined in
+the file) to AArch64 or 64-bit RISC-V assembly, lifts that assembly
+back into LLVM IR, and uses Alive2 to check that the lifted code
+refines the original function. With -asm-input, the assembly is read
+from a file instead of being generated, so that hand-written or
+modified assembly can be checked against the IR.
+
+The target is chosen as llc chooses it, and the llc flags that select
+it should more or less work the same way here: -mtriple overrides the
+module's target triple (with neither, LLVM's default triple is used),
+-march overrides the triple's architecture, and -mcpu, -mattr,
+-mtune, -target-abi, -code-model, and the rest of llc's code
+generation flags apply as they do in llc. Apart from -mtriple, these
+flags are not listed below; see llc --help for them.
+
+The lifter models AArch64 with FP and NEON under AAPCS64, and RV64
+with the LP64D ABI, on ELF targets; other targets and subtargets are
+rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
+-single-vscale.
+)EOF";
+
   LLVMInitializeAArch64TargetInfo();
   LLVMInitializeAArch64Target();
   LLVMInitializeAArch64TargetMC();
