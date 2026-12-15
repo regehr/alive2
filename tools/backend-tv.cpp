@@ -143,11 +143,6 @@ llvm::cl::opt<bool> opt_internalize(
         "can invalidate TV results, generally do not use (default=false)"),
     llvm::cl::cat(alive_cmdargs), llvm::cl::init(false));
 
-llvm::cl::opt<bool> opt_asm_only(
-    "asm-only",
-    llvm::cl::desc("Only generate assembly and exit (default=false)"),
-    llvm::cl::init(false), llvm::cl::cat(alive_cmdargs));
-
 llvm::cl::opt<string> opt_asm_output("asm-output",
                                      llvm::cl::desc("Save assembly to file "
                                                     "(default=no asm output)"),
@@ -307,9 +302,10 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   // the lifter models one calling convention and one machine per target,
   // so reject a subtarget that llc would compile for differently. this is
   // the subtarget for srcFn, after main() put -mcpu, -mattr, and
-  // -target-abi on it, and it applies to -asm-input too, since the lifter
-  // interprets the assembly in terms of the same model
-  {
+  // -target-abi on it. with -asm-input the user is acting as the backend,
+  // so they may give whatever assembly they like, and these checks are
+  // skipped; the lifter still interprets it in terms of its one model
+  if (opt_asm_input == "") {
     auto *STI = TM->getSubtargetImpl(*srcFn);
     if (TM->getTargetTriple().getArch() == llvm::Triple::riscv64) {
       auto &RSTI = *static_cast<const llvm::RISCVSubtarget *>(STI);
@@ -629,9 +625,6 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   printAsm(AsmBuffer->getBuffer());
   *out << "-------------" << std::endl;
 
-  if (opt_asm_only)
-    exit(0);
-
   auto [F1, F2] =
       lifter::liftFunc(srcFn, std::move(AsmBuffer), lineMap, opt_optimize_tgt,
                        out, *TM, frameBytes);
@@ -788,14 +781,17 @@ version )EOF";
   // llc accepts any OS and environment for these architectures, but the
   // lifter only models the ELF psABIs with 64-bit pointers: AAPCS64 and
   // the RISC-V psABI. Darwin's and Windows' calling conventions differ, and
-  // their object formats aren't parsed; AArch64 ILP32 has 32-bit pointers
-  if (!TT.isOSBinFormatELF() || TT.isOSDarwin() || TT.isOSWindows()) {
+  // their object formats aren't parsed; AArch64 ILP32 has 32-bit pointers.
+  // with -asm-input the user is acting as the backend, so they are allowed
+  // to give whatever target they like
+  if (opt_asm_input != "") {
+    // no checks
+  } else if (!TT.isOSBinFormatELF() || TT.isOSDarwin() || TT.isOSWindows()) {
     *out << "ERROR: Only ELF targets with the standard psABI are supported, "
             "not '"
          << TT.str() << "'\n";
     exit(-1);
-  }
-  if (TM->createDataLayout().getPointerSizeInBits(0) != 64) {
+  } else if (TM->createDataLayout().getPointerSizeInBits(0) != 64) {
     *out << "ERROR: Only 64-bit pointers are supported, and '" << TT.str()
          << "' does not have them\n";
     exit(-1);
