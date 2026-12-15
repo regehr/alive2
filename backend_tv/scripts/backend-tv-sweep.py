@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
 Run backend-tv on every function of every .ll file in the LLVM Transforms
-tests and in the CodeGen tests for the chosen architecture (--arch riscv64,
-the default, or aarch64), one invocation per function, collecting the logs
-into a single directory.
+tests, the target-independent CodeGen/Generic tests, and the CodeGen tests
+for the chosen architecture (--arch riscv64, the default, or aarch64), one
+invocation per function, collecting the logs into a single directory.
 
-The CodeGen suite is test/CodeGen/RISCV (files with a riscv64 RUN line) or
-test/CodeGen/AArch64 (files with an aarch64 or arm64 RUN line). backend-tv
-replaces each module's triple and data layout with its own, so the triple
-a test was written for doesn't matter beyond selecting it.
+The codegen suite is test/CodeGen/RISCV (files with a riscv64 RUN line) or
+test/CodeGen/AArch64 (files with an aarch64 or arm64 RUN line). The generic
+suite is all of test/CodeGen/Generic, whatever its RUN lines target.
+backend-tv replaces each module's triple and data layout with its own, so
+the triple a test was written for doesn't matter beyond selecting it.
 
 Output layout (under --out):
 
@@ -64,7 +65,7 @@ ARCHES = {
                 'codegen_dir': 'AArch64',
                 'suite': 'CodeGen-AArch64', 'run_kw': r'aarch64|arm64'},
 }
-SUITES = ('transforms', 'codegen')
+SUITES = ('transforms', 'codegen', 'generic')
 SUMMARY_RE = {
     'correct': re.compile(r'^\s*(\d+) correct transformations', re.M),
     'incorrect': re.compile(r'^\s*(\d+) incorrect transformations', re.M),
@@ -143,6 +144,10 @@ def collect_inputs(llvm, suites, arch):
             except OSError:
                 continue
             yield a['suite'], p.relative_to(root), p
+    if 'generic' in suites:
+        root = llvm / 'test' / 'CodeGen' / 'Generic'
+        for p in sorted(root.rglob('*.ll')):
+            yield 'CodeGen-Generic', p.relative_to(root), p
 
 
 def run_commands(text):
@@ -315,7 +320,8 @@ def main():
                     help='architecture to validate (default: riscv64)')
     ap.add_argument('--suites', default=','.join(SUITES),
                     help='comma-separated subset of: ' + ','.join(SUITES) +
-                    ' (codegen is the CodeGen tests for --arch)')
+                    ' (codegen is the CodeGen tests for --arch, generic is'
+                    ' CodeGen/Generic)')
     ap.add_argument('--filter', default=None,
                     help='only files whose relpath matches this regex')
     ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count())
