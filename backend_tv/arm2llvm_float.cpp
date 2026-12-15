@@ -153,6 +153,7 @@ void arm2llvm::lift_fmla_mls(unsigned opcode) {
 
   bool negateProduct = false;
   switch (opcode) {
+  case AArch64::FMLSv1i16_indexed:
   case AArch64::FMLSv1i32_indexed:
   case AArch64::FMLSv1i64_indexed: {
     negateProduct = true;
@@ -179,6 +180,7 @@ void arm2llvm::lift_fmul_idx(unsigned opcode) {
   assert(op0.isReg() && op1.isReg() && op2.isReg() && op3.isImm());
   Instruction::BinaryOps op;
   switch (opcode) {
+  case AArch64::FMULv1i16_indexed:
   case AArch64::FMULv1i32_indexed:
   case AArch64::FMULv1i64_indexed: {
     op = Instruction::FMul;
@@ -871,6 +873,10 @@ ConvShape convShape(unsigned opcode) {
     return {32, 4, false};                                                     \
   case AArch64::OP##v2f64:                                                     \
     return {64, 2, false};                                                     \
+  case AArch64::OP##v4i16_shift:                                               \
+    return {16, 4, true};                                                      \
+  case AArch64::OP##v8i16_shift:                                               \
+    return {16, 8, true};                                                      \
   case AArch64::OP##v2i32_shift:                                               \
     return {32, 2, true};                                                      \
   case AArch64::OP##v4i32_shift:                                               \
@@ -879,6 +885,8 @@ ConvShape convShape(unsigned opcode) {
     return {64, 2, true};                                                      \
   case AArch64::OP##s:                                                         \
   case AArch64::OP##d:                                                         \
+  case AArch64::OP##SWHri:                                                     \
+  case AArch64::OP##SXHri:                                                     \
   case AArch64::OP##SWSri:                                                     \
   case AArch64::OP##SWDri:                                                     \
   case AArch64::OP##SXSri:                                                     \
@@ -887,6 +895,12 @@ ConvShape convShape(unsigned opcode) {
     VEC(SCVTF)
     VEC(UCVTF)
 #undef VEC
+  case AArch64::FCVTZSv4i16_shift:
+  case AArch64::FCVTZUv4i16_shift:
+    return {16, 4, true};
+  case AArch64::FCVTZSv8i16_shift:
+  case AArch64::FCVTZUv8i16_shift:
+    return {16, 8, true};
   case AArch64::FCVTZSv2i32_shift:
   case AArch64::FCVTZUv2i32_shift:
     return {32, 2, true};
@@ -900,12 +914,16 @@ ConvShape convShape(unsigned opcode) {
   case AArch64::FCVTZSd:
   case AArch64::FCVTZUs:
   case AArch64::FCVTZUd:
+  case AArch64::FCVTZSSWHri:
   case AArch64::FCVTZSSWSri:
   case AArch64::FCVTZSSWDri:
+  case AArch64::FCVTZSSXHri:
   case AArch64::FCVTZSSXSri:
   case AArch64::FCVTZSSXDri:
+  case AArch64::FCVTZUSWHri:
   case AArch64::FCVTZUSWSri:
   case AArch64::FCVTZUSWDri:
+  case AArch64::FCVTZUSXHri:
   case AArch64::FCVTZUSXSri:
   case AArch64::FCVTZUSXDri:
     return {0, 0, true};
@@ -933,6 +951,7 @@ void arm2llvm::lift_fp_to_int(unsigned opcode) {
   case AArch64::FCVT##R##S##UXHr:                                              \
   case AArch64::FCVT##R##S##UXSr:                                              \
   case AArch64::FCVT##R##S##UXDr:                                              \
+  case AArch64::FCVT##R##S##v1f16:                                             \
   case AArch64::FCVT##R##S##v1i32:                                             \
   case AArch64::FCVT##R##S##v1i64:                                             \
   case AArch64::FCVT##R##S##v4f16:                                             \
@@ -954,25 +973,33 @@ void arm2llvm::lift_fp_to_int(unsigned opcode) {
     CVT(Z, S, Zero, true)
     CVT(Z, U, Zero, false)
 #undef CVT
+  case AArch64::FCVTZSv4i16_shift:
+  case AArch64::FCVTZSv8i16_shift:
   case AArch64::FCVTZSv2i32_shift:
   case AArch64::FCVTZSv4i32_shift:
   case AArch64::FCVTZSv2i64_shift:
   case AArch64::FCVTZSs:
   case AArch64::FCVTZSd:
+  case AArch64::FCVTZSSWHri:
   case AArch64::FCVTZSSWSri:
   case AArch64::FCVTZSSWDri:
+  case AArch64::FCVTZSSXHri:
   case AArch64::FCVTZSSXSri:
   case AArch64::FCVTZSSXDri:
     rm = FPToIntRounding::Zero;
     isSigned = true;
     break;
+  case AArch64::FCVTZUv4i16_shift:
+  case AArch64::FCVTZUv8i16_shift:
   case AArch64::FCVTZUv2i32_shift:
   case AArch64::FCVTZUv4i32_shift:
   case AArch64::FCVTZUv2i64_shift:
   case AArch64::FCVTZUs:
   case AArch64::FCVTZUd:
+  case AArch64::FCVTZUSWHri:
   case AArch64::FCVTZUSWSri:
   case AArch64::FCVTZUSWDri:
+  case AArch64::FCVTZUSXHri:
   case AArch64::FCVTZUSXSri:
   case AArch64::FCVTZUSXDri:
     rm = FPToIntRounding::Zero;
@@ -997,7 +1024,11 @@ void arm2llvm::lift_fp_to_int(unsigned opcode) {
   if (shape.fixed) {
     auto fbits = getImm(2);
     assert(fbits >= 1 && fbits <= 64);
-    assert(v->getType()->getScalarSizeInBits() >= 32);
+    // in half, the scaling can overflow when the exact product fits the
+    // integer (1.0 * 2^20 to a W register), so scale in float, which holds
+    // every half times 2^fbits exactly
+    if (v->getType()->getScalarSizeInBits() == 16)
+      v = createFPExt(v, v->getType()->getWithNewType(getFPType(32)));
     v = createFMul(v, ConstantFP::get(v->getType(), std::ldexp(1.0, fbits)));
   }
 
@@ -1046,10 +1077,13 @@ void arm2llvm::lift_int_to_fp(unsigned opcode) {
   case AArch64::OP##UXHri:                                                     \
   case AArch64::OP##UXSri:                                                     \
   case AArch64::OP##UXDri:                                                     \
+  case AArch64::OP##SWHri:                                                     \
   case AArch64::OP##SWSri:                                                     \
   case AArch64::OP##SWDri:                                                     \
+  case AArch64::OP##SXHri:                                                     \
   case AArch64::OP##SXSri:                                                     \
   case AArch64::OP##SXDri:                                                     \
+  case AArch64::OP##v1i16:                                                     \
   case AArch64::OP##v1i32:                                                     \
   case AArch64::OP##v1i64:                                                     \
   case AArch64::OP##s:                                                         \
@@ -1059,6 +1093,8 @@ void arm2llvm::lift_int_to_fp(unsigned opcode) {
   case AArch64::OP##v2f32:                                                     \
   case AArch64::OP##v4f32:                                                     \
   case AArch64::OP##v2f64:                                                     \
+  case AArch64::OP##v4i16_shift:                                               \
+  case AArch64::OP##v8i16_shift:                                               \
   case AArch64::OP##v2i32_shift:                                               \
   case AArch64::OP##v4i32_shift:                                               \
   case AArch64::OP##v2i64_shift:                                               \
@@ -1083,14 +1119,30 @@ void arm2llvm::lift_int_to_fp(unsigned opcode) {
     fTy = getFPType(getOperandRegSize(0));
   }
 
-  Value *converted = isSigned ? createSIToFP(v, fTy) : createUIToFP(v, fTy);
+  // that argument fails for half: 2^-16 is subnormal there, and an
+  // integer such as 100000 overflows half before it is scaled down. so a
+  // fixed-point half is converted exactly, in a type wide enough to hold
+  // the integer, scaled exactly there, and then rounded once to half:
+  // float for 16-bit lanes, double for W, and fp128 for X
+  Type *wideTy = fTy;
+  if (shape.fixed && fTy->getScalarSizeInBits() == 16) {
+    unsigned intBits = v->getType()->getScalarSizeInBits();
+    Type *eTy = intBits == 16   ? getFPType(32)
+                : intBits == 32 ? getFPType(64)
+                                : Type::getFP128Ty(Ctx);
+    wideTy = fTy->getWithNewType(eTy);
+  }
+
+  Value *converted =
+      isSigned ? createSIToFP(v, wideTy) : createUIToFP(v, wideTy);
 
   if (shape.fixed) {
     auto fbits = getImm(2);
     assert(fbits >= 1 && fbits <= 64);
-    assert(fTy->getScalarSizeInBits() >= 32);
-    converted =
-        createFMul(converted, ConstantFP::get(fTy, std::ldexp(1.0, -fbits)));
+    converted = createFMul(converted,
+                           ConstantFP::get(wideTy, std::ldexp(1.0, -fbits)));
+    if (wideTy != fTy)
+      converted = createFPTrunc(converted, fTy);
   }
 
   updateOutputReg(converted);

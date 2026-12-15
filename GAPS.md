@@ -438,7 +438,11 @@ Fixed (2026-12-13):
   every scalar `H` form of those instructions, plus FABS, FNEG, FCMP/FCMPE,
   FCCMP/FCCMPE, FCSEL, FMIN/FMAX(NM), FMOV (register and immediate), and
   the `v4f16`/`v8f16` forms of the vector ones, are lifted (2026-12-14,
-  `tests/arm-tv/fullfp16`). 8-lane `half` arithmetic and vector
+  `tests/arm-tv/fullfp16`). So are (2026-12-15) the SIMD-scalar H
+  conversions (`FCVT{A,M,N,P,Z}{S,U}v1f16`, `{S,U}CVTFv1i16`), fixed-point
+  conversions to and from H (`#fbits`, scalar and `4h`/`8h`), by-element
+  `FMUL`/`FMLA`/`FMLS` on H, and `FACGE`/`FACGT` and the scalar
+  `FCMEQ/GE/GT/LE/LT` at every width. 8-lane `half` arithmetic and vector
   FMA/FDIV/FSQRT time out.
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
@@ -450,20 +454,10 @@ Fixed (2026-12-13):
 
 ### Hit by plain IR at `-mcpu=generic` (confirmed by probes)
 
-Scalar FP:
-- `FCVTAS/AU`, `FCVTMS/MU`, `FCVTNS/NU`, `FCVTPS/PU` (`lround`, floor+fptosi)
-- fixed-point `FCVTZS`/`FCVTZU`/`SCVTF`/`UCVTF #fbits`
-- `UCVTFv1i32/v1i64`, all `FCVTZU` SIMD-scalar forms
-- scalar `FCMEQ/GE/GT` (`FCMEQ64` etc.)
-- `FCCMPE`, `FMOV{X,D}DHighr`
-
-Vector FP:
-- `FDIV`, `FSQRT`, `FABS`, `FABD`
-- `FMLA/FMLS` (vector and by element), `FMUL` by element, `FMULX`
-- `FADDP` (vector and scalar pairwise; blocks `reduce.fadd`)
-- all vector `FRINT*`
-- vector `FCVTZS/FCVTZU/SCVTF/UCVTF`
-- `FACGE/FACGT`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`
+FP (rechecked 2026-12-15 with asm probes; the rest of the old list is
+lifted, at every width including half):
+- `FMOV{X,D}DHighr` (`fmov x0, v0.d[1]` and back)
+- `FMULX`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`, scalar and vector
 
 Saturating and rounding integer SIMD:
 - `SQXTUN`

@@ -6,27 +6,51 @@
 using namespace lifter;
 using namespace llvm;
 
-// FCMEQ, FCMGE, FCMGT, and, against zero only, FCMLE and FCMLT: each lane
-// becomes all ones or all zeros. the "rz" forms compare with zero
+// FCMEQ, FCMGE, FCMGT, and, against zero only, FCMLE and FCMLT; and FACGE
+// and FACGT, which compare FPAbs of both operands. each lane becomes all
+// ones or all zeros; a NaN compares false. the "rz" forms compare with
+// zero. the scalar forms (FCMEQ32, FACGT16, FCMLEv1i64rz) write one lane,
+// the width of their registers
 void arm2llvm::lift_fcm(unsigned opcode) {
-  auto [mnemonic, eltSize, numElts] = splitVecFPName(opcode);
+  StringRef name = MCII->getName(opcode);
+  StringRef mnemonic;
+  unsigned eltSize, numElts;
+  StringRef suffix = name.drop_front(5);
+  bool scalar = suffix.starts_with("v1i") ||
+                llvm::all_of(suffix, [](char c) { return isDigit(c); });
+  if (scalar) {
+    mnemonic = name.take_front(5);
+    eltSize = getRegSize(CurInst->getOperand(0).getReg());
+    numElts = 1;
+  } else {
+    auto split = splitVecFPName(opcode);
+    mnemonic = split.mnemonic;
+    eltSize = split.eltSize;
+    numElts = split.numElts;
+  }
+  bool isAbs = mnemonic.starts_with("FAC");
   auto pred = StringSwitch<FCmpInst::Predicate>(mnemonic)
                   .Case("FCMEQ", FCmpInst::FCMP_OEQ)
                   .Case("FCMGE", FCmpInst::FCMP_OGE)
                   .Case("FCMGT", FCmpInst::FCMP_OGT)
                   .Case("FCMLE", FCmpInst::FCMP_OLE)
                   .Case("FCMLT", FCmpInst::FCMP_OLT)
+                  .Case("FACGE", FCmpInst::FCMP_OGE)
+                  .Case("FACGT", FCmpInst::FCMP_OGT)
                   .Default(FCmpInst::BAD_FCMP_PREDICATE);
   assert(pred != FCmpInst::BAD_FCMP_PREDICATE);
-  auto *vTy = getVecTy(eltSize, numElts, /*FP=*/true);
-  auto *vIntTy = getVecTy(eltSize, numElts, /*FP=*/false);
-  auto a = readFromRegTyped(CurInst->getOperand(1).getReg(), vTy);
-  Value *b = MCII->getName(opcode).ends_with("rz")
-                 ? getZeroFPVec(numElts, eltSize)
-                 : readFromRegTyped(CurInst->getOperand(2).getReg(), vTy);
-  updateOutputReg(createSExt(createFCmp(pred, a, b), vIntTy));
+  Type *ty = scalar ? getFPType(eltSize) : getVecTy(eltSize, numElts, true);
+  Type *intTy = scalar ? getIntTy(eltSize) : getVecTy(eltSize, numElts);
+  Value *a = readFromRegTyped(CurInst->getOperand(1).getReg(), ty);
+  Value *b = name.ends_with("rz")
+                 ? Constant::getNullValue(ty)
+                 : readFromRegTyped(CurInst->getOperand(2).getReg(), ty);
+  if (isAbs) {
+    a = createFAbs(a);
+    b = createFAbs(b);
+  }
+  updateOutputReg(createSExt(createFCmp(pred, a, b), intTy));
 }
-
 
 void arm2llvm::lift_fmov_3(unsigned opcode) {
   // FP16: VFPExpandImm(imm8) at 16 bits, in every lane

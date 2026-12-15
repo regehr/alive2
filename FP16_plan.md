@@ -21,9 +21,10 @@ backend-tv.
   As of 2026-12-14, so do 4- and 8-element vectors of them (arguments,
   returns, calls, loads, stores, lane moves, conversions, and inline asm).
   Vector arithmetic is promoted to f32 lanes and usually times out at 4
-  lanes; vector `fdiv` needs `FDIVv4f32`, which isn't lifted.
-  With `+fullfp16`, the scalar `H` forms are lifted natively (2026-12-14),
-  which verifies quickly; the `v4f16`/`v8f16` forms are next.
+  lanes. With `+fullfp16`, the scalar `H` forms and the `v4f16`/`v8f16`
+  forms are lifted natively (2026-12-14), and the scalar ones verify
+  quickly. The H forms that plain-IR probing found missing are lifted too
+  (2026-12-15, see Phase 2).
 - **Done (2026-12-14):** per-function `"target-cpu"`/`"target-features"`
   now reach the MC asm parser (the old GAPS 3.A.1), so `+fullfp16` and
   `+bf16` code parses on AArch64.
@@ -122,7 +123,9 @@ What llc emits for some small samples:
       pads them to 64 bits with unknown bits, which is right: AAPCS64
       leaves the rest of the register unspecified.
 - [ ] `readFromVecOperand` and `getIndexedFPElement` take an FP-format
-      argument for 16-bit lanes.
+      argument for 16-bit lanes. Only the BF16 by-element instructions
+      (`BFMLAL*` by element, `BFDOT` by element) would need it, so it waits
+      for them.
 - [x] Inline asm: allow 16-bit FP with the `w` constraint (and `r`).
       Done 2026-12-14 (`tests/arm-tv/inline-asm/{half,bfloat}-*`).
 - [x] Decide how to model FPCR.FZ16, and FPCR.AH if any BF16 instruction
@@ -136,7 +139,7 @@ What llc emits for some small samples:
       `fpexcept.strict` and `fpexcept.maytrap`, since FP exceptions aren't
       modeled (see GAPS 1.F). Re-check AH when lifting BF16
       instructions, since BFCVT and friends depend on it in newer specs.
-- [ ] Check the AArch64 NaN-propagation and default-NaN handling at 16 bits.
+- [x] Check the AArch64 NaN-propagation and default-NaN handling at 16 bits.
   - Done 2026-12-14 for FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT, FCVT and FCVTXN,
     at every width: `armProcessNaNs`, `armDefaultNaN`, `armConvertNaN`
     and `armConvertRoundOdd` in `arm2llvm_float.cpp`, from the ASL with
@@ -232,6 +235,27 @@ What llc emits for some small samples:
     under 30 s. `llvm.vector.reduce.fadd` can't be proven, since Alive2
     doesn't model it.
 
+- [x] Forms found by probing plain IR with `+fullfp16` (45 small
+      functions). Done 2026-12-15:
+  - SIMD-scalar H conversions `FCVT{A,M,N,P,Z}{S,U}v1f16` and
+    `{S,U}CVTFv1i16` (`fptosi.sat.i16.f16`, `uitofp` of a loaded `i16`).
+  - Fixed-point conversions to and from H: `FCVTZ{S,U}S{W,X}Hri`,
+    `{S,U}CVTFS{W,X}Hri`, and the `v4i16_shift`/`v8i16_shift` vector forms.
+    The f32/f64 lifting (convert, then scale by 2^±fbits) is not exact for
+    half, where 2^-16 is subnormal and an integer like 65520 overflows
+    before it is scaled down. FPToFixed now scales in float, and FixedToFP
+    converts exactly in a wider type (float for 16-bit lanes, double for W,
+    fp128 for X), scales, and rounds once.
+  - By-element `FMUL`/`FMLA`/`FMLS` on H (`v1i16_indexed`).
+  - `FACGE`/`FACGT` at every width, scalar and vector, which were missing for
+    f32/f64 too and which llc emits for `fcmp` of two `fabs`. The scalar
+    `FCMEQ/GE/GT` (`FCMEQ16/32/64`) and `FCM*v1i*rz` forms came along.
+  - Tests: `tests/arm-tv/fullfp16` (new: `fptosi-sat-i16`, `scvtf-*`,
+    `fcvtzs-fixed`, `vec-facg-*`, `fac-fcm-scalar*`, `fmla-h-lane`, ...) and
+    `tests/arm-tv/fp/vec-facg*`. The vector fixed-point conversions from
+    plain IR time out, so they have asm-input tests with constant inputs.
+  - Not lifted, at any width: `FMULX`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`.
+
 ### AArch64 `+bf16`
 
 - [x] `BFCVT`, `BFCVTN`/`BFCVTN2`. Done 2026-12-14 (`lift_bfcvt`,
@@ -301,6 +325,20 @@ What llc emits for some small samples:
   their payloads (`tests/arm-tv/bfloat/fptrunc-double-nan-payload`); for a
   float source that `isKnownNeverSNaN`, a quiet NaN can even become -0.0
   (`tests/arm-tv/bfloat/fptrunc-qnan-becomes-zero`).
+
+- AArch64 `+fullfp16`, `AArch64InstrInfo.td` (~line 7761): the
+  `f16 -> i32 -> f16` round trip (`fptosi`, then `sitofp`) becomes
+  `fcvtzs h0, h0` / `scvtf h0, h0`, which saturate to 16 bits, so -33440.0
+  comes back as -32768.0
+  (`tests/arm-tv/fullfp16/fptosi-sitofp-i16-saturates`). The unsigned
+  pattern is fine, since no half reaches 65536.
+- AArch64 `+fullfp16`: `sitofp`/`uitofp` to `half` followed by a multiply
+  (or divide) by 2^-fbits becomes `scvtf h0, w0, #fbits`, but the IR rounds
+  twice and can overflow: 65520 becomes +inf in the IR, 16384.0 in the asm
+  (`tests/arm-tv/fullfp16/scvtf-fixed-overflow`). The patterns are the
+  `SWHri`/`SXHri` ones in `IntegerToFPScalarPats` (`AArch64InstrInfo.td`)
+  and `BaseIntegerToFP` (`AArch64InstrFormats.td`); the f32/f64 versions
+  are fine.
 
 ## Risks
 
