@@ -399,14 +399,19 @@ FP (rechecked 2026-12-15 with asm probes; the rest of the old list is
 lifted, at every width including half):
 - `FMULX`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`, scalar and vector
 
-Saturating and rounding integer SIMD:
-- `SQXTUN`
-- `SQSHRN/UQSHRN/SQRSHRN/UQRSHRN/SQSHRUN/SQRSHRUN`
-- `SQABS/SQNEG`, `SUQADD/USQADD`
-- `SQSHL/UQSHL/SQSHLU/SQRSHL/UQRSHL`
-- `SQDMULH/SQRDMULH/SQDMULL/SQDMLAL/SQDMLSL` (`smul.fix.sat` hits these)
-- `SRSHL/URSHL/SRSHR/URSHR/SRSRA/URSRA`
-- `SQADD/UQADD v1i8/v1i16`
+Saturating and rounding integer SIMD: done (2026-12-15,
+`backend_tv/arm2llvm_sat_vec.cpp`). Every base AdvSIMD form of `SQXTUN`,
+`SQSHRN/UQSHRN/SQRSHRN/UQRSHRN/SQSHRUN/SQRSHRUN`, `SQABS/SQNEG`,
+`SUQADD/USQADD`, `SQSHL/UQSHL/SQSHLU` (immediate),
+`SQSHL/UQSHL/SQRSHL/UQRSHL/SRSHL/URSHL` (register),
+`SRSHR/URSHR/SRSRA/URSRA`, `SQDMULH/SQRDMULH`, and
+`SQDMULL/SQDMLAL/SQDMLSL` is lifted: vector, "2", scalar, and by-element.
+So are `SQADD/UQADD/SQSUB/UQSUB` on `v1i8`/`v1i16`. Tests:
+`tests/arm-tv/instructions/{SQXTUN,SQSHRN,UQSHRN,SQRSHRUN,SQNEG,SQABS,SUQADD,USQADD,SQSHL,SQSHLU,URSHR,SRSRA,URSHL,SQADDv1i8,UQSUBv1i16}*`.
+The multiplying ones lift but can't yet be checked: `smul.fix.sat`, even
+on one `i16`, times out in plain alive-tv against an equivalent expansion
+(1.F), so there are no tests for `SQDMULH` or `SQDMULL`. The register
+shifts by a symbolic amount are only tested with a constant shift.
 
 Other:
 - `LDNP`/`STNP` (non-temporal accesses)

@@ -2220,6 +2220,8 @@ void arm2llvm::lift(MCInst &I) {
     lift_addp(opcode);
     break;
 
+  case AArch64::UQADDv1i8:
+  case AArch64::UQADDv1i16:
   case AArch64::UQADDv1i32:
   case AArch64::UQADDv1i64:
   case AArch64::UQADDv8i8:
@@ -2232,6 +2234,8 @@ void arm2llvm::lift(MCInst &I) {
     lift_uqadd(opcode);
     break;
 
+  case AArch64::UQSUBv1i8:
+  case AArch64::UQSUBv1i16:
   case AArch64::UQSUBv1i32:
   case AArch64::UQSUBv1i64:
   case AArch64::UQSUBv8i8:
@@ -2244,6 +2248,8 @@ void arm2llvm::lift(MCInst &I) {
     lift_uqsub(opcode);
     break;
 
+  case AArch64::SQADDv1i8:
+  case AArch64::SQADDv1i16:
   case AArch64::SQADDv1i32:
   case AArch64::SQADDv1i64:
   case AArch64::SQADDv8i8:
@@ -2256,6 +2262,8 @@ void arm2llvm::lift(MCInst &I) {
     lift_sqadd(opcode);
     break;
 
+  case AArch64::SQSUBv1i8:
+  case AArch64::SQSUBv1i16:
   case AArch64::SQSUBv1i32:
   case AArch64::SQSUBv1i64:
   case AArch64::SQSUBv8i8:
@@ -2427,6 +2435,316 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::RBITv8i8:
   case AArch64::RBITv16i8:
     lift_unary_vec(opcode);
+    break;
+
+  case AArch64::SQABSv16i8:
+  case AArch64::SQABSv1i16:
+  case AArch64::SQABSv1i32:
+  case AArch64::SQABSv1i64:
+  case AArch64::SQABSv1i8:
+  case AArch64::SQABSv2i32:
+  case AArch64::SQABSv2i64:
+  case AArch64::SQABSv4i16:
+  case AArch64::SQABSv4i32:
+  case AArch64::SQABSv8i16:
+  case AArch64::SQABSv8i8:
+  case AArch64::SQNEGv16i8:
+  case AArch64::SQNEGv1i16:
+  case AArch64::SQNEGv1i32:
+  case AArch64::SQNEGv1i64:
+  case AArch64::SQNEGv1i8:
+  case AArch64::SQNEGv2i32:
+  case AArch64::SQNEGv2i64:
+  case AArch64::SQNEGv4i16:
+  case AArch64::SQNEGv4i32:
+  case AArch64::SQNEGv8i16:
+  case AArch64::SQNEGv8i8:
+  case AArch64::SUQADDv16i8:
+  case AArch64::SUQADDv1i16:
+  case AArch64::SUQADDv1i32:
+  case AArch64::SUQADDv1i64:
+  case AArch64::SUQADDv1i8:
+  case AArch64::SUQADDv2i32:
+  case AArch64::SUQADDv2i64:
+  case AArch64::SUQADDv4i16:
+  case AArch64::SUQADDv4i32:
+  case AArch64::SUQADDv8i16:
+  case AArch64::SUQADDv8i8:
+  case AArch64::USQADDv16i8:
+  case AArch64::USQADDv1i16:
+  case AArch64::USQADDv1i32:
+  case AArch64::USQADDv1i64:
+  case AArch64::USQADDv1i8:
+  case AArch64::USQADDv2i32:
+  case AArch64::USQADDv2i64:
+  case AArch64::USQADDv4i16:
+  case AArch64::USQADDv4i32:
+  case AArch64::USQADDv8i16:
+  case AArch64::USQADDv8i8:
+    lift_sat_unary(opcode);
+    break;
+
+  case AArch64::SQRSHRNb:
+  case AArch64::SQRSHRNh:
+  case AArch64::SQRSHRNs:
+  case AArch64::SQRSHRNv16i8_shift:
+  case AArch64::SQRSHRNv2i32_shift:
+  case AArch64::SQRSHRNv4i16_shift:
+  case AArch64::SQRSHRNv4i32_shift:
+  case AArch64::SQRSHRNv8i16_shift:
+  case AArch64::SQRSHRNv8i8_shift:
+  case AArch64::SQRSHRUNb:
+  case AArch64::SQRSHRUNh:
+  case AArch64::SQRSHRUNs:
+  case AArch64::SQRSHRUNv16i8_shift:
+  case AArch64::SQRSHRUNv2i32_shift:
+  case AArch64::SQRSHRUNv4i16_shift:
+  case AArch64::SQRSHRUNv4i32_shift:
+  case AArch64::SQRSHRUNv8i16_shift:
+  case AArch64::SQRSHRUNv8i8_shift:
+  case AArch64::SQSHRNb:
+  case AArch64::SQSHRNh:
+  case AArch64::SQSHRNs:
+  case AArch64::SQSHRNv16i8_shift:
+  case AArch64::SQSHRNv2i32_shift:
+  case AArch64::SQSHRNv4i16_shift:
+  case AArch64::SQSHRNv4i32_shift:
+  case AArch64::SQSHRNv8i16_shift:
+  case AArch64::SQSHRNv8i8_shift:
+  case AArch64::SQSHRUNb:
+  case AArch64::SQSHRUNh:
+  case AArch64::SQSHRUNs:
+  case AArch64::SQSHRUNv16i8_shift:
+  case AArch64::SQSHRUNv2i32_shift:
+  case AArch64::SQSHRUNv4i16_shift:
+  case AArch64::SQSHRUNv4i32_shift:
+  case AArch64::SQSHRUNv8i16_shift:
+  case AArch64::SQSHRUNv8i8_shift:
+  case AArch64::SQXTUNv16i8:
+  case AArch64::SQXTUNv1i16:
+  case AArch64::SQXTUNv1i32:
+  case AArch64::SQXTUNv1i8:
+  case AArch64::SQXTUNv2i32:
+  case AArch64::SQXTUNv4i16:
+  case AArch64::SQXTUNv4i32:
+  case AArch64::SQXTUNv8i16:
+  case AArch64::SQXTUNv8i8:
+  case AArch64::UQRSHRNb:
+  case AArch64::UQRSHRNh:
+  case AArch64::UQRSHRNs:
+  case AArch64::UQRSHRNv16i8_shift:
+  case AArch64::UQRSHRNv2i32_shift:
+  case AArch64::UQRSHRNv4i16_shift:
+  case AArch64::UQRSHRNv4i32_shift:
+  case AArch64::UQRSHRNv8i16_shift:
+  case AArch64::UQRSHRNv8i8_shift:
+  case AArch64::UQSHRNb:
+  case AArch64::UQSHRNh:
+  case AArch64::UQSHRNs:
+  case AArch64::UQSHRNv16i8_shift:
+  case AArch64::UQSHRNv2i32_shift:
+  case AArch64::UQSHRNv4i16_shift:
+  case AArch64::UQSHRNv4i32_shift:
+  case AArch64::UQSHRNv8i16_shift:
+  case AArch64::UQSHRNv8i8_shift:
+    lift_sat_narrow(opcode);
+    break;
+
+  case AArch64::SQSHLUb:
+  case AArch64::SQSHLUd:
+  case AArch64::SQSHLUh:
+  case AArch64::SQSHLUs:
+  case AArch64::SQSHLUv16i8_shift:
+  case AArch64::SQSHLUv2i32_shift:
+  case AArch64::SQSHLUv2i64_shift:
+  case AArch64::SQSHLUv4i16_shift:
+  case AArch64::SQSHLUv4i32_shift:
+  case AArch64::SQSHLUv8i16_shift:
+  case AArch64::SQSHLUv8i8_shift:
+  case AArch64::SQSHLb:
+  case AArch64::SQSHLd:
+  case AArch64::SQSHLh:
+  case AArch64::SQSHLs:
+  case AArch64::SQSHLv16i8_shift:
+  case AArch64::SQSHLv2i32_shift:
+  case AArch64::SQSHLv2i64_shift:
+  case AArch64::SQSHLv4i16_shift:
+  case AArch64::SQSHLv4i32_shift:
+  case AArch64::SQSHLv8i16_shift:
+  case AArch64::SQSHLv8i8_shift:
+  case AArch64::SRSHRd:
+  case AArch64::SRSHRv16i8_shift:
+  case AArch64::SRSHRv2i32_shift:
+  case AArch64::SRSHRv2i64_shift:
+  case AArch64::SRSHRv4i16_shift:
+  case AArch64::SRSHRv4i32_shift:
+  case AArch64::SRSHRv8i16_shift:
+  case AArch64::SRSHRv8i8_shift:
+  case AArch64::SRSRAd:
+  case AArch64::SRSRAv16i8_shift:
+  case AArch64::SRSRAv2i32_shift:
+  case AArch64::SRSRAv2i64_shift:
+  case AArch64::SRSRAv4i16_shift:
+  case AArch64::SRSRAv4i32_shift:
+  case AArch64::SRSRAv8i16_shift:
+  case AArch64::SRSRAv8i8_shift:
+  case AArch64::UQSHLb:
+  case AArch64::UQSHLd:
+  case AArch64::UQSHLh:
+  case AArch64::UQSHLs:
+  case AArch64::UQSHLv16i8_shift:
+  case AArch64::UQSHLv2i32_shift:
+  case AArch64::UQSHLv2i64_shift:
+  case AArch64::UQSHLv4i16_shift:
+  case AArch64::UQSHLv4i32_shift:
+  case AArch64::UQSHLv8i16_shift:
+  case AArch64::UQSHLv8i8_shift:
+  case AArch64::URSHRd:
+  case AArch64::URSHRv16i8_shift:
+  case AArch64::URSHRv2i32_shift:
+  case AArch64::URSHRv2i64_shift:
+  case AArch64::URSHRv4i16_shift:
+  case AArch64::URSHRv4i32_shift:
+  case AArch64::URSHRv8i16_shift:
+  case AArch64::URSHRv8i8_shift:
+  case AArch64::URSRAd:
+  case AArch64::URSRAv16i8_shift:
+  case AArch64::URSRAv2i32_shift:
+  case AArch64::URSRAv2i64_shift:
+  case AArch64::URSRAv4i16_shift:
+  case AArch64::URSRAv4i32_shift:
+  case AArch64::URSRAv8i16_shift:
+  case AArch64::URSRAv8i8_shift:
+    lift_sat_shift_imm(opcode);
+    break;
+
+  case AArch64::SQRSHLv16i8:
+  case AArch64::SQRSHLv1i16:
+  case AArch64::SQRSHLv1i32:
+  case AArch64::SQRSHLv1i64:
+  case AArch64::SQRSHLv1i8:
+  case AArch64::SQRSHLv2i32:
+  case AArch64::SQRSHLv2i64:
+  case AArch64::SQRSHLv4i16:
+  case AArch64::SQRSHLv4i32:
+  case AArch64::SQRSHLv8i16:
+  case AArch64::SQRSHLv8i8:
+  case AArch64::SQSHLv16i8:
+  case AArch64::SQSHLv1i16:
+  case AArch64::SQSHLv1i32:
+  case AArch64::SQSHLv1i64:
+  case AArch64::SQSHLv1i8:
+  case AArch64::SQSHLv2i32:
+  case AArch64::SQSHLv2i64:
+  case AArch64::SQSHLv4i16:
+  case AArch64::SQSHLv4i32:
+  case AArch64::SQSHLv8i16:
+  case AArch64::SQSHLv8i8:
+  case AArch64::SRSHLv16i8:
+  case AArch64::SRSHLv1i64:
+  case AArch64::SRSHLv2i32:
+  case AArch64::SRSHLv2i64:
+  case AArch64::SRSHLv4i16:
+  case AArch64::SRSHLv4i32:
+  case AArch64::SRSHLv8i16:
+  case AArch64::SRSHLv8i8:
+  case AArch64::UQRSHLv16i8:
+  case AArch64::UQRSHLv1i16:
+  case AArch64::UQRSHLv1i32:
+  case AArch64::UQRSHLv1i64:
+  case AArch64::UQRSHLv1i8:
+  case AArch64::UQRSHLv2i32:
+  case AArch64::UQRSHLv2i64:
+  case AArch64::UQRSHLv4i16:
+  case AArch64::UQRSHLv4i32:
+  case AArch64::UQRSHLv8i16:
+  case AArch64::UQRSHLv8i8:
+  case AArch64::UQSHLv16i8:
+  case AArch64::UQSHLv1i16:
+  case AArch64::UQSHLv1i32:
+  case AArch64::UQSHLv1i64:
+  case AArch64::UQSHLv1i8:
+  case AArch64::UQSHLv2i32:
+  case AArch64::UQSHLv2i64:
+  case AArch64::UQSHLv4i16:
+  case AArch64::UQSHLv4i32:
+  case AArch64::UQSHLv8i16:
+  case AArch64::UQSHLv8i8:
+  case AArch64::URSHLv16i8:
+  case AArch64::URSHLv1i64:
+  case AArch64::URSHLv2i32:
+  case AArch64::URSHLv2i64:
+  case AArch64::URSHLv4i16:
+  case AArch64::URSHLv4i32:
+  case AArch64::URSHLv8i16:
+  case AArch64::URSHLv8i8:
+    lift_sat_shift_reg(opcode);
+    break;
+
+  case AArch64::SQDMULHv1i16:
+  case AArch64::SQDMULHv1i16_indexed:
+  case AArch64::SQDMULHv1i32:
+  case AArch64::SQDMULHv1i32_indexed:
+  case AArch64::SQDMULHv2i32:
+  case AArch64::SQDMULHv2i32_indexed:
+  case AArch64::SQDMULHv4i16:
+  case AArch64::SQDMULHv4i16_indexed:
+  case AArch64::SQDMULHv4i32:
+  case AArch64::SQDMULHv4i32_indexed:
+  case AArch64::SQDMULHv8i16:
+  case AArch64::SQDMULHv8i16_indexed:
+  case AArch64::SQRDMULHv1i16:
+  case AArch64::SQRDMULHv1i16_indexed:
+  case AArch64::SQRDMULHv1i32:
+  case AArch64::SQRDMULHv1i32_indexed:
+  case AArch64::SQRDMULHv2i32:
+  case AArch64::SQRDMULHv2i32_indexed:
+  case AArch64::SQRDMULHv4i16:
+  case AArch64::SQRDMULHv4i16_indexed:
+  case AArch64::SQRDMULHv4i32:
+  case AArch64::SQRDMULHv4i32_indexed:
+  case AArch64::SQRDMULHv8i16:
+  case AArch64::SQRDMULHv8i16_indexed:
+    lift_sqdmulh(opcode);
+    break;
+
+  case AArch64::SQDMLALi16:
+  case AArch64::SQDMLALi32:
+  case AArch64::SQDMLALv1i32_indexed:
+  case AArch64::SQDMLALv1i64_indexed:
+  case AArch64::SQDMLALv2i32_indexed:
+  case AArch64::SQDMLALv2i32_v2i64:
+  case AArch64::SQDMLALv4i16_indexed:
+  case AArch64::SQDMLALv4i16_v4i32:
+  case AArch64::SQDMLALv4i32_indexed:
+  case AArch64::SQDMLALv4i32_v2i64:
+  case AArch64::SQDMLALv8i16_indexed:
+  case AArch64::SQDMLALv8i16_v4i32:
+  case AArch64::SQDMLSLi16:
+  case AArch64::SQDMLSLi32:
+  case AArch64::SQDMLSLv1i32_indexed:
+  case AArch64::SQDMLSLv1i64_indexed:
+  case AArch64::SQDMLSLv2i32_indexed:
+  case AArch64::SQDMLSLv2i32_v2i64:
+  case AArch64::SQDMLSLv4i16_indexed:
+  case AArch64::SQDMLSLv4i16_v4i32:
+  case AArch64::SQDMLSLv4i32_indexed:
+  case AArch64::SQDMLSLv4i32_v2i64:
+  case AArch64::SQDMLSLv8i16_indexed:
+  case AArch64::SQDMLSLv8i16_v4i32:
+  case AArch64::SQDMULLi16:
+  case AArch64::SQDMULLi32:
+  case AArch64::SQDMULLv1i32_indexed:
+  case AArch64::SQDMULLv1i64_indexed:
+  case AArch64::SQDMULLv2i32_indexed:
+  case AArch64::SQDMULLv2i32_v2i64:
+  case AArch64::SQDMULLv4i16_indexed:
+  case AArch64::SQDMULLv4i16_v4i32:
+  case AArch64::SQDMULLv4i32_indexed:
+  case AArch64::SQDMULLv4i32_v2i64:
+  case AArch64::SQDMULLv8i16_indexed:
+  case AArch64::SQDMULLv8i16_v4i32:
+    lift_sqdmull(opcode);
     break;
 
   default:

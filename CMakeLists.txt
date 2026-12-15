@@ -234,6 +234,7 @@ if (BUILD_LLVM_UTILS OR BUILD_TV)
     "backend_tv/arm2llvm_load.cpp"
     "backend_tv/arm2llvm_store.cpp"
     "backend_tv/arm2llvm_int_vec.cpp"
+    "backend_tv/arm2llvm_sat_vec.cpp"
     "backend_tv/arm2llvm_fp_vec.cpp"
     "backend_tv/arm2llvm_inline_asm.cpp"
 

@@ -3276,6 +3276,12 @@ void arm2llvm::lift_addp(unsigned opcode) {
   if (opcode == AArch64::INSN##v8i8##SUFF) {                                   \
     numElts = 8;                                                               \
     eltSize = 8;                                                               \
+  } else if (opcode == AArch64::INSN##v1i8##SUFF) {                            \
+    numElts = 1;                                                               \
+    eltSize = 8;                                                               \
+  } else if (opcode == AArch64::INSN##v1i16##SUFF) {                           \
+    numElts = 1;                                                               \
+    eltSize = 16;                                                              \
   } else if (opcode == AArch64::INSN##v4i16##SUFF) {                           \
     numElts = 4;                                                               \
     eltSize = 16;                                                              \

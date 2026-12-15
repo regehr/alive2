@@ -458,6 +458,18 @@ public:
   void lift_sqadd(unsigned opcode);
   void lift_sqsub(unsigned opcode);
   void lift_mull(unsigned opcode);
+  llvm::Value *satToWidth(llvm::Value *v, unsigned eltSize, bool toUnsigned);
+  llvm::Value *satRShr(llvm::Value *v, llvm::Value *shift, bool round,
+                       bool isSigned);
+  llvm::Value *readSatIndexed(int opIdx, unsigned eltSize, unsigned numElts,
+                              unsigned laneIdx);
+  llvm::Value *satDoubledProduct(llvm::Value *a, llvm::Value *b, unsigned W);
+  void lift_sat_unary(unsigned opcode);
+  void lift_sat_narrow(unsigned opcode);
+  void lift_sat_shift_imm(unsigned opcode);
+  void lift_sat_shift_reg(unsigned opcode);
+  void lift_sqdmulh(unsigned opcode);
+  void lift_sqdmull(unsigned opcode);
 };
 
 } // end namespace lifter
