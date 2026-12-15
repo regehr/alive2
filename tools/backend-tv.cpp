@@ -13,7 +13,6 @@
 #include "Target/RISCV/RISCVSubtarget.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
-#include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
@@ -21,23 +20,16 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IRReader/IRReader.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
-#include "llvm/MC/MCTargetOptionsCommandFlags.h"
-#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/InitLLVM.h"
-#include "llvm/Support/Signals.h"
-#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_os_ostream.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
-#include "llvm/Transforms/Utils/Cloning.h"
 
 #include <filesystem>
 #include <fstream>
@@ -653,15 +645,6 @@ version )EOF";
 
 #define ARGS_MODULE_VAR srcModule
 #include "llvm_util/cmd_args_def.h"
-
-  if (!opt_terse) {
-    // the command line, to make a run easy to reproduce; it goes wherever
-    // the rest of the output does
-    for (int i = 0; i < argc; ++i)
-      *out << "'" << argv[i] << "' ";
-    *out << endl;
-    lifter::debugOut = out;
-  }
 
   // if src is always UB we end up with weird effects such as targets
   // that never reach a return instruction. let's just weed these out
