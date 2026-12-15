@@ -112,7 +112,8 @@ by how much they matter for verifying code that `llc` actually emits.
   and `bfloat`, scalar and in 8- and 16-byte vectors. RV64 accepts scalar
   `half` (see 2.B) and scalar `bfloat`: at
   RVA23U64, llc promotes `bfloat` to f32 and calls `__truncsfbf2` or
-  `__truncdfbf2` for `fptrunc`, which are modeled on compiler-rt. Vectors of
+  `__truncdfbf2` for `fptrunc`, which are modeled on compiler-rt; with
+  Zfbfmin it uses `fcvt.bf16.s` and `fcvt.s.bf16` (see 2.D). Vectors of
   `bfloat` are rejected on RV64 unless the function has Zvfbfmin (through
   `"target-features"`): without it llc splits them into scalars.
 - **Vectors of pointers** are rejected on both targets, so `masked.gather` and
@@ -346,12 +347,14 @@ these fail later, at lifting, with "Unsupported instruction". Zbc
 (`CLMUL/CLMULH/CLMULR`) and Zbkb (`BREV8`, `PACK`, `PACKH`, `PACKW`) are
 lifted (2026-12-13); llc emits them from plain IR (`llvm.clmul`,
 `bitreverse`, shift-and-or idioms) when a function enables the extension
-(`tests/riscv-tv/extensions/zbc`, `zbkb`). Still missing:
+(`tests/riscv-tv/extensions/zbc`, `zbkb`), and so is Zfbfmin
+(`FCVT.BF16.S`, `FCVT.S.BF16`; 2026-12-14,
+`tests/riscv-tv/extensions/zfbfmin`). Still missing:
 
 - Zbkx (`XPERM4/8`)
 - scalar and vector crypto (Zk*, Zvk*: AES, SHA, SM3/SM4, `VGHSH`, `VGMUL`)
 - Zvbc (`VCLMUL`), Zcmp/Zcmt (push/pop, table jumps)
-- BF16 (Zfbfmin, Zvfbfmin, Zvfbfwma)
+- vector BF16 instructions (Zvfbfmin conversions, Zvfbfwma)
 - vendor extensions (XThead*, XSf*, XQci, XAndes, …)
 
 `fp128` is rejected at the IR level even though the Q instructions are lifted.

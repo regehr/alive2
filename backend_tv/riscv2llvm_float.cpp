@@ -236,12 +236,15 @@ void riscv2llvm::liftFCvtModWD() {
   updateOutputReg(result, /*SExt=*/true);
 }
 
-// conversions between FP formats
-void riscv2llvm::liftFCvtFP() {
+// conversions between FP formats. a 16-bit register holds a half, except
+// that Zfbfmin's fcvt.bf16.s and fcvt.s.bf16 give the format explicitly. as
+// for the other conversions, a NaN result is the canonical NaN (0x7fc0 for
+// BF16), and fcvt.s.bf16 is exact, so its rm field doesn't matter
+void riscv2llvm::liftFCvtFP(FPFormat srcFmt, FPFormat tgtFmt) {
   auto srcSize = getRegSize(CurInst->getOperand(1).getReg());
   auto tgtSize = getRegSize(CurInst->getOperand(0).getReg());
-  auto tgtTy = getFPType(tgtSize);
-  auto src = readFromFPRegOperand(1);
+  auto tgtTy = getFPType(tgtSize, tgtFmt);
+  auto src = readFromFPRegOperand(1, getFPType(srcSize, srcFmt));
   auto tgt = srcSize > tgtSize
                  ? liftRoundedFP(Intrinsic::experimental_constrained_fptrunc,
                                  tgtTy, {src}, CurInst->getOperand(2).getImm())

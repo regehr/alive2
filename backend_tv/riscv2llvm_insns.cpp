@@ -408,6 +408,14 @@ void riscv2llvm::lift(MCInst &I) {
     liftFCvtFP();
     break;
 
+  // Zfbfmin
+  case RISCV::FCVT_BF16_S:
+    liftFCvtFP(FPFormat::IEEE, FPFormat::BFloat);
+    break;
+  case RISCV::FCVT_S_BF16:
+    liftFCvtFP(FPFormat::BFloat, FPFormat::IEEE);
+    break;
+
   case RISCV::FMV_H_X:
   case RISCV::FMV_W_X:
   case RISCV::FMV_D_X:

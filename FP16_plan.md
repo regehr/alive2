@@ -10,8 +10,9 @@ backend-tv.
   `"target-features"` attribute. NaN-boxing (`updateFPReg`, `isNaNBoxed`)
   works at any width, the `F*_H` register views are wired up, and the
   Zvfhmin conversions lift. Scalar `bfloat` at RVA23 (promoted to f32,
-  with the `__trunc{s,d}fbf2` libcalls) works as of 2026-12-14. Missing:
-  Zfbfmin, vector `bfloat` instructions, and vector `half` arithmetic (Zvfh).
+  with the `__trunc{s,d}fbf2` libcalls) works as of 2026-12-14, and so does
+  Zfbfmin (2026-12-14). Missing: vector `bfloat` instructions, and vector
+  `half` arithmetic (Zvfh).
   Vector `bfloat` arguments, returns, loads and stores work with
   `+zvfbfmin` (2026-12-14).
 - **AArch64:** as of 2026-12-14, scalar `half` and `bfloat` work at
@@ -24,6 +25,16 @@ backend-tv.
 - **Done (2026-12-14):** per-function `"target-cpu"`/`"target-features"`
   now reach the MC asm parser (the old GAPS 3.A.1), so `+fullfp16` and
   `+bf16` code parses on AArch64.
+
+- **Target selection (2026-12-14):** backend-tv now picks its target the
+  way llc does. Tests turn on an extension with a `"target-features"`
+  attribute on the function (or `-mattr` in TEST-ARGS; `-mattr` is appended
+  to the function's features), and the lifter's `STI` is
+  `TM.getSubtargetImpl(*srcFn)`, so the asm parser and `checkFeatures` see
+  the same features llc used. RV64 now requires LP64D, and AArch64 requires
+  FP and NEON; `-asm-input` skips those checks. Synthesized helpers
+  (`createBFloatTrunc`) copy srcFn's target attributes so that they still
+  inline.
 
 What llc emits for some small samples:
 
@@ -128,11 +139,14 @@ What llc emits for some small samples:
 
 ### RV64
 
-- [ ] `bfloat` scalars use the `F*_H` register views and the existing
+- [x] `bfloat` scalars use the `F*_H` register views and the existing
       NaN-boxing. Only the FP type a read produces depends on the
-      instruction.
-- [ ] Copy the `half` ABI tests (`half-gpr-*`, `nanbox-*-half*`) for
-      `bfloat`.
+      instruction. Done 2026-12-14: only the Zfbfmin conversions read or
+      write a 16-bit register as `bfloat` (`liftFCvtFP`'s format arguments);
+      everything else at RVA23 moves `bfloat` bits through integer or `half`
+      views, which is exact.
+- [x] Copy the `half` ABI tests (`half-gpr-*`, `nanbox-*-half*`) for
+      `bfloat`. Done 2026-12-14 (`tests/riscv-tv/abi/*bfloat*`).
 - [x] Vector `bfloat`: allow it only where Zvfbfmin makes it legal, and
       reject it with a clear error otherwise. Done 2026-12-14
       (`tests/riscv-tv/bfloat/vec-*`).
@@ -183,7 +197,12 @@ What llc emits for some small samples:
 
 ### RV64
 
-- [ ] Zfbfmin: `FCVT.BF16.S`, `FCVT.S.BF16`
+- [x] Zfbfmin: `FCVT.BF16.S`, `FCVT.S.BF16`. Done 2026-12-14
+      (`tests/riscv-tv/extensions/zfbfmin`). The Zfbfmin chapter gives no
+      NaN rule of its own, so the F chapter's default applies: a NaN result
+      is the canonical NaN (0x7fc0 for BF16). With Zfbfmin, `sitofp i32 to
+      bfloat` is correct (llc rounds to odd first). `fadd bfloat` times out
+      at 120 s.
 - [ ] Zvfbfmin: `VFWCVTBF16.F.F.V`, `VFNCVTBF16.F.F.W`
 - [ ] Zvfbfwma: `VFWMACCBF16` (`.vv`/`.vf`)
 - [ ] Zvfh: remove the SEW=16 `vectorError` gate

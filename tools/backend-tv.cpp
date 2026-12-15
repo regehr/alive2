@@ -10,7 +10,6 @@
 #include "tools/transform.h"
 #include "util/version.h"
 
-#include "Target/AArch64/AArch64Subtarget.h"
 #include "Target/RISCV/RISCVSubtarget.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -20,6 +19,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Metadata.h"
@@ -142,16 +142,11 @@ llvm::cl::opt<bool> save_lifted_ir(
     llvm::cl::desc("Save lifted LLVM IR to file (default=false)"),
     llvm::cl::init(false), llvm::cl::cat(alive_cmdargs));
 
-llvm::cl::opt<bool> run_replace_ptrtoint(
-    "run-replace-ptrtoint",
-    llvm::cl::desc(
-        "Replace ptr-int round trips with single GEP (default=true)"),
-    llvm::cl::init(true), llvm::cl::cat(alive_cmdargs));
-
 llvm::cl::opt<bool> test_replace_ptrtoint(
     "test-replace-ptrtoint",
-    llvm::cl::desc("Test run-replace-ptrtoint flag by running the pass on "
-                   "source (default=false)"),
+    llvm::cl::desc("Test the rewrite of ptr-int round trips into a single "
+                   "GEP, which is always applied to the lifted code, by "
+                   "running it on the source (default=false)"),
     llvm::cl::init(false), llvm::cl::cat(alive_cmdargs));
 
 llvm::cl::opt<string> opt_asm_input(
@@ -588,9 +583,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
       lifter::liftFunc(srcFn, std::move(AsmBuffer), lineMap, opt_optimize_tgt,
                        out, *TM, frameBytes);
 
-  if (run_replace_ptrtoint) {
-    tryReplacePtrtoInt(F2);
-  }
+  tryReplacePtrtoInt(F2);
 
   // after every change to the lifted code, so that this is what gets verified
   if (save_lifted_ir) {

@@ -124,7 +124,8 @@ class riscv2llvm final : public mc2llvm {
   void liftFCvtFromInt(unsigned srcBits, bool isSigned);
   void liftFCvtToInt(unsigned dstBits, bool isSigned);
   void liftFCvtModWD();
-  void liftFCvtFP();
+  void liftFCvtFP(FPFormat srcFmt = FPFormat::IEEE,
+                  FPFormat tgtFmt = FPFormat::IEEE);
   void liftFMvToFP();
   void liftFMvFromFP();
   void liftFRound();
