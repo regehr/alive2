@@ -451,10 +451,12 @@ void riscv2llvm::lift(MCInst &I) {
     break;
     CASE_FP_OPCODES(FMAX) : liftFMinMax(Intrinsic::maximumnum);
     break;
+  case RISCV::FMINM_H:
   case RISCV::FMINM_S:
   case RISCV::FMINM_D:
     liftFMinMax(Intrinsic::minimum);
     break;
+  case RISCV::FMAXM_H:
   case RISCV::FMAXM_S:
   case RISCV::FMAXM_D:
     liftFMinMax(Intrinsic::maximum);
@@ -468,10 +470,12 @@ void riscv2llvm::lift(MCInst &I) {
     break;
 
     // Quiet comparisons differ only in exception flags, which we do not model.
+  case RISCV::FLTQ_H:
   case RISCV::FLTQ_S:
   case RISCV::FLTQ_D:
     CASE_FP_OPCODES(FLT) : liftFCompare(FCmpInst::FCMP_OLT);
     break;
+  case RISCV::FLEQ_H:
   case RISCV::FLEQ_S:
   case RISCV::FLEQ_D:
     CASE_FP_OPCODES(FLE) : liftFCompare(FCmpInst::FCMP_OLE);
