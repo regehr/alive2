@@ -428,12 +428,13 @@ Fixed (2026-12-13):
   promoted to f32 lanes, and 4 lanes is usually too slow for the solver.
   Scalar FADD/FSUB/FMUL/FDIV/FNMUL, FSQRT, FCVT, FCVTXN, the FMADD family,
   FRINT*, by-element FMLA/FMLS/FMUL, vector FCVTL/FCVTN/FCVTXN and
-  FMIN/FMAX return exactly the NaN the Arm pseudocode does (FPCR.DN/AH/FZ
-  clear); vector FP arithmetic still returns LLVM's nondeterministic NaNs,
-  which can cause false alarms. With `+fullfp16`, every scalar `H` form of
-  those instructions, plus FABS, FNEG, FCMP/FCMPE, FCCMP/FCCMPE, FCSEL,
-  FMIN/FMAX(NM), FMOV (register and immediate), is lifted (2026-12-14,
-  `tests/arm-tv/fullfp16`); `v4f16`/`v8f16` forms are not.
+  FMIN/FMAX, and vector FP arithmetic (`lift_vec_fp`) return exactly the
+  NaN the Arm pseudocode does (FPCR.DN/AH/FZ clear). With `+fullfp16`,
+  every scalar `H` form of those instructions, plus FABS, FNEG, FCMP/FCMPE,
+  FCCMP/FCCMPE, FCSEL, FMIN/FMAX(NM), FMOV (register and immediate), and
+  the `v4f16`/`v8f16` forms of the vector ones, are lifted (2026-12-14,
+  `tests/arm-tv/fullfp16`). 8-lane `half` arithmetic and vector
+  FMA/FDIV/FSQRT time out.
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
 - **Other platforms:** because of the hard-coded target (1.B), Darwin's ABI
@@ -497,8 +498,8 @@ Other:
 
 LSE (`CAS`/`SWP`/`LDADD`…), RCPC `LDAPR`, CRC32, CSSC (`ABS/CNT/CTZ/SMAX/UMIN`
 scalar), dotprod (`SDOT/UDOT/USDOT`), v8.1 `SQRDMLAH/SQRDMLSH`, FlagM
-(`RMIF/SETF/CFINV`), `FRINT32/64`, FP16 vector arithmetic (`v4f16`/`v8f16`
-forms; the scalar `H` forms are lifted, see 3.B), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
+(`RMIF/SETF/CFINV`), `FRINT32/64`, FP16 `FMULX`/`FRECPE`/`FRSQRTE` and
+friends (the common FP16 forms are lifted, see 3.B), BF16, `FCMLA/FCADD`, AES/SHA, MOPS. SVE and SME are not modeled at all.
 
 ## 3.D Tooling and code structure
 

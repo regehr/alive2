@@ -147,7 +147,7 @@ What llc emits for some small samples:
     by-element FMUL. The NaN-rule tests are asm-input tests with constant
     inputs (`tests/arm-tv/fullfp16/f*nan*`, `fp/fmadd-s-*`,
     `fp/frintx/frintx-s-snan`).
-  - Still LLVM-style NaNs: all vector FP arithmetic.
+  - Vector FP arithmetic: done 2026-12-14 (`lift_vec_fp`), see below.
   - The ASL used is ASLp's copy of the v8.6 (2019-12) spec, in the nix
     store (`.../share/asli/mra_tools/arch/arch.asl`); the paths in AGENTS.md
     don't exist on this Linux machine.
@@ -202,8 +202,24 @@ What llc emits for some small samples:
   - min/max and rounding: `FMIN*`, `FMAX*`, `FRINT*`
   - conversions and moves: `SCVTF`, `UCVTF`, `FCVTAS` and friends,
     `FMOVHi`
-- [ ] `v4f16`/`v8f16` vector forms, then the by-element and across-vector
-      forms (`FMAXNMV` and friends)
+- [x] `v4f16`/`v8f16` vector forms, then the by-element and across-vector
+      forms (`FMAXNMV` and friends). Done 2026-12-14. A new `lift_vec_fp`
+      (`arm2llvm_fp_vec.cpp`) takes the arrangement from the opcode's name
+      (`splitVecFPName`) and lifts FABS, FNEG, FSQRT, FRINT*, FADD, FSUB,
+      FMUL, FDIV, FABD, FADDP (vector and scalar pairwise), FMLA/FMLS, and
+      by-element FMUL/FMLA/FMLS for 4h, 8h, 2s, 4s and 2d, all with the Arm
+      NaN rules. It replaces `lift_vec_fpbinop` and `lift_vec_fneg`, so
+      vector FADD/FSUB/FMUL/FNEG on f32/f64 now have the Arm NaN rules too,
+      and FDIV, FABS, FSQRT, FRINT*, FMLA/FMLS, FABD, FADDP and by-element
+      FMUL/FMLA/FMLS, which weren't lifted at all for f32/f64, are. FCM*,
+      FMIN/FMAX(NM), FMINP/FMAXP(NM) (and the scalar `v2i16p` forms),
+      FMINV/FMAXV(NM), FCVT*, SCVTF/UCVTF and FMOV (immediate) got the 16-bit
+      forms. Tests: `tests/arm-tv/fullfp16/vec-*`, `fp/vec-ops`,
+      `fp/vec-nan`; the existing 1,344 vector and FP tests still pass.
+  - Solver time: all 8-lane `half` arithmetic, and FMA, FDIV and FSQRT at any
+    vector shape, time out at 300 s. Lit only has the forms that verify in
+    under 30 s. `llvm.vector.reduce.fadd` can't be proven, since Alive2
+    doesn't model it.
 
 ### AArch64 `+bf16`
 

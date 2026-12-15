@@ -323,7 +323,6 @@ public:
   void lift_ins_gpr(unsigned opcode);
   void lift_ins_lane(unsigned opcode);
   void lift_fneg();
-  void lift_vec_fneg(unsigned opcode);
   void lift_fp_to_int(unsigned opcode);
   void lift_fcvt_4();
   void lift_fcvtxn();
@@ -352,7 +351,19 @@ public:
   void lift_fmla_mls(unsigned opcode);
   void lift_fnm(unsigned opcode);
   void lift_fsqrt();
-  void lift_vec_fpbinop(unsigned opcode);
+  // most vector FP arithmetic, in every arrangement: 4h, 8h, 2s, 4s, 2d
+  void lift_vec_fp(unsigned opcode);
+  // a vector FP opcode's name, such as FADDv8f16, FCMGTv4i16rz,
+  // FMLAv4i32_indexed or FMAXNMVv4i16v, split into its mnemonic (FADD,
+  // FCMGT, FMLA, FMAXNMV), its lane width, and its number of lanes
+  struct VecFPName {
+    llvm::StringRef mnemonic;
+    unsigned eltSize, numElts;
+  };
+  VecFPName splitVecFPName(unsigned opcode) const;
+  llvm::Value *armSqrt(llvm::Value *a);
+  // FPRoundInt with the rounding of FRINT<kind>, kind one of AIMNPXZ
+  llvm::Value *armRoundInt(llvm::Value *v, char kind);
   void lift_fcmp(unsigned opcode);
   void lift_fccmp();
   void lift_smov_vi(unsigned opcode);

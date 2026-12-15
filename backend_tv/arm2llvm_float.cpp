@@ -49,13 +49,14 @@ void arm2llvm::lift_fcmp(unsigned opcode) {
 
 // FPSqrt: a NaN operand goes through FPProcessNaN, and the square root of
 // a negative number other than -0.0 is the default NaN
-void arm2llvm::lift_fsqrt() {
-  auto a = readFromFPOperand(1);
+void arm2llvm::lift_fsqrt() { updateOutputReg(armSqrt(readFromFPOperand(1))); }
+
+// FPSqrt, lane-wise on a vector
+Value *arm2llvm::armSqrt(Value *a) {
   Value *res = createSQRT(a);
   res = createSelect(createIsFPClass(res, fcNan), armDefaultNaN(a->getType()),
                      res);
-  res = createSelect(createIsFPClass(a, fcNan), armQuietNaN(a), res);
-  updateOutputReg(res);
+  return createSelect(createIsFPClass(a, fcNan), armQuietNaN(a), res);
 }
 
 void arm2llvm::lift_fnm(unsigned opcode) {
@@ -356,6 +357,8 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
   case AArch64::FMINHrr:
   case AArch64::FMINSrr:
   case AArch64::FMINDrr:
+  case AArch64::FMINv4f16:
+  case AArch64::FMINv8f16:
   case AArch64::FMINv2f32:
   case AArch64::FMINv4f32:
   case AArch64::FMINv2f64:
@@ -365,6 +368,8 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
   case AArch64::FMAXHrr:
   case AArch64::FMAXSrr:
   case AArch64::FMAXDrr:
+  case AArch64::FMAXv4f16:
+  case AArch64::FMAXv8f16:
   case AArch64::FMAXv2f32:
   case AArch64::FMAXv4f32:
   case AArch64::FMAXv2f64:
@@ -374,6 +379,8 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
   case AArch64::FMINNMHrr:
   case AArch64::FMINNMSrr:
   case AArch64::FMINNMDrr:
+  case AArch64::FMINNMv4f16:
+  case AArch64::FMINNMv8f16:
   case AArch64::FMINNMv2f32:
   case AArch64::FMINNMv4f32:
   case AArch64::FMINNMv2f64:
@@ -383,6 +390,8 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
   case AArch64::FMAXNMHrr:
   case AArch64::FMAXNMSrr:
   case AArch64::FMAXNMDrr:
+  case AArch64::FMAXNMv4f16:
+  case AArch64::FMAXNMv8f16:
   case AArch64::FMAXNMv2f32:
   case AArch64::FMAXNMv4f32:
   case AArch64::FMAXNMv2f64:
@@ -393,31 +402,12 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
     assert(false);
   }
 
+  // the scalar forms end in Hrr, Srr, or Drr
   int eltSize = -1, numElts = -1;
-  switch (opcode) {
-  case AArch64::FMINv2f32:
-  case AArch64::FMAXv2f32:
-  case AArch64::FMINNMv2f32:
-  case AArch64::FMAXNMv2f32:
-    eltSize = 32;
-    numElts = 2;
-    break;
-  case AArch64::FMINv4f32:
-  case AArch64::FMAXv4f32:
-  case AArch64::FMINNMv4f32:
-  case AArch64::FMAXNMv4f32:
-    eltSize = 32;
-    numElts = 4;
-    break;
-  case AArch64::FMINv2f64:
-  case AArch64::FMAXv2f64:
-  case AArch64::FMINNMv2f64:
-  case AArch64::FMAXNMv2f64:
-    eltSize = 64;
-    numElts = 2;
-    break;
-  default:
-    break;
+  if (!MCII->getName(opcode).ends_with("rr")) {
+    auto shape = splitVecFPName(opcode);
+    eltSize = shape.eltSize;
+    numElts = shape.numElts;
   }
 
   Value *a, *b;
@@ -441,38 +431,58 @@ void arm2llvm::lift_fminmax(unsigned opcode) {
 void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
   bool isMin, isNum;
   switch (opcode) {
+  case AArch64::FMINPv4f16:
+  case AArch64::FMINPv8f16:
   case AArch64::FMINPv2f32:
   case AArch64::FMINPv4f32:
   case AArch64::FMINPv2f64:
+  case AArch64::FMINPv2i16p:
   case AArch64::FMINPv2i32p:
   case AArch64::FMINPv2i64p:
+  case AArch64::FMINVv4i16v:
+  case AArch64::FMINVv8i16v:
   case AArch64::FMINVv4i32v:
     isMin = true;
     isNum = false;
     break;
+  case AArch64::FMAXPv4f16:
+  case AArch64::FMAXPv8f16:
   case AArch64::FMAXPv2f32:
   case AArch64::FMAXPv4f32:
   case AArch64::FMAXPv2f64:
+  case AArch64::FMAXPv2i16p:
   case AArch64::FMAXPv2i32p:
   case AArch64::FMAXPv2i64p:
+  case AArch64::FMAXVv4i16v:
+  case AArch64::FMAXVv8i16v:
   case AArch64::FMAXVv4i32v:
     isMin = false;
     isNum = false;
     break;
+  case AArch64::FMINNMPv4f16:
+  case AArch64::FMINNMPv8f16:
   case AArch64::FMINNMPv2f32:
   case AArch64::FMINNMPv4f32:
   case AArch64::FMINNMPv2f64:
+  case AArch64::FMINNMPv2i16p:
   case AArch64::FMINNMPv2i32p:
   case AArch64::FMINNMPv2i64p:
+  case AArch64::FMINNMVv4i16v:
+  case AArch64::FMINNMVv8i16v:
   case AArch64::FMINNMVv4i32v:
     isMin = true;
     isNum = true;
     break;
+  case AArch64::FMAXNMPv4f16:
+  case AArch64::FMAXNMPv8f16:
   case AArch64::FMAXNMPv2f32:
   case AArch64::FMAXNMPv4f32:
   case AArch64::FMAXNMPv2f64:
+  case AArch64::FMAXNMPv2i16p:
   case AArch64::FMAXNMPv2i32p:
   case AArch64::FMAXNMPv2i64p:
+  case AArch64::FMAXNMVv4i16v:
+  case AArch64::FMAXNMVv8i16v:
   case AArch64::FMAXNMVv4i32v:
     isMin = false;
     isNum = true;
@@ -498,39 +508,27 @@ void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
   switch (opcode) {
   // vector pairwise: concatenate Vm:Vn, then lane e of the result combines
   // lanes 2e and 2e+1 of the concatenation
+  case AArch64::FMINPv4f16:
+  case AArch64::FMINPv8f16:
   case AArch64::FMINPv2f32:
   case AArch64::FMINPv4f32:
   case AArch64::FMINPv2f64:
+  case AArch64::FMAXPv4f16:
+  case AArch64::FMAXPv8f16:
   case AArch64::FMAXPv2f32:
   case AArch64::FMAXPv4f32:
   case AArch64::FMAXPv2f64:
+  case AArch64::FMINNMPv4f16:
+  case AArch64::FMINNMPv8f16:
   case AArch64::FMINNMPv2f32:
   case AArch64::FMINNMPv4f32:
   case AArch64::FMINNMPv2f64:
+  case AArch64::FMAXNMPv4f16:
+  case AArch64::FMAXNMPv8f16:
   case AArch64::FMAXNMPv2f32:
   case AArch64::FMAXNMPv4f32:
   case AArch64::FMAXNMPv2f64: {
-    unsigned eltSize, numElts;
-    switch (opcode) {
-    case AArch64::FMINPv2f32:
-    case AArch64::FMAXPv2f32:
-    case AArch64::FMINNMPv2f32:
-    case AArch64::FMAXNMPv2f32:
-      eltSize = 32;
-      numElts = 2;
-      break;
-    case AArch64::FMINPv4f32:
-    case AArch64::FMAXPv4f32:
-    case AArch64::FMINNMPv4f32:
-    case AArch64::FMAXNMPv4f32:
-      eltSize = 32;
-      numElts = 4;
-      break;
-    default:
-      eltSize = 64;
-      numElts = 2;
-      break;
-    }
+    auto [mnemonic, eltSize, numElts] = splitVecFPName(opcode);
     auto a = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
                                 /*isFP=*/true);
     auto b = readFromVecOperand(2, eltSize, numElts, /*isUpperHalf=*/false,
@@ -542,19 +540,20 @@ void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
   }
 
   // scalar pairwise: combine the two lanes of the source
+  case AArch64::FMINPv2i16p:
   case AArch64::FMINPv2i32p:
+  case AArch64::FMAXPv2i16p:
   case AArch64::FMAXPv2i32p:
+  case AArch64::FMINNMPv2i16p:
   case AArch64::FMINNMPv2i32p:
+  case AArch64::FMAXNMPv2i16p:
   case AArch64::FMAXNMPv2i32p:
   case AArch64::FMINPv2i64p:
   case AArch64::FMAXPv2i64p:
   case AArch64::FMINNMPv2i64p:
   case AArch64::FMAXNMPv2i64p: {
-    bool is32 =
-        opcode == AArch64::FMINPv2i32p || opcode == AArch64::FMAXPv2i32p ||
-        opcode == AArch64::FMINNMPv2i32p || opcode == AArch64::FMAXNMPv2i32p;
-    auto v = readFromVecOperand(1, is32 ? 32 : 64, 2, /*isUpperHalf=*/false,
-                                /*isFP=*/true);
+    auto v = readFromVecOperand(1, splitVecFPName(opcode).eltSize, 2,
+                                /*isUpperHalf=*/false, /*isFP=*/true);
     auto res = createArmFPMinMax(createExtractElement(v, 0),
                                  createExtractElement(v, 1), isMin, isNum);
     updateOutputReg(res);
@@ -564,12 +563,20 @@ void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
   // across vector: FPReduce splits the vector into halves, reduces each, and
   // combines them as op(lo, hi); for a power-of-two number of lanes, that is
   // the same as repeatedly combining adjacent lanes, lower lane first
+  case AArch64::FMINVv4i16v:
+  case AArch64::FMINVv8i16v:
   case AArch64::FMINVv4i32v:
+  case AArch64::FMAXVv4i16v:
+  case AArch64::FMAXVv8i16v:
   case AArch64::FMAXVv4i32v:
+  case AArch64::FMINNMVv4i16v:
+  case AArch64::FMINNMVv8i16v:
   case AArch64::FMINNMVv4i32v:
+  case AArch64::FMAXNMVv4i16v:
+  case AArch64::FMAXNMVv8i16v:
   case AArch64::FMAXNMVv4i32v: {
-    unsigned numElts = 4;
-    Value *v = readFromVecOperand(1, 32, numElts, /*isUpperHalf=*/false,
+    auto [mnemonic, eltSize, numElts] = splitVecFPName(opcode);
+    Value *v = readFromVecOperand(1, eltSize, numElts, /*isUpperHalf=*/false,
                                   /*isFP=*/true);
     for (; numElts > 1; numElts /= 2)
       v = createArmFPMinMax(evens(v, nullptr, numElts),
@@ -615,69 +622,66 @@ void arm2llvm::lift_fmov_half() {
 }
 
 void arm2llvm::lift_frint(unsigned opcode) {
-  auto &op1 = CurInst->getOperand(1);
-  assert(op1.isReg());
-  auto *v = readFromFPOperand(1);
-  auto md = MDString::get(Ctx, "fpexcept.strict");
-  Value *converted{nullptr};
+  char kind;
   switch (opcode) {
-  case AArch64::FRINTXHr:
-  case AArch64::FRINTXSr:
-  case AArch64::FRINTXDr: {
-    converted = createRound(v);
+#define FRINT(K)                                                               \
+  case AArch64::FRINT##K##Hr:                                                  \
+  case AArch64::FRINT##K##Sr:                                                  \
+  case AArch64::FRINT##K##Dr:                                                  \
+    kind = #K[0];                                                              \
     break;
-  }
-  case AArch64::FRINTAHr:
-  case AArch64::FRINTASr:
-  case AArch64::FRINTADr: {
-    converted = createConstrainedRound(v, md);
-    break;
-  }
-  case AArch64::FRINTMHr:
-  case AArch64::FRINTMSr:
-  case AArch64::FRINTMDr: {
-    converted = createConstrainedFloor(v, md);
-    break;
-  }
-  case AArch64::FRINTPHr:
-  case AArch64::FRINTPSr:
-  case AArch64::FRINTPDr: {
-    converted = createConstrainedCeil(v, md);
-    break;
-  }
-  case AArch64::FRINTZHr:
-  case AArch64::FRINTZSr:
-  case AArch64::FRINTZDr:
-  case AArch64::FRINTNHr:
-  case AArch64::FRINTNSr:
-  case AArch64::FRINTNDr:
-  case AArch64::FRINTIHr:
-  case AArch64::FRINTISr:
-  case AArch64::FRINTIDr: {
-    // FRINTI uses the FPCR rounding mode, which we assume is RNE (the
-    // default) and doesn't raise inexact, so it is nearbyint
-    Intrinsic::ID IID;
-    if (opcode == AArch64::FRINTZHr || opcode == AArch64::FRINTZSr ||
-        opcode == AArch64::FRINTZDr)
-      IID = Intrinsic::trunc;
-    else if (opcode == AArch64::FRINTNHr || opcode == AArch64::FRINTNSr ||
-             opcode == AArch64::FRINTNDr)
-      IID = Intrinsic::roundeven;
-    else
-      IID = Intrinsic::nearbyint;
-    auto *decl =
-        Intrinsic::getOrInsertDeclaration(LiftedModule, IID, v->getType());
-    converted = CallInst::Create(decl, {v}, nextName(), LLVMBB);
-    break;
-  }
+    FRINT(A)
+    FRINT(I)
+    FRINT(M)
+    FRINT(N)
+    FRINT(P)
+    FRINT(X)
+    FRINT(Z)
+#undef FRINT
   default:
     assert(false);
+    return;
   }
-  // FPRoundInt: a NaN goes through FPProcessNaN; LLVM leaves the NaN
-  // result unspecified
-  converted =
-      createSelect(createIsFPClass(v, fcNan), armQuietNaN(v), converted);
-  updateOutputReg(converted);
+  updateOutputReg(armRoundInt(readFromFPOperand(1), kind));
+}
+
+// FPRoundInt, lane-wise on a vector. FRINTA rounds ties away from zero,
+// FRINTM down, FRINTN to even, FRINTP up, and FRINTZ toward zero; FRINTI and
+// FRINTX use FPCR's rounding mode, which we assume is RNE (FRINTX also
+// raises inexact, which isn't modeled). a NaN goes through FPProcessNaN,
+// where LLVM would leave the NaN result unspecified
+Value *arm2llvm::armRoundInt(Value *v, char kind) {
+  Intrinsic::ID IID;
+  switch (kind) {
+  case 'A':
+    IID = Intrinsic::round;
+    break;
+  case 'M':
+    IID = Intrinsic::floor;
+    break;
+  case 'N':
+    IID = Intrinsic::roundeven;
+    break;
+  case 'P':
+    IID = Intrinsic::ceil;
+    break;
+  case 'Z':
+    IID = Intrinsic::trunc;
+    break;
+  case 'I':
+    IID = Intrinsic::nearbyint;
+    break;
+  case 'X':
+    IID = Intrinsic::rint;
+    break;
+  default:
+    assert(false);
+    return nullptr;
+  }
+  auto *decl =
+      Intrinsic::getOrInsertDeclaration(LiftedModule, IID, v->getType());
+  Value *res = CallInst::Create(decl, {v}, nextName(), LLVMBB);
+  return createSelect(createIsFPClass(v, fcNan), armQuietNaN(v), res);
 }
 
 void arm2llvm::lift_fcvt_4() {
@@ -825,6 +829,10 @@ struct ConvShape {
 ConvShape convShape(unsigned opcode) {
   switch (opcode) {
 #define VEC(R, S)                                                              \
+  case AArch64::FCVT##R##S##v4f16:                                             \
+    return {16, 4, false};                                                     \
+  case AArch64::FCVT##R##S##v8f16:                                             \
+    return {16, 8, false};                                                     \
   case AArch64::FCVT##R##S##v2f32:                                             \
     return {32, 2, false};                                                     \
   case AArch64::FCVT##R##S##v4f32:                                             \
@@ -843,6 +851,10 @@ ConvShape convShape(unsigned opcode) {
     VEC(Z, U)
 #undef VEC
 #define VEC(OP)                                                                \
+  case AArch64::OP##v4f16:                                                     \
+    return {16, 4, false};                                                     \
+  case AArch64::OP##v8f16:                                                     \
+    return {16, 8, false};                                                     \
   case AArch64::OP##v2f32:                                                     \
     return {32, 2, false};                                                     \
   case AArch64::OP##v4f32:                                                     \
@@ -913,6 +925,8 @@ void arm2llvm::lift_fp_to_int(unsigned opcode) {
   case AArch64::FCVT##R##S##UXDr:                                              \
   case AArch64::FCVT##R##S##v1i32:                                             \
   case AArch64::FCVT##R##S##v1i64:                                             \
+  case AArch64::FCVT##R##S##v4f16:                                             \
+  case AArch64::FCVT##R##S##v8f16:                                             \
   case AArch64::FCVT##R##S##v2f32:                                             \
   case AArch64::FCVT##R##S##v4f32:                                             \
   case AArch64::FCVT##R##S##v2f64:                                             \
@@ -1030,6 +1044,8 @@ void arm2llvm::lift_int_to_fp(unsigned opcode) {
   case AArch64::OP##v1i64:                                                     \
   case AArch64::OP##s:                                                         \
   case AArch64::OP##d:                                                         \
+  case AArch64::OP##v4f16:                                                     \
+  case AArch64::OP##v8f16:                                                     \
   case AArch64::OP##v2f32:                                                     \
   case AArch64::OP##v4f32:                                                     \
   case AArch64::OP##v2f64:                                                     \

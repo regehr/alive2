@@ -765,11 +765,6 @@ void arm2llvm::lift(MCInst &I) {
     lift_fneg();
     break;
 
-  case AArch64::FNEGv2f32:
-  case AArch64::FNEGv4f32:
-  case AArch64::FNEGv2f64:
-    lift_vec_fneg(opcode);
-    break;
 
   case AArch64::FCVTASUWHr:
   case AArch64::FCVTASUWSr:
@@ -779,6 +774,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTASUXDr:
   case AArch64::FCVTASv1i32:
   case AArch64::FCVTASv1i64:
+  case AArch64::FCVTASv4f16:
+  case AArch64::FCVTASv8f16:
   case AArch64::FCVTASv2f32:
   case AArch64::FCVTASv4f32:
   case AArch64::FCVTASv2f64:
@@ -790,6 +787,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTAUUXDr:
   case AArch64::FCVTAUv1i32:
   case AArch64::FCVTAUv1i64:
+  case AArch64::FCVTAUv4f16:
+  case AArch64::FCVTAUv8f16:
   case AArch64::FCVTAUv2f32:
   case AArch64::FCVTAUv4f32:
   case AArch64::FCVTAUv2f64:
@@ -801,6 +800,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTNSUXDr:
   case AArch64::FCVTNSv1i32:
   case AArch64::FCVTNSv1i64:
+  case AArch64::FCVTNSv4f16:
+  case AArch64::FCVTNSv8f16:
   case AArch64::FCVTNSv2f32:
   case AArch64::FCVTNSv4f32:
   case AArch64::FCVTNSv2f64:
@@ -812,6 +813,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTNUUXDr:
   case AArch64::FCVTNUv1i32:
   case AArch64::FCVTNUv1i64:
+  case AArch64::FCVTNUv4f16:
+  case AArch64::FCVTNUv8f16:
   case AArch64::FCVTNUv2f32:
   case AArch64::FCVTNUv4f32:
   case AArch64::FCVTNUv2f64:
@@ -823,6 +826,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTMSUXDr:
   case AArch64::FCVTMSv1i32:
   case AArch64::FCVTMSv1i64:
+  case AArch64::FCVTMSv4f16:
+  case AArch64::FCVTMSv8f16:
   case AArch64::FCVTMSv2f32:
   case AArch64::FCVTMSv4f32:
   case AArch64::FCVTMSv2f64:
@@ -834,6 +839,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTMUUXDr:
   case AArch64::FCVTMUv1i32:
   case AArch64::FCVTMUv1i64:
+  case AArch64::FCVTMUv4f16:
+  case AArch64::FCVTMUv8f16:
   case AArch64::FCVTMUv2f32:
   case AArch64::FCVTMUv4f32:
   case AArch64::FCVTMUv2f64:
@@ -845,6 +852,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTPSUXDr:
   case AArch64::FCVTPSv1i32:
   case AArch64::FCVTPSv1i64:
+  case AArch64::FCVTPSv4f16:
+  case AArch64::FCVTPSv8f16:
   case AArch64::FCVTPSv2f32:
   case AArch64::FCVTPSv4f32:
   case AArch64::FCVTPSv2f64:
@@ -856,6 +865,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTPUUXDr:
   case AArch64::FCVTPUv1i32:
   case AArch64::FCVTPUv1i64:
+  case AArch64::FCVTPUv4f16:
+  case AArch64::FCVTPUv8f16:
   case AArch64::FCVTPUv2f32:
   case AArch64::FCVTPUv4f32:
   case AArch64::FCVTPUv2f64:
@@ -867,6 +878,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTZSUXDr:
   case AArch64::FCVTZSv1i32:
   case AArch64::FCVTZSv1i64:
+  case AArch64::FCVTZSv4f16:
+  case AArch64::FCVTZSv8f16:
   case AArch64::FCVTZSv2f32:
   case AArch64::FCVTZSv4f32:
   case AArch64::FCVTZSv2f64:
@@ -878,6 +891,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCVTZUUXDr:
   case AArch64::FCVTZUv1i32:
   case AArch64::FCVTZUv1i64:
+  case AArch64::FCVTZUv4f16:
+  case AArch64::FCVTZUv8f16:
   case AArch64::FCVTZUv2f32:
   case AArch64::FCVTZUv4f32:
   case AArch64::FCVTZUv2f64:
@@ -966,6 +981,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::SCVTFv1i64:
   case AArch64::SCVTFs:
   case AArch64::SCVTFd:
+  case AArch64::SCVTFv4f16:
+  case AArch64::SCVTFv8f16:
   case AArch64::SCVTFv2f32:
   case AArch64::SCVTFv4f32:
   case AArch64::SCVTFv2f64:
@@ -986,6 +1003,8 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::UCVTFv1i64:
   case AArch64::UCVTFs:
   case AArch64::UCVTFd:
+  case AArch64::UCVTFv4f16:
+  case AArch64::UCVTFv8f16:
   case AArch64::UCVTFv2f32:
   case AArch64::UCVTFv4f32:
   case AArch64::UCVTFv2f64:
@@ -1018,6 +1037,8 @@ void arm2llvm::lift(MCInst &I) {
     lift_fmov_2(opcode);
     break;
 
+  case AArch64::FMOVv4f16_ns:
+  case AArch64::FMOVv8f16_ns:
   case AArch64::FMOVv2f32_ns:
   case AArch64::FMOVv4f32_ns:
   case AArch64::FMOVv2f64_ns:
@@ -1042,44 +1063,72 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FMINNMDrr:
   case AArch64::FMAXDrr:
   case AArch64::FMAXNMDrr:
+  case AArch64::FMINv4f16:
+  case AArch64::FMINv8f16:
   case AArch64::FMINv2f32:
   case AArch64::FMINv4f32:
   case AArch64::FMINv2f64:
+  case AArch64::FMAXv4f16:
+  case AArch64::FMAXv8f16:
   case AArch64::FMAXv2f32:
   case AArch64::FMAXv4f32:
   case AArch64::FMAXv2f64:
+  case AArch64::FMINNMv4f16:
+  case AArch64::FMINNMv8f16:
   case AArch64::FMINNMv2f32:
   case AArch64::FMINNMv4f32:
   case AArch64::FMINNMv2f64:
+  case AArch64::FMAXNMv4f16:
+  case AArch64::FMAXNMv8f16:
   case AArch64::FMAXNMv2f32:
   case AArch64::FMAXNMv4f32:
   case AArch64::FMAXNMv2f64:
     lift_fminmax(opcode);
     break;
 
+  case AArch64::FMINPv4f16:
+  case AArch64::FMINPv8f16:
   case AArch64::FMINPv2f32:
   case AArch64::FMINPv4f32:
   case AArch64::FMINPv2f64:
+  case AArch64::FMINPv2i16p:
   case AArch64::FMINPv2i32p:
   case AArch64::FMINPv2i64p:
+  case AArch64::FMAXPv4f16:
+  case AArch64::FMAXPv8f16:
   case AArch64::FMAXPv2f32:
   case AArch64::FMAXPv4f32:
   case AArch64::FMAXPv2f64:
+  case AArch64::FMAXPv2i16p:
   case AArch64::FMAXPv2i32p:
   case AArch64::FMAXPv2i64p:
+  case AArch64::FMINNMPv4f16:
+  case AArch64::FMINNMPv8f16:
   case AArch64::FMINNMPv2f32:
   case AArch64::FMINNMPv4f32:
   case AArch64::FMINNMPv2f64:
+  case AArch64::FMINNMPv2i16p:
   case AArch64::FMINNMPv2i32p:
   case AArch64::FMINNMPv2i64p:
+  case AArch64::FMAXNMPv4f16:
+  case AArch64::FMAXNMPv8f16:
   case AArch64::FMAXNMPv2f32:
   case AArch64::FMAXNMPv4f32:
   case AArch64::FMAXNMPv2f64:
+  case AArch64::FMAXNMPv2i16p:
   case AArch64::FMAXNMPv2i32p:
   case AArch64::FMAXNMPv2i64p:
+  case AArch64::FMINVv4i16v:
+  case AArch64::FMINVv8i16v:
   case AArch64::FMINVv4i32v:
+  case AArch64::FMAXVv4i16v:
+  case AArch64::FMAXVv8i16v:
   case AArch64::FMAXVv4i32v:
+  case AArch64::FMINNMVv4i16v:
+  case AArch64::FMINNMVv8i16v:
   case AArch64::FMINNMVv4i32v:
+  case AArch64::FMAXNMVv4i16v:
+  case AArch64::FMAXNMVv8i16v:
   case AArch64::FMAXNMVv4i32v:
     lift_fminmax_pairwise(opcode);
     break;
@@ -1135,16 +1184,45 @@ void arm2llvm::lift(MCInst &I) {
     lift_fsqrt();
     break;
 
-  case AArch64::FADDv2f32:
-  case AArch64::FADDv4f32:
-  case AArch64::FADDv2f64:
-  case AArch64::FSUBv2f32:
-  case AArch64::FSUBv4f32:
-  case AArch64::FSUBv2f64:
-  case AArch64::FMULv2f32:
-  case AArch64::FMULv4f32:
-  case AArch64::FMULv2f64:
-    lift_vec_fpbinop(opcode);
+#define VEC_FP(OP)                                                             \
+  case AArch64::OP##v4f16:                                                     \
+  case AArch64::OP##v8f16:                                                     \
+  case AArch64::OP##v2f32:                                                     \
+  case AArch64::OP##v4f32:                                                     \
+  case AArch64::OP##v2f64:
+#define VEC_FP_INDEXED(OP)                                                     \
+  case AArch64::OP##v4i16_indexed:                                             \
+  case AArch64::OP##v8i16_indexed:                                             \
+  case AArch64::OP##v2i32_indexed:                                             \
+  case AArch64::OP##v4i32_indexed:                                             \
+  case AArch64::OP##v2i64_indexed:
+    VEC_FP(FABS)
+    VEC_FP(FNEG)
+    VEC_FP(FSQRT)
+    VEC_FP(FRINTA)
+    VEC_FP(FRINTI)
+    VEC_FP(FRINTM)
+    VEC_FP(FRINTN)
+    VEC_FP(FRINTP)
+    VEC_FP(FRINTX)
+    VEC_FP(FRINTZ)
+    VEC_FP(FADD)
+    VEC_FP(FSUB)
+    VEC_FP(FMUL)
+    VEC_FP(FDIV)
+    VEC_FP(FABD)
+    VEC_FP(FADDP)
+    VEC_FP(FMLA)
+    VEC_FP(FMLS)
+    VEC_FP_INDEXED(FMUL)
+    VEC_FP_INDEXED(FMLA)
+    VEC_FP_INDEXED(FMLS)
+#undef VEC_FP
+#undef VEC_FP_INDEXED
+  case AArch64::FADDPv2i16p:
+  case AArch64::FADDPv2i32p:
+  case AArch64::FADDPv2i64p:
+    lift_vec_fp(opcode);
     break;
 
   case AArch64::FCMPSri:
@@ -1398,6 +1476,22 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FCMGEv2i32rz:
   case AArch64::FCMGEv4i32rz:
   case AArch64::FCMGEv2i64rz:
+  case AArch64::FCMEQv4i16rz:
+  case AArch64::FCMEQv8i16rz:
+  case AArch64::FCMGTv4i16rz:
+  case AArch64::FCMGTv8i16rz:
+  case AArch64::FCMGEv4i16rz:
+  case AArch64::FCMGEv8i16rz:
+  case AArch64::FCMLEv4i16rz:
+  case AArch64::FCMLEv8i16rz:
+  case AArch64::FCMLTv4i16rz:
+  case AArch64::FCMLTv8i16rz:
+  case AArch64::FCMEQv4f16:
+  case AArch64::FCMEQv8f16:
+  case AArch64::FCMGTv4f16:
+  case AArch64::FCMGTv8f16:
+  case AArch64::FCMGEv4f16:
+  case AArch64::FCMGEv8f16:
   case AArch64::FCMEQv2f32:
   case AArch64::FCMEQv4f32:
   case AArch64::FCMEQv2f64:
