@@ -274,8 +274,14 @@ What llc emits for some small samples:
       NaN (0x7e00), NaN-boxing of the `.vf` scalar at 16 bits, ordered vs
       reassociated sums, and round-to-odd avoiding double rounding on
       f64->f16 (`tests/riscv-tv/extensions/zvfh`, 53 tests).
-- [ ] Audit the Zfa `.h` forms (`fli.h`, `fround.h`, `froundnx.h`,
-      `fminm.h`/`fmaxm.h`, `fleq.h`/`fltq.h`).
+- [x] Audit the Zfa `.h` forms. Done 2026-12-14. `fminm.h`, `fmaxm.h`,
+      `fltq.h` and `fleq.h` had no dispatch case and were unsupported; they
+      now share the `.s`/`.d` lifters. `fli.h`, `fround.h` and `froundnx.h`
+      already lifted; the `fli` table matches the spec for half (entry 29,
+      2^16, loads +inf; entries 2 and 3 are subnormal). Tests in
+      `tests/riscv-tv/extensions/f`: bit-exact `fminm_h`/`fmaxm_h` over all
+      inputs, `fround_h_rdn`, `froundnx_h`, `fltq_h`/`fleq_h`, three wrong
+      variants, and `zfa-*-half` llc tests.
 
 ## LLVM bugs found so far
 
