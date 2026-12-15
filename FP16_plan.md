@@ -189,8 +189,17 @@ What llc emits for some small samples:
       Verified by hand but too slow for lit: llc's
       `fptrunc <2 x double> to <2 x bfloat>` takes over 60 s (passes with
       `-smt-to=300000`), and an asm-input variant using `fcvtxn2` takes 52 s.
-- [ ] H-register loads, stores and lane moves, wherever probes show them
-      missing
+- [x] H-register loads, stores and lane moves. Checked 2026-12-14: nothing
+      was missing. 188 probes (`half` and `bfloat`, with and without
+      `+fullfp16,+bf16`) covered `ldr`/`ldur`/`str h` with immediate, scaled
+      register, `sxtw` and pre-index addressing, stack arguments, `ld1`/`st1`
+      lane, `ld1r`, `dup`, `mov` lane forms, `fmov` to and from W, `fcsel h`,
+      and variable-index extract/insert through the stack; all verify except
+      a post-increment load through a pointer that is itself loaded and
+      stored back, which times out the same way for `float` and `i16`.
+      Tests: `tests/arm-tv/fullfp16/hreg-*`, including four wrong-asm tests
+      showing Alive2 catches a quieted NaN payload, wrong lanes and a wrong
+      offset.
 
 ### AArch64 `+fullfp16`
 
