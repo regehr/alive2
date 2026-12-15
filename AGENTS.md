@@ -43,3 +43,33 @@ capable remote machine to do this).
 
 backend-tv can directly process assembly language using the --asm-input
 command line flag.
+
+# Running lit tests
+
+Do not modify the files under tests/lit.
+
+NEVER pass more than one test *file* to lit in a single invocation.
+Our lit fork hangs forever when you do: tests named as files get no
+" (classic)"/" (alive2)" suffix, display.py throws on the second
+printed result, the exception kills multiprocessing's result-handler
+thread, and lit then spins at 100% CPU with no backend-tv child,
+waiting forever. Instead:
+
+- To run whole directories, pass the directories:
+  `cd build && python3 ../tests/lit/lit.py -s -j32 ../tests/arm-tv/misc`
+  or `./arm-tests.sh misc`, `./riscv-tests.sh loads`.
+- To run a set of individual tests, pass the directory that contains
+  them and pick them with --filter (a regex matched against the test
+  name), e.g.
+  `python3 ../tests/lit/lit.py -v --filter='misc/(bicsx|bswap-32)\.aarch64\.ll' ../tests/arm-tv/misc`
+  or `./arm-tests.sh -v '--filter=misc/(bicsx|bswap-32)\.aarch64\.ll' misc`
+  (the wrappers only accept flags as a single `-...` argument).
+- Passing exactly one test file is fine.
+
+If a lit run still seems hung, check whether a backend-tv / alive-tv
+child is running. If one is, a test is just slow: lit's --timeout is
+NOT enforced by our Alive2Test format, and -smt-to only bounds each
+solver query. Stop only lit processes you started, by PID.
+
+Don't pipe a long lit run into `head`: lit keeps running after the
+pipe closes. Redirect to a file in your scratchpad and read that.
