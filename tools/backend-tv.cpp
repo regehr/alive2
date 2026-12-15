@@ -28,7 +28,6 @@
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/MC/MCTargetOptionsCommandFlags.h"
 #include "llvm/MC/TargetRegistry.h"
-#include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/SourceMgr.h"
@@ -38,8 +37,6 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
-#include "llvm/Transforms/IPO/GlobalDCE.h"
-#include "llvm/Transforms/IPO/Internalize.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 
 #include <filesystem>
@@ -133,14 +130,6 @@ llvm::cl::opt<bool> opt_terse(
     llvm::cl::desc("Report only the assembly, the refinement check and any "
                    "errors, without the lifter's progress trace "
                    "(default=false)"),
-    llvm::cl::cat(alive_cmdargs), llvm::cl::init(false));
-
-llvm::cl::opt<bool> opt_internalize(
-    LLVM_ARGS_PREFIX "internalize",
-    llvm::cl::desc(
-        "Internalize the module before performing TV, to allow removing more "
-        "clutter. WARNING: this sometimes changes the generated code, which "
-        "can invalidate TV results, generally do not use (default=false)"),
     llvm::cl::cat(alive_cmdargs), llvm::cl::init(false));
 
 llvm::cl::opt<string> opt_asm_output("asm-output",
@@ -565,36 +554,6 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
     exit(0);
   }
 
-  if (opt_internalize) {
-    // nuke everything not reachable from the target function; this is
-    // useful for removing clutter but should never be used when you
-    // want to trust the results, since changing linkage can change
-    // codegen
-
-    srcFn->setLinkage(llvm::GlobalValue::LinkageTypes::ExternalLinkage);
-
-    llvm::LoopAnalysisManager LAM;
-    llvm::FunctionAnalysisManager FAM;
-    llvm::CGSCCAnalysisManager CGAM;
-    llvm::ModuleAnalysisManager MAM;
-    llvm::PassBuilder PB(srcModule->getContext());
-    llvm::ModulePassManager MPM;
-
-    PB.registerModuleAnalyses(MAM);
-    PB.registerCGSCCAnalyses(CGAM);
-    PB.registerFunctionAnalyses(FAM);
-    PB.registerLoopAnalyses(LAM);
-    PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
-
-    auto preserve = [srcFn](const llvm::GlobalValue &GV) {
-      return &GV == srcFn;
-    };
-
-    MPM.addPass(llvm::InternalizePass(preserve));
-    MPM.addPass(llvm::GlobalDCEPass());
-    MPM.run(*srcModule, MAM);
-  }
-
   unique_ptr<llvm::MemoryBuffer> AsmBuffer;
   // stack frame size from the code generator; not available when the
   // assembly comes from a file
@@ -663,6 +622,20 @@ int main(int argc, char **argv) {
       R"EOF(Alive2-based backend translation validator:
 version )EOF";
   Usage += alive_version;
+
+  // as in llc, the targets must be initialized before the command line is
+  // parsed: initializing a target registers its own options, such as
+  // -riscv-v-vector-bits-min and -aarch64-sve-vector-bits-min
+  LLVMInitializeAArch64TargetInfo();
+  LLVMInitializeAArch64Target();
+  LLVMInitializeAArch64TargetMC();
+  LLVMInitializeAArch64AsmParser();
+  LLVMInitializeAArch64AsmPrinter();
+  LLVMInitializeRISCVTargetInfo();
+  LLVMInitializeRISCVTarget();
+  LLVMInitializeRISCVTargetMC();
+  LLVMInitializeRISCVAsmParser();
+  LLVMInitializeRISCVAsmPrinter();
 
   llvm::cl::HideUnrelatedOptions(alive_cmdargs);
   // TEMPORARY, TO BE REMOVED along with expandTemporaryBackendOption()
@@ -744,17 +717,6 @@ version )EOF";
   //  - -mcpu and -mtune apply to functions without their own "target-cpu"
   //    and "tune-cpu"; -mattr is appended to each function's
   //    "target-features", so on a conflict the command line wins
-  LLVMInitializeAArch64TargetInfo();
-  LLVMInitializeAArch64Target();
-  LLVMInitializeAArch64TargetMC();
-  LLVMInitializeAArch64AsmParser();
-  LLVMInitializeAArch64AsmPrinter();
-  LLVMInitializeRISCVTargetInfo();
-  LLVMInitializeRISCVTarget();
-  LLVMInitializeRISCVTargetMC();
-  LLVMInitializeRISCVAsmParser();
-  LLVMInitializeRISCVAsmPrinter();
-
   llvm::Triple TheTriple = srcModule->getTargetTriple();
   if (!opt_mtriple.empty())
     TheTriple = llvm::Triple(llvm::Triple::normalize(opt_mtriple));
