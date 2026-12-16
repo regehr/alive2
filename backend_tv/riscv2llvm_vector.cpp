@@ -795,6 +795,16 @@ Value *riscv2llvm::createVIntOp(VIntOp op, Value *a, Value *b) {
   case VIntOp::Ror:
     return createFShr(a, a, b);
 
+  // Zvbc: the low and high 64 bits of the 128-bit carry-less product
+  case VIntOp::ClMul:
+    return createClmul(a, b);
+  case VIntOp::ClMulH: {
+    auto wideTy = getVecTy(128, n);
+    auto prod = createClmul(createZExt(a, wideTy), createZExt(b, wideTy));
+    return createTrunc(createRawLShr(prod, ConstantInt::get(wideTy, 64)),
+                       vecTy);
+  }
+
   // the result is clamped to the closest representable value
   case VIntOp::SAddU:
     return createUAddSat(a, b);
@@ -825,6 +835,9 @@ void riscv2llvm::addVSrc(vector<VOperand> &srcs, int idx, unsigned EEW,
 // vop.vv vd, vs2, vs1, vm / vop.vx vd, vs2, rs1, vm / vop.vi vd, vs2, imm, vm
 void riscv2llvm::liftVIntBinary(VIntOp op) {
   auto cfg = getVConfig();
+  // the Zvbc encodings with any other SEW are reserved
+  if ((op == VIntOp::ClMul || op == VIntOp::ClMulH) && cfg.SEW != 64)
+    vectorError("vclmul and vclmulh are reserved for SEW other than 64");
   auto n = numVElts(cfg.SEW, cfg.LMULLog2);
   auto S = cfg.SEW;
   auto L = cfg.LMULLog2;

@@ -449,6 +449,30 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::LD1i16_POST:
   case AArch64::LD1i32_POST:
   case AArch64::LD1i64_POST:
+  case AArch64::LD2i8:
+  case AArch64::LD2i16:
+  case AArch64::LD2i32:
+  case AArch64::LD2i64:
+  case AArch64::LD3i8:
+  case AArch64::LD3i16:
+  case AArch64::LD3i32:
+  case AArch64::LD3i64:
+  case AArch64::LD4i8:
+  case AArch64::LD4i16:
+  case AArch64::LD4i32:
+  case AArch64::LD4i64:
+  case AArch64::LD2i8_POST:
+  case AArch64::LD2i16_POST:
+  case AArch64::LD2i32_POST:
+  case AArch64::LD2i64_POST:
+  case AArch64::LD3i8_POST:
+  case AArch64::LD3i16_POST:
+  case AArch64::LD3i32_POST:
+  case AArch64::LD3i64_POST:
+  case AArch64::LD4i8_POST:
+  case AArch64::LD4i16_POST:
+  case AArch64::LD4i32_POST:
+  case AArch64::LD4i64_POST:
     lift_ld1(opcode);
     break;
 
@@ -609,6 +633,30 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::ST1i16_POST:
   case AArch64::ST1i32_POST:
   case AArch64::ST1i64_POST:
+  case AArch64::ST2i8:
+  case AArch64::ST2i16:
+  case AArch64::ST2i32:
+  case AArch64::ST2i64:
+  case AArch64::ST3i8:
+  case AArch64::ST3i16:
+  case AArch64::ST3i32:
+  case AArch64::ST3i64:
+  case AArch64::ST4i8:
+  case AArch64::ST4i16:
+  case AArch64::ST4i32:
+  case AArch64::ST4i64:
+  case AArch64::ST2i8_POST:
+  case AArch64::ST2i16_POST:
+  case AArch64::ST2i32_POST:
+  case AArch64::ST2i64_POST:
+  case AArch64::ST3i8_POST:
+  case AArch64::ST3i16_POST:
+  case AArch64::ST3i32_POST:
+  case AArch64::ST3i64_POST:
+  case AArch64::ST4i8_POST:
+  case AArch64::ST4i16_POST:
+  case AArch64::ST4i32_POST:
+  case AArch64::ST4i64_POST:
     lift_str_4(opcode);
     break;
 
@@ -2745,6 +2793,44 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::SQDMULLv8i16_indexed:
   case AArch64::SQDMULLv8i16_v4i32:
     lift_sqdmull(opcode);
+    break;
+
+  case AArch64::SQRDMLAHv1i16:
+  case AArch64::SQRDMLAHv1i16_indexed:
+  case AArch64::SQRDMLAHv1i32:
+  case AArch64::SQRDMLAHv1i32_indexed:
+  case AArch64::SQRDMLAHv4i16:
+  case AArch64::SQRDMLAHv4i16_indexed:
+  case AArch64::SQRDMLAHv8i16:
+  case AArch64::SQRDMLAHv8i16_indexed:
+  case AArch64::SQRDMLAHv2i32:
+  case AArch64::SQRDMLAHv2i32_indexed:
+  case AArch64::SQRDMLAHv4i32:
+  case AArch64::SQRDMLAHv4i32_indexed:
+  case AArch64::SQRDMLSHv1i16:
+  case AArch64::SQRDMLSHv1i16_indexed:
+  case AArch64::SQRDMLSHv1i32:
+  case AArch64::SQRDMLSHv1i32_indexed:
+  case AArch64::SQRDMLSHv4i16:
+  case AArch64::SQRDMLSHv4i16_indexed:
+  case AArch64::SQRDMLSHv8i16:
+  case AArch64::SQRDMLSHv8i16_indexed:
+  case AArch64::SQRDMLSHv2i32:
+  case AArch64::SQRDMLSHv2i32_indexed:
+  case AArch64::SQRDMLSHv4i32:
+  case AArch64::SQRDMLSHv4i32_indexed:
+    lift_sqrdmlah(opcode);
+    break;
+
+  case AArch64::SDOTv8i8:
+  case AArch64::SDOTv16i8:
+  case AArch64::SDOTlanev8i8:
+  case AArch64::SDOTlanev16i8:
+  case AArch64::UDOTv8i8:
+  case AArch64::UDOTv16i8:
+  case AArch64::UDOTlanev8i8:
+  case AArch64::UDOTlanev16i8:
+    lift_dot(opcode);
     break;
 
   default:

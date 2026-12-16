@@ -122,6 +122,93 @@ void riscv2llvm::liftStore(unsigned bits) {
 }
 
 /*
+ * Zcmp: compressed prologues and epilogues. The ISA manual gives these as
+ * pseudocode, not Sail
+ */
+
+// the registers that rlist names (4 = {ra}, 5 = {ra, s0}, ..., 14 =
+// {ra, s0-s9}, 15 = {ra, s0-s11}), in the order the pseudocode stores and
+// loads them: x27 down to x18, then x9, x8, x1. and stack_adj_base, the
+// RV64 frame size that holds them
+static void zcmpRegs(int64_t rlist, SmallVectorImpl<unsigned> &regs,
+                     unsigned &base) {
+  assert(rlist >= 4 && rlist <= 15 && "reserved rlist");
+  // number of registers from x18 up: s2-s9 for rlist 7-14, s2-s11 for 15
+  unsigned nHigh = rlist == 15 ? 10 : rlist >= 7 ? rlist - 6 : 0;
+  for (unsigned i = nHigh; i > 0; --i)
+    regs.push_back(RISCV::X18 + i - 1);
+  if (rlist >= 6)
+    regs.push_back(RISCV::X9);
+  if (rlist >= 5)
+    regs.push_back(RISCV::X8);
+  regs.push_back(RISCV::X1);
+  static const unsigned bases[16] = {0,  0,  0,  0,  16, 16, 32, 32,
+                                     48, 48, 64, 64, 80, 80, 96, 112};
+  base = bases[rlist];
+}
+
+// CM_PUSH: store the listed registers at sp-8, sp-16, ... (x27 first,
+// ra last), then sp -= stack_adj, where stack_adj = stack_adj_base +
+// spimm * 16. the MCInst holds rlist and spimm * 16
+//
+// CM_POP, CM_POPRET, CM_POPRETZ: load the same slots of the frame being
+// destroyed, from sp + stack_adj - 8 down, then sp += stack_adj;
+// cm.popretz also zeroes a0, and both popret forms then return
+void riscv2llvm::liftZcmpPushPop(unsigned opcode) {
+  SmallVector<unsigned, 13> regs;
+  unsigned base;
+  auto rlist = getImm(0);
+  if (rlist < 4) {
+    *out << "\nERROR: reserved Zcmp register list\n\n";
+    exit(-1);
+  }
+  zcmpRegs(rlist, regs, base);
+  int64_t stackAdj = base + getImm(1);
+  auto i64 = getIntTy(64);
+  auto ptrTy = PointerType::get(Ctx, 0);
+  auto sp = readFromReg(RISCV::X2, ptrTy);
+  bool push = opcode == RISCV::CM_PUSH;
+  // the first slot, relative to sp on entry
+  int64_t off = push ? -8 : stackAdj - 8;
+  for (auto reg : regs) {
+    auto addr = createGEP(getIntTy(8), sp, {getSignedIntConst(off, 64)},
+                          nextName());
+    if (push)
+      createStore(readFromReg(reg, i64), addr);
+    else
+      updateReg(createLoad(i64, addr), reg);
+    off -= 8;
+  }
+  auto spInt = readFromReg(RISCV::X2, i64);
+  updateReg(createAdd(spInt, getSignedIntConst(push ? -stackAdj : stackAdj,
+                                               64)),
+            RISCV::X2);
+  if (opcode == RISCV::CM_POPRETZ)
+    updateReg(getUnsignedIntConst(0, 64), RISCV::X10);
+  if (opcode == RISCV::CM_POPRET || opcode == RISCV::CM_POPRETZ)
+    doReturn();
+}
+
+// CM_MVSA01 r1s', r2s': r1s' = a0, r2s' = a1
+// CM_MVA01S r1s', r2s': a0 = r1s', a1 = r2s'
+// the sources are read before either destination is written; the
+// assembler only accepts s0-s7, and two different registers for mvsa01
+void riscv2llvm::liftZcmpMove(unsigned opcode) {
+  auto i64 = getIntTy(64);
+  auto r1 = CurInst->getOperand(0).getReg();
+  auto r2 = CurInst->getOperand(1).getReg();
+  if (opcode == RISCV::CM_MVSA01) {
+    auto a0 = readFromReg(RISCV::X10, i64), a1 = readFromReg(RISCV::X11, i64);
+    updateReg(a0, r1);
+    updateReg(a1, r2);
+  } else {
+    auto v1 = readFromReg(r1, i64), v2 = readFromReg(r2, i64);
+    updateReg(v1, RISCV::X10);
+    updateReg(v2, RISCV::X11);
+  }
+}
+
+/*
  * base integer arithmetic
  */
 

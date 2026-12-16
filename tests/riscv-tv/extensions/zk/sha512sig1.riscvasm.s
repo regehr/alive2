@@ -1,0 +1,9 @@
+.option arch, +zknh
+.text
+.globl f
+.type f,@function
+f:
+sha512sig1 a0, a0
+ret
+.Lfunc_end0:
+.size f,.-f

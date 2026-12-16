@@ -3343,4 +3343,75 @@ void arm2llvm::lift_sqsub(unsigned opcode) {
   updateOutputReg(res);
 }
 
+// SDOT, UDOT (FEAT_DotProd): each 32-bit lane of Vd plus the dot product
+// of the four bytes of Vn and the four bytes of Vm in the same position,
+// sign- or zero-extended; the sum wraps. v8i8 forms have two 32-bit lanes
+// (and clear the top half of Vd), v16i8 forms four. the by-element forms
+// (lanev8i8, lanev16i8) use the 4-byte group Vm.4B[index] for every lane
+void arm2llvm::lift_dot(unsigned opcode) {
+  bool isSigned, isLane;
+  unsigned lanes;
+  switch (opcode) {
+  case AArch64::SDOTv8i8:
+    isSigned = true, isLane = false, lanes = 2;
+    break;
+  case AArch64::SDOTv16i8:
+    isSigned = true, isLane = false, lanes = 4;
+    break;
+  case AArch64::SDOTlanev8i8:
+    isSigned = true, isLane = true, lanes = 2;
+    break;
+  case AArch64::SDOTlanev16i8:
+    isSigned = true, isLane = true, lanes = 4;
+    break;
+  case AArch64::UDOTv8i8:
+    isSigned = false, isLane = false, lanes = 2;
+    break;
+  case AArch64::UDOTv16i8:
+    isSigned = false, isLane = false, lanes = 4;
+    break;
+  case AArch64::UDOTlanev8i8:
+    isSigned = false, isLane = true, lanes = 2;
+    break;
+  case AArch64::UDOTlanev16i8:
+    isSigned = false, isLane = true, lanes = 4;
+    break;
+  default:
+    *out << "\nError Unknown opcode\n";
+    visitError();
+  }
+  unsigned nBytes = 4 * lanes;
+  auto acc = readFromVecOperand(1, 32, lanes);
+  auto n = readFromVecOperand(2, 8, nBytes);
+  Value *m;
+  if (isLane) {
+    // Vm is always a 128-bit register here; splat its 32-bit group
+    auto vm = readFromVecOperand(3, 32, 4);
+    auto group = createExtractElement(vm, getImm(4));
+    Value *splat = getUndefVec(lanes, 32);
+    for (unsigned i = 0; i < lanes; ++i)
+      splat = createInsertElement(splat, group, i);
+    m = createBitCast(splat, getVecTy(8, nBytes));
+  } else {
+    m = readFromVecOperand(3, 8, nBytes);
+  }
+  // a product of two extended bytes fits in 16 bits (signed or unsigned),
+  // so we multiply at that width, which is much cheaper for the solver,
+  // and extend the products to the 32-bit lanes; the sum of four fits in
+  // 18 bits, so adding them to Vd at 32 bits only wraps where Vd does
+  auto ext = [&](Value *v, unsigned w) {
+    auto ty = getVecTy(w, nBytes);
+    return isSigned ? createSExt(v, ty) : createZExt(v, ty);
+  };
+  auto prod = ext(createMul(ext(n, 16), ext(m, 16)), 32);
+  Value *sum = acc;
+  for (int k = 0; k < 4; ++k) {
+    SmallVector<int, 4> mask;
+    for (unsigned e = 0; e < lanes; ++e)
+      mask.push_back(4 * e + k);
+    sum = createAdd(sum, createShuffleVector(prod, mask));
+  }
+  updateOutputReg(sum);
+}
+
 #undef GET_SIZES9

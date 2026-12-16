@@ -241,6 +241,7 @@ if (BUILD_LLVM_UTILS OR BUILD_TV)
     "backend_tv/riscv2llvm.cpp"
     "backend_tv/riscv2llvm_insns.cpp"
     "backend_tv/riscv2llvm_int.cpp"
+    "backend_tv/riscv2llvm_crypto.cpp"
     "backend_tv/riscv2llvm_float.cpp"
     "backend_tv/riscv2llvm_inline_asm.cpp"
     "backend_tv/riscv2llvm_vector.cpp"

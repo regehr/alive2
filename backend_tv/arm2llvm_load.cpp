@@ -674,36 +674,35 @@ void arm2llvm::lift_ld1r(unsigned opcode) {
 }
 
 void arm2llvm::lift_ld1(unsigned opcode) {
-  unsigned numElts, eltSize;
+  // LD1-LD4 (single structure): load nregs consecutive elements and insert
+  // element j into lane `index` of register Vt+j, leaving the other lanes
+  unsigned numElts, eltSize, nregs;
+  bool isPost;
 
   switch (opcode) {
-  case AArch64::LD1i8:
-  case AArch64::LD1i8_POST:
-    numElts = 16;
-    eltSize = 8;
+#define LANE_LD(N, SZ, ELTS)                                                   \
+  case AArch64::LD##N##i##SZ:                                                  \
+  case AArch64::LD##N##i##SZ##_POST:                                           \
+    numElts = ELTS;                                                            \
+    eltSize = SZ;                                                              \
+    nregs = N;                                                                 \
+    isPost = opcode == AArch64::LD##N##i##SZ##_POST;                           \
     break;
-  case AArch64::LD1i16:
-  case AArch64::LD1i16_POST:
-    numElts = 8;
-    eltSize = 16;
-    break;
-  case AArch64::LD1i32:
-  case AArch64::LD1i32_POST:
-    numElts = 4;
-    eltSize = 32;
-    break;
-  case AArch64::LD1i64:
-  case AArch64::LD1i64_POST:
-    numElts = 2;
-    eltSize = 64;
-    break;
+#define LANE_LD_ALL(N)                                                         \
+  LANE_LD(N, 8, 16)                                                            \
+  LANE_LD(N, 16, 8)                                                            \
+  LANE_LD(N, 32, 4)                                                            \
+  LANE_LD(N, 64, 2)
+    LANE_LD_ALL(1)
+    LANE_LD_ALL(2)
+    LANE_LD_ALL(3)
+    LANE_LD_ALL(4)
+#undef LANE_LD_ALL
+#undef LANE_LD
   default:
-    assert(false);
+    *out << "\nError Unknown opcode\n";
+    visitError();
   }
-  unsigned nregs = 1;
-  bool isPost =
-      opcode == AArch64::LD1i8_POST || opcode == AArch64::LD1i16_POST ||
-      opcode == AArch64::LD1i32_POST || opcode == AArch64::LD1i64_POST;
 
   auto regCounter = decodeRegSet(CurInst->getOperand(isPost ? 2 : 1).getReg());
   auto index = getImm(isPost ? 3 : 2);
