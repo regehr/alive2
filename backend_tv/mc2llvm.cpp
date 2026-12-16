@@ -414,6 +414,12 @@ Value *mc2llvm::getCodeBase() {
   if (codeBase)
     return codeBase;
   auto &MF = Str->MF;
+  if (!MF.layoutError.empty()) {
+    *out << "\nERROR: code addresses need the layout of the code, which is "
+            "unknown: "
+         << MF.layoutError << "\n\n";
+    exit(-1);
+  }
   constexpr uint64_t maxCodeSize = 1 << 20;
   if (MF.codeSize > maxCodeSize) {
     *out << "\nERROR: code addresses in a function of more than "
@@ -520,6 +526,175 @@ Value *mc2llvm::lookupSymbol(const string &nm) {
     if (auto *g = findMCGlobal(name); g && dependsOnCodeBase(*g))
       return codeTables[name] = createCodeTable(*g);
   return lookupGlobal(name);
+}
+
+/*
+ * the labels a jump table's entries name, or null if sym isn't a jump
+ * table: a global from the assembly whose symbolic contents are all
+ * expressions over code labels. a table of function pointers, say, isn't
+ * one, and a branch through it stays an indirect call. labels at the same
+ * address are the same target; the first in layout order stands for them
+ */
+const vector<string> *mc2llvm::getJumpTableLabels(const string &sym) {
+  if (auto it = jumpTableLabels.find(sym); it != jumpTableLabels.end())
+    return &it->second;
+  auto *g = findMCGlobal(demangle(sym));
+  if (!g)
+    return nullptr;
+  auto &MF = Str->MF;
+  set<string> named;
+  function<void(const MCExpr *)> collect = [&](const MCExpr *E) {
+    if (auto *SR = dyn_cast<MCSymbolRefExpr>(E)) {
+      auto name = SR->getSymbol().getName();
+      if (MF.labelOffsets.contains(name))
+        named.insert(name.str());
+    } else if (auto *UE = dyn_cast<MCUnaryExpr>(E)) {
+      collect(UE->getSubExpr());
+    } else if (auto *BE = dyn_cast<MCBinaryExpr>(E)) {
+      collect(BE->getLHS());
+      collect(BE->getRHS());
+    } else if (auto *SE = dyn_cast<MCSpecifierExpr>(E)) {
+      collect(SE->getSubExpr());
+    }
+  };
+  bool any = false;
+  for (auto &item : g->data) {
+    if (holds_alternative<OffsetSym>(item))
+      return nullptr;
+    if (auto *le = get_if<LabelExpr>(&item)) {
+      any = true;
+      collect(le->expr);
+    }
+  }
+  if (!any)
+    return nullptr;
+  vector<string> labels;
+  set<uint64_t> offsets;
+  for (auto &bb : MF.BBs)
+    if (named.contains(bb.getName()) &&
+        offsets.insert(MF.labelOffsets.lookup(bb.getName())).second)
+      labels.push_back(bb.getName());
+  return &(jumpTableLabels[sym] = std::move(labels));
+}
+
+optional<string> mc2llvm::operandSymbol(const MCOperand &op) {
+  if (!op.isExpr())
+    return nullopt;
+  auto *E = op.getExpr();
+  if (auto *SE = dyn_cast<MCSpecifierExpr>(E))
+    E = SE->getSubExpr();
+  if (auto *BE = dyn_cast<MCBinaryExpr>(E);
+      BE && isa<MCConstantExpr>(BE->getRHS()) &&
+      (BE->getOpcode() == MCBinaryExpr::Add ||
+       BE->getOpcode() == MCBinaryExpr::Sub))
+    E = BE->getLHS();
+  if (auto *SR = dyn_cast<MCSymbolRefExpr>(E))
+    return SR->getSymbol().getName().str();
+  return nullopt;
+}
+
+void mc2llvm::findDispatches() {
+  auto &BBs = Str->MF.BBs;
+  if (BBs.empty())
+    return;
+  auto clobber = [&](JTState &S, unsigned Reg) {
+    for (auto it = S.begin(); it != S.end();)
+      it = MRI->regsOverlap(it->first, Reg) ? S.erase(it) : std::next(it);
+  };
+
+  // dispatches give their blocks successors, which can reveal more of
+  // them, so repeat until no new one turns up. edges are only ever added,
+  // so what's known only shrinks; the last round's findings stand
+  map<const MCInst *, pair<MCBasicBlock *, string>> found;
+  set<const MCInst *> wired;
+  for (;;) {
+    found.clear();
+    map<MCBasicBlock *, JTState> in;
+    in[&BBs[0]] = {};
+    vector<MCBasicBlock *> worklist{&BBs[0]};
+    while (!worklist.empty()) {
+      auto *bb = worklist.back();
+      worklist.pop_back();
+      auto S = in[bb];
+      for (auto &I : bb->getInstrs()) {
+        if (auto r = jtBranchReg(I)) {
+          auto *v = jtLookup(S, *r);
+          if (v && (v->kind == JTVal::Target || v->kind == JTVal::Entry) &&
+              getJumpTableLabels(v->sym))
+            found[&I] = {bb, v->sym};
+        }
+        auto update = jtTransfer(I, S);
+        auto &desc = MCII->get(I.getOpcode());
+        for (unsigned i = 0; i < desc.getNumDefs(); ++i)
+          if (I.getOperand(i).isReg())
+            clobber(S, I.getOperand(i).getReg());
+        for (auto Reg : desc.implicit_defs())
+          clobber(S, Reg);
+        if (IA->isCall(I))
+          S.clear();
+        if (update)
+          S[jtReg(update->first)] = update->second;
+      }
+      for (auto *succ : bb->getSuccs()) {
+        auto it = in.find(succ);
+        if (it == in.end()) {
+          in[succ] = S;
+          worklist.push_back(succ);
+          continue;
+        }
+        JTState met;
+        for (auto &[reg, v] : it->second)
+          if (auto sv = S.find(reg); sv != S.end() && sv->second == v)
+            met.emplace(reg, v);
+        if (met != it->second) {
+          it->second = std::move(met);
+          worklist.push_back(succ);
+        }
+      }
+    }
+    bool more = false;
+    for (auto &[I, where] : found) {
+      if (!wired.insert(I).second)
+        continue;
+      more = true;
+      for (auto &label : *getJumpTableLabels(where.second))
+        where.first->addSucc(Str->MF.findBlockByName(label));
+    }
+    if (!more)
+      break;
+  }
+  for (auto &[I, where] : found) {
+    debug() << "jump table dispatch through " << where.second << " in block "
+            << where.first->getName() << "\n";
+    dispatches[I] = where.second;
+  }
+}
+
+/*
+ * jump through table sym to the label at the code address target holds.
+ * the cases are the table's labels, by offset from codeBase; an address
+ * that's none of them goes to a call that nothing in the source can
+ * match, as falling off the end of the function does (see liftBlock()),
+ * so it verifies only where the source is UB
+ */
+void mc2llvm::liftDispatch(Value *target, const string &sym) {
+  auto *labels = getJumpTableLabels(sym);
+  assert(labels);
+  auto &MF = Str->MF;
+  if (!badJumpBB) {
+    badJumpBB = BasicBlock::Create(Ctx, "#badjump", liftedFn);
+    auto *FT = FunctionType::get(Type::getVoidTy(Ctx), false);
+    auto callee = LiftedModule->getOrInsertFunction(
+        "__backend_tv_bad_indirect_jump", FT);
+    CallInst::Create(callee, {}, "", badJumpBB);
+    new UnreachableInst(Ctx, badJumpBB);
+  }
+  auto *offset = createSub(jtBranchAddress(target), getCodeBase());
+  auto *sw = SwitchInst::Create(offset, badJumpBB, labels->size(), LLVMBB);
+  for (auto &label : *labels)
+    sw->addCase(cast<ConstantInt>(
+                    getUnsignedIntConst(MF.labelOffsets.lookup(label), 64)),
+                getBBByName(label));
 }
 
 Value *mc2llvm::getMaskByType(Type *llvm_ty) {
@@ -1320,6 +1495,8 @@ void mc2llvm::parseAssembly() {
   rejectNumericPCRelOperands();
   Str->checkEntryBlock(branchInst());
   Str->generateSuccessors();
+  if (!inlineAsmMode)
+    findDispatches();
 }
 
 // create an LLVM basic block in liftedFn for each MC basic block

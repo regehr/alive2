@@ -80,6 +80,12 @@ public:
     return CCAssigner::Target::AArch64;
   }
 
+  // jump tables; see mc2llvm::findDispatches()
+  unsigned jtReg(unsigned Reg) override;
+  std::optional<unsigned> jtBranchReg(const llvm::MCInst &I) override;
+  std::optional<std::pair<unsigned, JTVal>>
+  jtTransfer(const llvm::MCInst &I, const JTState &S) override;
+
   bool isGOT(uint16_t spec);
 
   std::tuple<llvm::Value *, llvm::Value *, llvm::Value *, llvm::Value *>

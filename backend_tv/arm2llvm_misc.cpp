@@ -13,15 +13,27 @@ void arm2llvm::lift_adrp() {
   lookupSymbol(decodeSymbolOperand(CurInst->getOperand(1).getExpr()).name);
 }
 
-// ADR Xd, label: Xd = PC + offset, where the label is within 1 MiB. We can
-// only model a label that names a global (plus an offset), whose address is
-// the lifted global's; there is no lifted address for a code label
+// ADR Xd, label: Xd = PC + offset, where the label is within 1 MiB. the
+// label names a global (plus an offset), whose address is the lifted
+// global's, or a code label, whose address is codeBase plus its offset
+// (see getCodeBase())
 void arm2llvm::lift_adr() {
   auto &op = CurInst->getOperand(1);
   if (!op.isExpr()) {
     *out << "\nERROR: ADR with a numeric PC-relative offset is not "
             "supported\n\n";
     exit(-1);
+  }
+  if (auto sym = operandSymbol(op); sym && isCodeLabel(*sym)) {
+    auto decoded = decodeSymbolOperand(op.getExpr());
+    if (decoded.specifier != AArch64::S_None &&
+        decoded.specifier != AArch64::S_ABS) {
+      *out << "\nERROR: ADR with a relocation specifier is not supported\n\n";
+      exit(-1);
+    }
+    uint64_t off = Str->MF.labelOffsets.lookup(*sym) + decoded.offset;
+    updateOutputReg(createAdd(getCodeBase(), getUnsignedIntConst(off, 64)));
+    return;
   }
   auto [addr, specifier] = getExprVar(op.getExpr());
   // the assembler marks a bare label as S_ABS

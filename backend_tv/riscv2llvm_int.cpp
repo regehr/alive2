@@ -70,6 +70,14 @@ void riscv2llvm::liftJALR() {
   auto linkReg = CurInst->getOperand(0).getReg();
   auto targetReg = CurInst->getOperand(1).getReg();
 
+  if (auto it = dispatches.find(CurInst); it != dispatches.end()) {
+    // jr rs -- through a jump table
+    auto target = createAdd(readFromRegOperand(1),
+                            getSignedIntConst(getImm(2), 64));
+    liftDispatch(target, it->second);
+    return;
+  }
+
   if (linkReg == RISCV::X0 && targetReg == RISCV::X1) {
     // jalr zero, ra, 0 -- the canonical return
     if (CurInst->getOperand(2).getImm() != 0) {
@@ -814,4 +822,81 @@ void riscv2llvm::liftShAdd(unsigned shamt, bool isUW) {
       isUW ? createZExt(createTrunc(a, getIntTy(32)), getIntTy(64)) : a;
   auto shifted = createMaskedShl(index, getUnsignedIntConst(shamt, 64));
   updateOutputReg(createAdd(shifted, b));
+}
+
+/*
+ * jump tables; see mc2llvm::findDispatches(). llc dispatches through a
+ * jump table of absolute addresses like this:
+ *
+ *   lui    a2, %hi(.LJTI0_0)
+ *   addi   a2, a2, %lo(.LJTI0_0)
+ *   sh2add a0, a0, a2
+ *   lw     a0, 0(a0)
+ *   jr     a0
+ */
+optional<unsigned> riscv2llvm::jtBranchReg(const MCInst &CI) {
+  auto I = uncompressed(CI);
+  if (I.getOpcode() == RISCV::JALR && I.getOperand(0).getReg() == RISCV::X0 &&
+      I.getOperand(1).getReg() != RISCV::X1)
+    return I.getOperand(1).getReg();
+  return nullopt;
+}
+
+// jalr ignores bit 0 of the address
+Value *riscv2llvm::jtBranchAddress(Value *target) {
+  return createAnd(target, getSignedIntConst(-2, 64));
+}
+
+optional<pair<unsigned, mc2llvm::JTVal>>
+riscv2llvm::jtTransfer(const MCInst &CI, const JTState &S) {
+  auto I = uncompressed(CI);
+  auto reg = [&](unsigned idx) -> const JTVal * {
+    auto &op = I.getOperand(idx);
+    return op.isReg() ? jtLookup(S, op.getReg()) : nullptr;
+  };
+  auto isBase = [](const JTVal *v) {
+    return v && (v->kind == JTVal::Base || v->kind == JTVal::BasePlus);
+  };
+  auto dst = [&]() { return I.getOperand(0).getReg(); };
+
+  switch (I.getOpcode()) {
+  case RISCV::ADDI:
+    // addi a2, a2, %lo(.LJTI0_0) completes the address that lui began
+    if (auto sym = operandSymbol(I.getOperand(2)))
+      return pair{dst(), JTVal{JTVal::Base, *sym}};
+    if (auto *v = reg(1); v && I.getOperand(2).getImm() == 0)
+      return pair{dst(), *v};
+    if (auto *v = reg(1); isBase(v))
+      return pair{dst(), JTVal{JTVal::BasePlus, v->sym}};
+    return nullopt;
+
+  case RISCV::ADD:
+    if (auto *v = reg(1); isBase(v))
+      return pair{dst(), JTVal{JTVal::BasePlus, v->sym}};
+    if (auto *v = reg(2); isBase(v))
+      return pair{dst(), JTVal{JTVal::BasePlus, v->sym}};
+    return nullopt;
+
+  // shNadd rd, rs1, rs2 is (rs1 << N) + rs2
+  case RISCV::SH1ADD:
+  case RISCV::SH2ADD:
+  case RISCV::SH3ADD:
+    if (auto *v = reg(2); isBase(v))
+      return pair{dst(), JTVal{JTVal::BasePlus, v->sym}};
+    return nullopt;
+
+  case RISCV::LB:
+  case RISCV::LBU:
+  case RISCV::LH:
+  case RISCV::LHU:
+  case RISCV::LW:
+  case RISCV::LWU:
+  case RISCV::LD:
+    if (auto *v = reg(1); isBase(v))
+      return pair{dst(), JTVal{JTVal::Entry, v->sym}};
+    return nullopt;
+
+  default:
+    return nullopt;
+  }
 }

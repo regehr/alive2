@@ -224,6 +224,14 @@ class riscv2llvm final : public mc2llvm {
   CCAssigner::Target ccTarget() const override {
     return CCAssigner::Target::RISCV64;
   }
+
+  // jump tables; see mc2llvm::findDispatches(). these see instructions
+  // as the assembler left them, which may be compressed
+  llvm::MCInst uncompressed(const llvm::MCInst &I);
+  std::optional<unsigned> jtBranchReg(const llvm::MCInst &I) override;
+  std::optional<std::pair<unsigned, JTVal>>
+  jtTransfer(const llvm::MCInst &I, const JTState &S) override;
+  llvm::Value *jtBranchAddress(llvm::Value *target) override;
   bool ccRVVBF16() const override {
     return hasZvfbfmin();
   }

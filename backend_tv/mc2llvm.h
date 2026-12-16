@@ -246,6 +246,63 @@ public:
   // the address of a symbol: a lifted global, or a code table
   llvm::Value *lookupSymbol(const std::string &nm);
 
+  /*
+   * jump tables. findDispatches() works out which indirect branches jump
+   * through a jump table, with a forward dataflow over the machine code
+   * that follows what each general-purpose register holds. it only
+   * decides how a branch is lifted: liftDispatch() checks at run time
+   * that the address jumped to is one of the table's labels, so a wrong
+   * guess can't make a wrong program verify
+   */
+  struct JTVal {
+    enum Kind {
+      CodeAddr, // the address of a code label (AArch64 adr)
+      Base,     // the address of global sym
+      BasePlus, // the address of global sym, plus something
+      Entry,    // a value loaded from global sym
+      Target,   // a code address plus a value loaded from global sym
+    } kind;
+    std::string sym;
+    bool operator==(const JTVal &) const = default;
+  };
+  // what's known about each register, by jtReg(); a register that isn't
+  // here holds something else
+  using JTState = std::map<unsigned, JTVal>;
+  // the jump table that each dispatching indirect branch jumps through
+  std::map<const llvm::MCInst *, std::string> dispatches;
+  // for each jump table: its labels, one per address
+  std::map<std::string, std::vector<std::string>> jumpTableLabels;
+  void findDispatches();
+  const std::vector<std::string> *getJumpTableLabels(const std::string &sym);
+  void liftDispatch(llvm::Value *target, const std::string &sym);
+  llvm::BasicBlock *badJumpBB{nullptr};
+
+  // target hooks for findDispatches(): the register an instruction's
+  // value is tracked under (e.g., an AArch64 W register's X register);
+  // the register an indirect branch jumps through, if I is one that could
+  // be a dispatch; and what I writes to a register, if anything tracked
+  virtual unsigned jtReg(unsigned Reg) {
+    return Reg;
+  }
+  virtual std::optional<unsigned> jtBranchReg(const llvm::MCInst &I) = 0;
+  virtual std::optional<std::pair<unsigned, JTVal>>
+  jtTransfer(const llvm::MCInst &I, const JTState &S) = 0;
+  // the code address that a dispatch's target register holds: RV64's
+  // jalr ignores bit 0
+  virtual llvm::Value *jtBranchAddress(llvm::Value *target) {
+    return target;
+  }
+  // the symbol an operand names, ignoring any specifier and constant
+  // offset, or nothing; unlike decodeSymbolOperand(), never an error
+  static std::optional<std::string> operandSymbol(const llvm::MCOperand &op);
+  bool isCodeLabel(const std::string &name) {
+    return Str->MF.labelOffsets.contains(name);
+  }
+  const JTVal *jtLookup(const JTState &S, unsigned Reg) {
+    auto it = S.find(jtReg(Reg));
+    return it == S.end() ? nullptr : &it->second;
+  }
+
   // the block a jump operand names, or null if it's not a label in this
   // function
   llvm::BasicBlock *getBB(llvm::MCOperand &jmp_tgt) {

@@ -35,6 +35,13 @@ bool isBareSymbolPlusConstant(const MCOperand &MO);
 #define GEN_UNCOMPRESS_INSTR
 #include "Target/RISCV/RISCVGenCompressInstEmitter.inc"
 
+MCInst riscv2llvm::uncompressed(const MCInst &I) {
+  MCInst res;
+  if (uncompressInst(res, I, *STI))
+    return res;
+  return I;
+}
+
 void riscv2llvm::lift(MCInst &I) {
   MCInst uncompressedInst;
   if (uncompressInst(uncompressedInst, I, *STI)) {

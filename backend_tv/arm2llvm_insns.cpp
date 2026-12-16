@@ -71,6 +71,12 @@ void arm2llvm::lift(MCInst &I) {
     break;
 
   case AArch64::BR:
+    if (auto it = dispatches.find(CurInst); it != dispatches.end()) {
+      liftDispatch(readFromRegTyped(CurInst->getOperand(0).getReg(),
+                                    getIntTy(64)),
+                   it->second);
+      break;
+    }
     doIndirectCall();
     doReturn();
     break;

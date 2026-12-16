@@ -244,17 +244,22 @@ trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
   `dynamic`, and a non-IEEE mode for `float` only), and, since FP exceptions
   aren't modeled (5.J), constrained intrinsics with `fpexcept.strict` or
   `fpexcept.maytrap`.
-- **Jump tables** are rejected, so a dense switch can't be verified.
-  - AArch64 needs 13 or more dense cases at generic to get a table, and
-    the error is "unsupported relocatable expression emitted into section
-    '.rodata'".
-    BR is otherwise always treated as a tail call.
-  - RV64 got one with 16 cases. Its entries are absolute `.word .LBB…`, and
-    the error is "unsupported 4-byte symbolic value emitted into section
-    '.rodata'".
-
-  Either way, support needs symbolic register contents, since the branch
-  target is a value loaded from the table.
+- **Jump tables** are lifted only for the default code model and
+  relocation model: RV64's absolute `.word .LBB…` entries, and AArch64's
+  compressed `.byte`/`.hword` entries and `-O0`'s `.word .LBB…-.Ltmp`
+  ones. A code label's address is an unknown base plus its offset in the
+  function; on RV64 the base is confined to the small code model's ±2 GiB,
+  so the sign extension of an entry is checked wherever the code may sit.
+  A branch through a table becomes a `switch` on the address, checked at
+  run time, so which branches dispatch (a dataflow over the machine code)
+  affects only what verifies, not soundness. Not supported:
+  - PIC tables (RV64 `.word .LBB…-.LJTI…`), the medium and large code
+    models (RV64 `.quad`, a table in `.text`, AArch64 `movz/movk
+    :abs_gN:`), and a table address that's spilled to the stack. These are
+    rejected, or the branch is lifted as an indirect tail call, which then
+    fails to find a source call.
+  - BTI (`bti j` targets, `br x16/x17`) and Zicfilp landing pads.
+  - Functions of more than 1 MiB.
 - **Merged globals** are rejected. llc's GlobalMerge pass combines globals
   into `.L_MergedGlobals`, which Alive2 reports as "Unsupported
   interprocedural transformation: non-constant global variable
@@ -476,9 +481,9 @@ No soundness holes known. False alarms:
   `"reciprocal-estimates"` function attribute
 - return-address signing from function attributes (no target feature):
   `RETAB`, and the PAuth-LR `PACIBSPPC`
-- `ADR` of a code label is rejected ("global symbol not found"), which
-  matters for jump tables (1.F). PAuth-LR return signing hits the same
-  limitation: before authenticating the return address (`hint #39` (PACM),
+- `ADRP`/`ADD :lo12:` of a code label is rejected ("global symbol not
+  found"); `ADR` of one is lifted, for jump tables (1.F). PAuth-LR return
+  signing hits this: before authenticating the return address (`hint #39` (PACM),
   `hint #29` (AUTIASP)) it puts the address of the label that follows the
   signing instruction in x16 with `adrp x16, .Ltmp0; add x16, x16,
   :lo12:.Ltmp0`,
