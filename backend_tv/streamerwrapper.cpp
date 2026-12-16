@@ -48,9 +48,17 @@ void MCStreamerWrapper::emitInstruction(const MCInst &Inst,
   MCInst i(Inst);
   i.setLoc(Loc);
   curBB->addInst(i);
-  // instruction sizes aren't tracked; nothing that comes after code in
-  // its section needs them
+  // the position in the section isn't tracked past code; nothing that
+  // comes after code in its section needs it. the offset within the
+  // function is, for the values of code labels
   forgetPos();
+  if (unsigned size = MCII.get(Inst.getOpcode()).getSize()) {
+    codeOff += size;
+  } else if (MF.layoutError.empty()) {
+    MF.layoutError = "the size of the instruction '" +
+                     std::string(MCII.getName(Inst.getOpcode())) +
+                     "' is not known";
+  }
 
   prev_line =
       IA.isTerminator(Inst) ? ASMLine::terminator : ASMLine::non_term_instr;
@@ -97,6 +105,14 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
           curSectionName() + "'");
   };
   flushPadding();
+  // a value computed from code addresses -- a jump table entry -- can't
+  // be evaluated until the layout of the code is known
+  if (refersToCodeLabel(Value)) {
+    debug() << "[emitValue of a code label expression]\n";
+    curROData.push_back(RODataItem{LabelExpr{Value, Size}});
+    advancePos(Size);
+    return;
+  }
   if (auto SR = dyn_cast<MCSymbolRefExpr>(Value)) {
     requirePointerWidth();
     const MCSymbol &Sym = SR->getSymbol();
@@ -191,7 +207,29 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   // the block may stay empty, e.g. when another label follows at once;
   // an empty block just falls through to the next one
   curBB = MF.addBlock(lab);
+  MF.labelOffsets[lab] = codeOff;
   prev_line = ASMLine::label;
+}
+
+bool MCStreamerWrapper::refersToCodeLabel(const MCExpr *E) {
+  switch (E->getKind()) {
+  case MCExpr::Constant:
+    return false;
+  case MCExpr::SymbolRef:
+    return MF.labelOffsets.contains(
+        cast<MCSymbolRefExpr>(E)->getSymbol().getName());
+  case MCExpr::Unary:
+    return refersToCodeLabel(cast<MCUnaryExpr>(E)->getSubExpr());
+  case MCExpr::Binary: {
+    auto *BE = cast<MCBinaryExpr>(E);
+    return refersToCodeLabel(BE->getLHS()) || refersToCodeLabel(BE->getRHS());
+  }
+  case MCExpr::Specifier:
+    return refersToCodeLabel(cast<MCSpecifierExpr>(E)->getSubExpr());
+  case MCExpr::Target:
+    return false;
+  }
+  llvm_unreachable("unknown MCExpr kind");
 }
 
 void MCStreamerWrapper::generateSuccessors() {

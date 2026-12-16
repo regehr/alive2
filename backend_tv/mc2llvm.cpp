@@ -97,6 +97,14 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
     if (name != newGlobal)
       continue;
     debug() << "creating lifted global " << name << " from the assembly\n";
+    // lookupSymbol() makes a code table of a global like this one; only a
+    // reference from another global's initializer gets here
+    if (dependsOnCodeBase(g)) {
+      *out << "\nERROR: a global refers to '" << name
+           << "', whose contents depend on code addresses; this is not "
+              "supported\n\n";
+      exit(-1);
+    }
     auto size = g.data.size();
     debug() << "  section = " << g.section << "\n";
 
@@ -151,6 +159,15 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
         Constant *ptr = ConstantExpr::getPtrAdd(con, offset);
         tys.push_back(PointerType::get(Ctx, 0));
         vals.push_back(ptr);
+      } else if (auto *le = get_if<LabelExpr>(&data)) {
+        // a difference of code addresses, such as a compressed AArch64
+        // jump table entry, which is the same wherever the code is
+        auto v = evalCodeExpr(le->expr);
+        assert(v.n == 0 && "dependsOnCodeBase() missed a code address");
+        checkCodeValueFits(*le, v);
+        auto *ty = getIntTy(8 * le->size);
+        tys.push_back(ty);
+        vals.push_back(ConstantInt::get(ty, v.k));
       } else {
         assert(false);
       }
@@ -276,6 +293,235 @@ Constant *mc2llvm::lookupGlobal(const string &nm) {
   return g;
 }
 
+void mc2llvm::codeExprError(const MCExpr *E, const string &why) {
+  string str;
+  raw_string_ostream os(str);
+  MAI->printExpr(os, *E);
+  *out << "\nERROR: unsupported code address expression '" << str
+       << "': " << why << "\n\n";
+  exit(-1);
+}
+
+// the assembler only accepts a value that fits its field, read as either
+// signed or unsigned
+void mc2llvm::checkCodeValueFits(const LabelExpr &le, CodeValue v) {
+  unsigned bits = 8 * le.size;
+  if (bits < 64 && !isIntN(bits, (int64_t)v.k) && !isUIntN(bits, v.k))
+    codeExprError(le.expr, "its value, " + to_string((int64_t)v.k) +
+                               ", does not fit in " + to_string(le.size) +
+                               " bytes");
+}
+
+mc2llvm::CodeValue mc2llvm::evalCodeExpr(const MCExpr *E) {
+  // arithmetic wraps mod 2^64, as the assembler's does
+  switch (E->getKind()) {
+  case MCExpr::Constant:
+    return {(uint64_t)cast<MCConstantExpr>(E)->getValue(), 0};
+  case MCExpr::SymbolRef: {
+    auto *SR = cast<MCSymbolRefExpr>(E);
+    if (SR->getSpecifier())
+      codeExprError(E, "a symbol has a relocation specifier");
+    auto name = SR->getSymbol().getName();
+    auto &MF = Str->MF;
+    auto it = MF.labelOffsets.find(name);
+    if (it == MF.labelOffsets.end())
+      codeExprError(E, "'" + name.str() +
+                           "' is not a label in the function's code");
+    if (!MF.layoutError.empty())
+      codeExprError(E, "the layout of the code is unknown: " +
+                           MF.layoutError);
+    return {it->second, 1};
+  }
+  case MCExpr::Unary: {
+    auto *UE = cast<MCUnaryExpr>(E);
+    auto v = evalCodeExpr(UE->getSubExpr());
+    switch (UE->getOpcode()) {
+    case MCUnaryExpr::Plus:
+      return v;
+    case MCUnaryExpr::Minus:
+      return {0 - v.k, -v.n};
+    case MCUnaryExpr::Not:
+      if (v.n != 0)
+        codeExprError(E, "~ of a code address");
+      return {~v.k, 0};
+    case MCUnaryExpr::LNot:
+      break;
+    }
+    codeExprError(E, "the operator is not supported");
+  }
+  case MCExpr::Binary: {
+    auto *BE = cast<MCBinaryExpr>(E);
+    auto l = evalCodeExpr(BE->getLHS());
+    auto r = evalCodeExpr(BE->getRHS());
+    auto opc = BE->getOpcode();
+    if (opc == MCBinaryExpr::Add)
+      return {l.k + r.k, l.n + r.n};
+    if (opc == MCBinaryExpr::Sub)
+      return {l.k - r.k, l.n - r.n};
+    // anything else is meaningful only for a constant, such as the
+    // difference of two code addresses
+    if (l.n != 0 || r.n != 0)
+      codeExprError(E, "a code address is an operand of something other "
+                       "than + or -");
+    int64_t sl = l.k, sr = r.k;
+    switch (opc) {
+    case MCBinaryExpr::Mul:
+      return {l.k * r.k, 0};
+    case MCBinaryExpr::Div:
+    case MCBinaryExpr::Mod:
+      if (sr == 0 || (sl == INT64_MIN && sr == -1))
+        codeExprError(E, "the division is undefined");
+      return {(uint64_t)(opc == MCBinaryExpr::Div ? sl / sr : sl % sr), 0};
+    case MCBinaryExpr::Shl:
+    case MCBinaryExpr::AShr:
+    case MCBinaryExpr::LShr:
+      if (r.k >= 64)
+        codeExprError(E, "the shift amount is out of range");
+      if (opc == MCBinaryExpr::Shl)
+        return {l.k << r.k, 0};
+      if (opc == MCBinaryExpr::AShr)
+        return {(uint64_t)(sl >> r.k), 0};
+      return {l.k >> r.k, 0};
+    case MCBinaryExpr::And:
+      return {l.k & r.k, 0};
+    case MCBinaryExpr::Or:
+      return {l.k | r.k, 0};
+    case MCBinaryExpr::Xor:
+      return {l.k ^ r.k, 0};
+    default:
+      codeExprError(E, "the operator is not supported");
+    }
+  }
+  case MCExpr::Specifier:
+    codeExprError(E, "it has a relocation specifier");
+  case MCExpr::Target:
+    codeExprError(E, "it is target-specific");
+  }
+  llvm_unreachable("unknown MCExpr kind");
+}
+
+/*
+ * the address of the start of the function's code. it's an unknown value,
+ * aligned to a power of two no smaller than the function's size or any
+ * alignment its code asks for, which keeps the function from straddling a
+ * boundary of the range it's confined to:
+ *  - RV64's small code model (medlow) puts the code within 2 GiB of
+ *    address zero, above or below, which lets an absolute address fit a
+ *    sign-extended 32-bit .word; the value is confined to that range
+ *  - otherwise, the code may be anywhere
+ */
+Value *mc2llvm::getCodeBase() {
+  if (codeBase)
+    return codeBase;
+  auto &MF = Str->MF;
+  constexpr uint64_t maxCodeSize = 1 << 20;
+  if (MF.codeSize > maxCodeSize) {
+    *out << "\nERROR: code addresses in a function of more than "
+         << maxCodeSize << " bytes are not supported\n\n";
+    exit(-1);
+  }
+  uint64_t align =
+      PowerOf2Ceil(std::max<uint64_t>({MF.codeSize, MF.codeAlign.value(), 1}));
+  auto *raw = createUnknownInt(64);
+  auto &entry = liftedFn->getEntryBlock();
+  raw->moveBefore(entry.getFirstInsertionPt());
+  IRBuilder<> B(raw->getNextNode());
+  Value *v = raw;
+  if (ccTarget() == CCAssigner::Target::RISCV64 &&
+      TM.getCodeModel() == CodeModel::Small)
+    v = B.CreateSExt(B.CreateTrunc(v, getIntTy(32)), getIntTy(64));
+  codeBase = B.CreateAnd(v, getUnsignedIntConst(~(align - 1), 64), "codebase");
+  return codeBase;
+}
+
+const MCGlobal *mc2llvm::findMCGlobal(const string &name) {
+  for (const auto &g : Str->MF.MCglobals)
+    if (demangle(g.name) == name)
+      return &g;
+  return nullptr;
+}
+
+bool mc2llvm::dependsOnCodeBase(const MCGlobal &g) {
+  for (auto &item : g.data) {
+    auto *le = get_if<LabelExpr>(&item);
+    if (!le)
+      continue;
+    auto v = evalCodeExpr(le->expr);
+    if (v.n != 0 && v.n != 1)
+      codeExprError(le->expr, "it is not a code address plus a constant, or "
+                              "a constant");
+    if (v.n == 1)
+      return true;
+  }
+  return false;
+}
+
+/*
+ * lift a global whose contents depend on codeBase as a local, filled in
+ * on entry to the function, right after codeBase is computed. the
+ * program can't tell the difference: such a global (a jump table) is
+ * private to the code that reads it, and read-only
+ */
+Value *mc2llvm::createCodeTable(const MCGlobal &g) {
+  auto name = demangle(g.name);
+  debug() << "creating code table " << name << "\n";
+  auto *base = cast<Instruction>(getCodeBase());
+  IRBuilder<> B(base->getNextNode());
+
+  vector<Type *> tys;
+  vector<Value *> vals;
+  for (auto &data : g.data) {
+    if (holds_alternative<char>(data)) {
+      tys.push_back(getIntTy(8));
+      vals.push_back(ConstantInt::get(getIntTy(8), (uint8_t)get<char>(data)));
+    } else if (auto *run = get_if<FillRun>(&data)) {
+      auto *aty = ArrayType::get(getIntTy(8), run->count);
+      tys.push_back(aty);
+      if (run->value == 0) {
+        vals.push_back(ConstantAggregateZero::get(aty));
+      } else {
+        vector<uint8_t> bytes(run->count, (uint8_t)run->value);
+        vals.push_back(ConstantDataArray::get(Ctx, bytes));
+      }
+    } else if (auto *s = get_if<OffsetSym>(&data)) {
+      tys.push_back(PointerType::get(Ctx, 0));
+      vals.push_back(ConstantExpr::getPtrAdd(
+          lookupGlobal(demangle(s->sym)), getUnsignedIntConst(s->offset, 64)));
+    } else {
+      auto &le = get<LabelExpr>(data);
+      auto v = evalCodeExpr(le.expr);
+      auto *ty = getIntTy(8 * le.size);
+      tys.push_back(ty);
+      if (v.n == 0) {
+        checkCodeValueFits(le, v);
+        vals.push_back(ConstantInt::get(ty, v.k));
+      } else {
+        // as the linker leaves it: the address, truncated to the field
+        Value *addr = B.CreateAdd(base, getUnsignedIntConst(v.k, 64));
+        vals.push_back(B.CreateTrunc(addr, ty));
+      }
+    }
+  }
+  auto *ty = StructType::create(tys, "", /*isPacked=*/true);
+  auto *table = B.CreateAlloca(ty, nullptr, name);
+  table->setAlignment(g.align);
+  for (unsigned i = 0; i < vals.size(); ++i)
+    B.CreateAlignedStore(vals[i], B.CreateStructGEP(ty, table, i), Align(1));
+  return table;
+}
+
+Value *mc2llvm::lookupSymbol(const string &nm) {
+  auto name = demangle(nm);
+  if (inlineAsmMode)
+    return lookupGlobal(name);
+  if (auto it = codeTables.find(name); it != codeTables.end())
+    return it->second;
+  if (!LLVMglobals.contains(name))
+    if (auto *g = findMCGlobal(name); g && dependsOnCodeBase(*g))
+      return codeTables[name] = createCodeTable(*g);
+  return lookupGlobal(name);
+}
+
 Value *mc2llvm::getMaskByType(Type *llvm_ty) {
   assert((llvm_ty->isIntegerTy() || llvm_ty->isVectorTy()) &&
          "getMaskByType only handles integer or vector type right now\n");
@@ -331,8 +577,8 @@ pair<Value *, uint16_t> mc2llvm::getExprVar(const MCExpr *expr) {
   auto sym = decodeSymbolOperand(expr);
   debug() << "getExprVar = " << sym.name << " + " << sym.offset << "\n";
 
-  // lookupGlobal() exits with an error rather than failing to find one
-  Value *globalVar = lookupGlobal(sym.name);
+  // lookupSymbol() exits with an error rather than failing to find one
+  Value *globalVar = lookupSymbol(sym.name);
   assert(globalVar);
   if (sym.offset != 0)
     globalVar = createGEP(getIntTy(8), globalVar,
@@ -1047,7 +1293,8 @@ void mc2llvm::parseAssembly() {
   auto *MCOFI = Targ->createMCObjectFileInfo(*MCCtx.get(), false);
   MCCtx->setObjectFileInfo(MCOFI);
 
-  Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), lineMap, out);
+  Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), *MCII,
+                                        lineMap, out);
   Str->setUseAssemblerInfoForParsing(true);
   Str->inInlineAsm = inlineAsmMode;
 

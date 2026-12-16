@@ -213,6 +213,39 @@ public:
   // large modules
   llvm::Constant *lookupGlobal(const std::string &nm);
 
+  /*
+   * code addresses. the address of each of the function's code labels is
+   * codeBase + its offset in the layout the streamer worked out (see
+   * MCFunction::labelOffsets). codeBase is an unknown value, shaped to
+   * wherever the code model allows the code to be (see getCodeBase()), so
+   * that whatever depends on where the code is placed gets checked for
+   * every placement
+   */
+  llvm::Value *codeBase{nullptr};
+  llvm::Value *getCodeBase();
+
+  // the value of an expression over code labels: k + n * codeBase
+  struct CodeValue {
+    uint64_t k;
+    int64_t n;
+  };
+  CodeValue evalCodeExpr(const llvm::MCExpr *E);
+  [[noreturn]] void codeExprError(const llvm::MCExpr *E,
+                                  const std::string &why);
+  void checkCodeValueFits(const LabelExpr &le, CodeValue v);
+
+  // a global from the assembly whose contents depend on codeBase, such as
+  // a jump table of absolute addresses, can't have a constant
+  // initializer. it's lifted as a local instead, filled in on entry to
+  // the function; these are those, by demangled name
+  llvm::StringMap<llvm::Value *> codeTables;
+  const MCGlobal *findMCGlobal(const std::string &name);
+  bool dependsOnCodeBase(const MCGlobal &g);
+  llvm::Value *createCodeTable(const MCGlobal &g);
+
+  // the address of a symbol: a lifted global, or a code table
+  llvm::Value *lookupSymbol(const std::string &nm);
+
   // the block a jump operand names, or null if it's not a label in this
   // function
   llvm::BasicBlock *getBB(llvm::MCOperand &jmp_tgt) {

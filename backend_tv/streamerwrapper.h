@@ -62,7 +62,16 @@ struct FillRun {
   char value;
 };
 
-typedef std::variant<OffsetSym, char, FillRun> RODataItem;
+// a value of size bytes computed from the addresses of the function's
+// code labels, such as a jump table entry: .word .LBB0_3 (RV64) or
+// .byte (.LBB0_3-.LBB0_1)>>2 (AArch64). it's evaluated when the global
+// is lifted, once the layout of the code is known (see MCFunction)
+struct LabelExpr {
+  const llvm::MCExpr *expr;
+  unsigned size;
+};
+
+typedef std::variant<OffsetSym, char, FillRun, LabelExpr> RODataItem;
 
 struct MCGlobal {
   std::string name;
@@ -84,6 +93,17 @@ public:
 
   std::vector<MCBasicBlock> BBs;
   std::vector<MCGlobal> MCglobals;
+
+  // the layout of the code: each code label's offset from the start of
+  // the function, the function's size, and the largest alignment that
+  // any part of it asks for. the function is taken to start at a
+  // multiple of that alignment, which makes the padding of every
+  // alignment directive inside it known. layoutError, when not empty,
+  // says why the offsets are unknown (an instruction of unknown size)
+  llvm::StringMap<uint64_t> labelOffsets;
+  uint64_t codeSize{0};
+  llvm::Align codeAlign;
+  std::string layoutError;
 
   MCBasicBlock *addBlock(const std::string &b_name) {
     return &BBs.emplace_back(b_name);
@@ -115,7 +135,27 @@ class MCStreamerWrapper final : public llvm::MCStreamer {
 
 private:
   const llvm::MCInstrAnalysis &IA;
+  const llvm::MCInstrInfo &MCII;
   MCBasicBlock *curBB{nullptr};
+  // the offset of the next instruction from the start of the function;
+  // see MCFunction::labelOffsets
+  uint64_t codeOff{0};
+
+  // the padding that an alignment directive puts in the function's code
+  void alignCode(llvm::Align A, unsigned MaxBytes) {
+    uint64_t pad = llvm::alignTo(codeOff, A) - codeOff;
+    if (MaxBytes != 0 && pad > MaxBytes)
+      return;
+    codeOff += pad;
+    MF.codeAlign = std::max(MF.codeAlign, A);
+  }
+
+  bool inFunctionCode() {
+    return codeSec.first && !FunctionEnded && getCurrentSection() == codeSec;
+  }
+
+  // does the expression mention one of the function's code labels?
+  bool refersToCodeLabel(const llvm::MCExpr *E);
   ASMLine prev_line{ASMLine::none};
   // the global being collected: the label that starts it, the section
   // it's in, its alignment, and its bytes so far. curSym is empty when
@@ -219,6 +259,8 @@ private:
         off += 1;
       else if (auto *run = std::get_if<FillRun>(&item))
         off += run->count;
+      else if (auto *le = std::get_if<LabelExpr>(&item))
+        off += le->size;
       else
         off += 8;
     }
@@ -369,9 +411,10 @@ public:
   unsigned numCFIStartProcs{0};
 
   MCStreamerWrapper(llvm::MCContext &Context, const llvm::MCInstrAnalysis &IA,
+                    const llvm::MCInstrInfo &MCII,
                     std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
                     std::ostream *out)
-      : MCStreamer{Context}, IA{IA}, lineMap{lineMap}, out{out} {}
+      : MCStreamer{Context}, IA{IA}, MCII{MCII}, lineMap{lineMap}, out{out} {}
 
   // finish the global being collected, if there is one. this happens at
   // its .size, at the next label, at a section switch, and at the end of
@@ -403,6 +446,9 @@ public:
 
   virtual void finishImpl() override {
     addConstant();
+    // a function without a .size ends with the input
+    if (!FunctionEnded)
+      MF.codeSize = codeOff;
     MCStreamer::finishImpl();
   }
 
@@ -429,8 +475,10 @@ public:
                            const llvm::MCExpr *Value) override {
     debug() << "[emitELFSize '" << Symbol->getName().str() << "']\n";
     addConstant();
-    if (!funcSym.empty() && Symbol->getName() == funcSym)
+    if (!funcSym.empty() && Symbol->getName() == funcSym && !FunctionEnded) {
       FunctionEnded = true;
+      MF.codeSize = codeOff;
+    }
   }
 
   // only a bare symbol and a single level of symbol+constant or
@@ -446,11 +494,23 @@ public:
                                     uint8_t FillLen = 1,
                                     unsigned MaxBytesToEmit = 0) override {
     debug() << "[emitValueToAlignment= " << Alignment.value() << "]\n";
+    if (inFunctionCode())
+      alignCode(Alignment, MaxBytesToEmit);
     // moves the position, which the next label takes its alignment from;
     // and pads the global being collected, if more of its data follows
     alignPos(Alignment, MaxBytesToEmit);
     if (collectingData() && !curSym.empty())
       pendingPadding.push_back({Alignment, Fill, FillLen, MaxBytesToEmit});
+  }
+
+  // .p2align in a code section. the padding is executable (nops), so it
+  // matters only to the layout of the code
+  virtual void emitCodeAlignment(llvm::Align Alignment,
+                                 const llvm::MCSubtargetInfo &STI,
+                                 unsigned MaxBytesToEmit = 0) override {
+    debug() << "[emitCodeAlignment= " << Alignment.value() << "]\n";
+    if (inFunctionCode())
+      alignCode(Alignment, MaxBytesToEmit);
   }
 
   virtual void emitAssignment(llvm::MCSymbol *Symbol,
