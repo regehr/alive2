@@ -576,8 +576,15 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
     of.close();
   }
 
-  if (!opt_skip_verification)
+  if (!opt_skip_verification) {
     verifier.compareFunctions(*F1, *F2);
+  } else if (opt_terse) {
+    // without verification, the lifted code is the only useful output;
+    // non-terse mode already shows it in the lifter's trace
+    *out << "\n------------ Lifted IR: ------------\n\n"
+         << lifter::moduleToString(F2->getParent())
+         << "-------------" << std::endl;
+  }
 
   lifter::debug() << "done comparing functions\n";
   out->flush();

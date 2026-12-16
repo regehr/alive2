@@ -621,9 +621,9 @@ The sections are in the order that unblocks the most.
 
 ## 4.A Loops time out (both targets; fix this first)
 
-- **Asm mode is very slow when the source and target CFGs don't match block
-  for block**, which is always the case once a loop is involved. This needs
-  a change to the Alive2 core: see 5.C.
+- **Asm mode is very slow when a source memory access sits in a block whose
+  UB can't be copied into the target**, which is always the case once a
+  loop is involved. This needs a change to the Alive2 core: see 5.C.
 - **Loops are never unrolled by default** (`--src-unroll`/`--tgt-unroll`
   default to 0). A loop that must run 4 times is reported as "Source function
   is always UB". Vectorized loops have a vector body, a remainder loop and
@@ -751,31 +751,45 @@ passes stack slots to callees.
   `i64 0` and `tgt` storing `i64 1` to a `malloc(8)` block that each
   returns verifies. There is no backend-tv reproducer yet.
 
-## 5.C Asm mode is slow when the CFGs differ (4.A, 1.F)
+## 5.C Asm mode is slow when source UB isn't copied to the target (4.A, 1.F)
 
 Any function with a loop is slow or times out. Plain alive-tv reproduces it:
 ```llvm
 ; src                              ; tgt
 define void @f(ptr %a) {           define void @f(ptr %a) {
-  br label %l                        store i32 0, ptr %a, align 1
+  br label %l                        store i32 0, ptr %a, align 4
 l:                                   ret void
   store i32 0, ptr %a              }
   ret void
 }
 ```
-- `alive-tv --tgt-is-asm` takes about 10 s on this pair. It takes 0.13 s
-  without `--tgt-is-asm`, and 0.13 s with it when the target has the same
-  two blocks.
-- With `i8` instead of `i32`, or with the target's default alignment, it
-  still takes 5–6 s.
-- A 2-iteration loop compared against straight-line asm times out at
-  120 s in backend-tv; the same pair takes 0.1 s in normal alive-tv mode.
-- With `--src-unroll=4 --tgt-unroll=4`, a loop storing `i32 0` to
-  `a[0..3]` verifies (AArch64 11 s, RV64 88 s), but the same loop with 2
-  iterations times out at 120 s on both.
-- The source-to-target alignment inference in `tools/transform.cpp`
-  (around line 1920; also wrong, see 5.D) and the asm-mode paths in
-  `ir/pointer.cpp` are the first suspects; this hasn't been confirmed.
+- `alive-tv --tgt-is-asm` spends 5–8 s in vcgen on this pair and then times
+  out in the solver. With `store; br label %l; l: ret` as the source (still
+  two blocks, but the store in the entry block) it takes 0.04 s, and a flat
+  source against a two-block target is just as fast. So the problem isn't
+  that the CFGs differ: it's which source block holds the access. Alignment
+  isn't a factor either (`align 1` and `align 4` in the target behave the
+  same).
+- Cause: `State::copyUBFromBB` (`ir/state.cpp`) copies a source block's UB
+  into the target block with the same path condition, but only when every
+  incoming edge of the source block matches an incoming edge of the target
+  block. The target's entry block has no incoming edges, so it can import
+  UB only from the source's entry block. Here the fact "%a is
+  dereferenceable for 4 bytes" sits in source block `l` and is never
+  imported, although `l`'s path is also `true`.
+- In asm mode, `Pointer::isDereferenceable` (`ir/pointer.cpp`) and
+  `Memory::computeAliasing` (`ir/memory.cpp`) call
+  `State::isImplied(p.isInbounds(true), ...)`. With the imported fact, this
+  is a syntactic hit. Without it, the only fact available is the target's
+  own physical-address constraint (`blk_addr(1) <= addr`,
+  `addr + 4 <= blk_addr(1) + blk_size(1)`, ...), and Z3 takes 3–4 s to
+  prove that small "UB inference" query unsat (89% of vcgen time in perf).
+  The target's access then stays in the physical-pointer form, which makes
+  the final refinement query hard as well.
+- An unrolled source loop puts its accesses in non-entry blocks whose
+  incoming edges never match a straight-line target, which would explain
+  the loop timeouts: a 2-iteration loop against straight-line asm times
+  out at 120 s in backend-tv but takes 0.1 s in normal alive-tv mode.
 
 ## 5.D Asm mode rejects correct code
 
