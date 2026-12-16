@@ -124,12 +124,16 @@ Value *riscv2llvm::sboxLookup(Value *bytes, CryptoSbox box) {
 }
 
 // xt2() from the Sail code, lane-wise on a vector of i8: multiplication by
-// x in GF(2^8) modulo the AES polynomial, written as the Sail code has it
+// x in GF(2^8) modulo the AES polynomial. the Sail code selects between
+// (v << 1) ^ 0x1b and v << 1 on the top bit of v; this ANDs 0x1b with the
+// top bit smeared across the byte instead, which is the same function but
+// keeps the SMT encoding small (as a select, vaesdm ran out of memory)
 Value *riscv2llvm::aesXt2(Value *v) {
   unsigned n = cast<FixedVectorType>(v->getType())->getNumElements();
   auto shl = createRawShl(v, getElemSplat(n, 8, 1));
-  auto top = createICmp(ICmpInst::ICMP_SLT, v, getElemSplat(n, 8, 0));
-  return createSelect(top, createXor(shl, getElemSplat(n, 8, 0x1b)), shl);
+  auto red = createAnd(createRawAShr(v, getElemSplat(n, 8, 7)),
+                       getElemSplat(n, 8, 0x1b));
+  return createXor(shl, red);
 }
 
 // gfmul(x, c) from the Sail code, for a constant 4-bit c
