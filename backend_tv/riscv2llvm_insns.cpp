@@ -2,10 +2,12 @@
  * the RISC-V instruction dispatcher. lift() maps each opcode to a lifting
  * helper; the helpers live in topic files:
  *
- * - riscv2llvm_int.cpp: base ISA, Zicond, M, and B
+ * - riscv2llvm_int.cpp: base ISA, Zicond, M, B, and Zcmp
  * - riscv2llvm_float.cpp: F, D, Q, Zfh, and Zfa
  * - riscv2llvm_vector.cpp: V, plus the vector and fixed-point CSRs
  * - riscv2llvm_vector_fp.cpp: V floating point
+ * - riscv2llvm_crypto.cpp: Zbkx and the scalar and vector cryptography
+ *   extensions
  */
 
 #include "backend_tv/riscv2llvm.h"
@@ -312,6 +314,112 @@ void riscv2llvm::lift(MCInst &I) {
     liftClmul(opcode);
     break;
 
+    /*
+     * Zcmp
+     */
+
+  case RISCV::CM_PUSH:
+  case RISCV::CM_POP:
+  case RISCV::CM_POPRET:
+  case RISCV::CM_POPRETZ:
+    liftZcmpPushPop(opcode);
+    break;
+
+  case RISCV::CM_MVSA01:
+  case RISCV::CM_MVA01S:
+    liftZcmpMove(opcode);
+    break;
+
+    /*
+     * Zbkx and scalar cryptography (riscv2llvm_crypto.cpp)
+     */
+
+  case RISCV::XPERM4:
+  case RISCV::XPERM8:
+    liftXperm(opcode);
+    break;
+
+  case RISCV::AES64ES:
+  case RISCV::AES64ESM:
+  case RISCV::AES64DS:
+  case RISCV::AES64DSM:
+    liftAES64Round(opcode);
+    break;
+
+  case RISCV::AES64IM:
+    liftAES64IM();
+    break;
+
+  case RISCV::AES64KS1I:
+    liftAES64KS1I();
+    break;
+
+  case RISCV::AES64KS2:
+    liftAES64KS2();
+    break;
+
+  case RISCV::SHA256SIG0:
+  case RISCV::SHA256SIG1:
+  case RISCV::SHA256SUM0:
+  case RISCV::SHA256SUM1:
+  case RISCV::SHA512SIG0:
+  case RISCV::SHA512SIG1:
+  case RISCV::SHA512SUM0:
+  case RISCV::SHA512SUM1:
+  case RISCV::SM3P0:
+  case RISCV::SM3P1:
+    liftCryptoSigma(opcode);
+    break;
+
+  case RISCV::SM4ED:
+  case RISCV::SM4KS:
+    liftSM4(opcode);
+    break;
+
+    /*
+     * Zvbc is with the other vector integer instructions; the vector
+     * cryptography extensions are in riscv2llvm_crypto.cpp
+     */
+
+  case RISCV::VAESEF_VV:
+  case RISCV::VAESEF_VS:
+  case RISCV::VAESEM_VV:
+  case RISCV::VAESEM_VS:
+  case RISCV::VAESDF_VV:
+  case RISCV::VAESDF_VS:
+  case RISCV::VAESDM_VV:
+  case RISCV::VAESDM_VS:
+  case RISCV::VAESZ_VS:
+    liftVAES(opcode);
+    break;
+
+  case RISCV::VAESKF1_VI:
+  case RISCV::VAESKF2_VI:
+    liftVAESKF(opcode);
+    break;
+
+  case RISCV::VGHSH_VV:
+  case RISCV::VGMUL_VV:
+    liftVGCM(opcode);
+    break;
+
+  case RISCV::VSHA2CH_VV:
+  case RISCV::VSHA2CL_VV:
+  case RISCV::VSHA2MS_VV:
+    liftVSHA2(opcode);
+    break;
+
+  case RISCV::VSM4K_VI:
+  case RISCV::VSM4R_VV:
+  case RISCV::VSM4R_VS:
+    liftVSM4(opcode);
+    break;
+
+  case RISCV::VSM3ME_VV:
+  case RISCV::VSM3C_VI:
+    liftVSM3(opcode);
+    break;
+
   case RISCV::MIN:
   case RISCV::MINU:
   case RISCV::MAX:
@@ -593,6 +701,8 @@ void riscv2llvm::lift(MCInst &I) {
     VINT_VV_VX(VREMU, RemU)
     VINT_VV_VX(VREM, Rem)
     VINT_VV_VX(VANDN, AndN)
+    VINT_VV_VX(VCLMUL, ClMul)
+    VINT_VV_VX(VCLMULH, ClMulH)
     VINT_VV_VX(VROL, Rol)
     VINT_VV_VX_VI(VROR, Ror)
     VINT_VV_VX_VI(VSADDU, SAddU)

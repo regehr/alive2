@@ -1,0 +1,84 @@
+; CHECK: 1 incorrect transformations
+;
+; xperm8, but the source wraps byte indexes mod 8 instead of zeroing
+; indexes of 8 or more
+define i64 @f(i64 %a, i64 %b) {
+  %t1 = and i64 %b, 7
+  %t2 = mul i64 %t1, 8
+  %t3 = icmp ult i64 %t1, 8
+  %t4 = select i1 %t3, i64 %t2, i64 0
+  %t5 = lshr i64 %a, %t4
+  %t6 = and i64 %t5, 7
+  %t7 = select i1 %t3, i64 %t6, i64 0
+  %t8 = lshr i64 %b, 8
+  %t9 = and i64 %t8, 7
+  %t10 = mul i64 %t9, 8
+  %t11 = icmp ult i64 %t9, 8
+  %t12 = select i1 %t11, i64 %t10, i64 0
+  %t13 = lshr i64 %a, %t12
+  %t14 = and i64 %t13, 7
+  %t15 = select i1 %t11, i64 %t14, i64 0
+  %t16 = shl i64 %t15, 8
+  %t17 = or i64 %t7, %t16
+  %t18 = lshr i64 %b, 16
+  %t19 = and i64 %t18, 7
+  %t20 = mul i64 %t19, 8
+  %t21 = icmp ult i64 %t19, 8
+  %t22 = select i1 %t21, i64 %t20, i64 0
+  %t23 = lshr i64 %a, %t22
+  %t24 = and i64 %t23, 7
+  %t25 = select i1 %t21, i64 %t24, i64 0
+  %t26 = shl i64 %t25, 16
+  %t27 = or i64 %t17, %t26
+  %t28 = lshr i64 %b, 24
+  %t29 = and i64 %t28, 7
+  %t30 = mul i64 %t29, 8
+  %t31 = icmp ult i64 %t29, 8
+  %t32 = select i1 %t31, i64 %t30, i64 0
+  %t33 = lshr i64 %a, %t32
+  %t34 = and i64 %t33, 7
+  %t35 = select i1 %t31, i64 %t34, i64 0
+  %t36 = shl i64 %t35, 24
+  %t37 = or i64 %t27, %t36
+  %t38 = lshr i64 %b, 32
+  %t39 = and i64 %t38, 7
+  %t40 = mul i64 %t39, 8
+  %t41 = icmp ult i64 %t39, 8
+  %t42 = select i1 %t41, i64 %t40, i64 0
+  %t43 = lshr i64 %a, %t42
+  %t44 = and i64 %t43, 7
+  %t45 = select i1 %t41, i64 %t44, i64 0
+  %t46 = shl i64 %t45, 32
+  %t47 = or i64 %t37, %t46
+  %t48 = lshr i64 %b, 40
+  %t49 = and i64 %t48, 7
+  %t50 = mul i64 %t49, 8
+  %t51 = icmp ult i64 %t49, 8
+  %t52 = select i1 %t51, i64 %t50, i64 0
+  %t53 = lshr i64 %a, %t52
+  %t54 = and i64 %t53, 7
+  %t55 = select i1 %t51, i64 %t54, i64 0
+  %t56 = shl i64 %t55, 40
+  %t57 = or i64 %t47, %t56
+  %t58 = lshr i64 %b, 48
+  %t59 = and i64 %t58, 7
+  %t60 = mul i64 %t59, 8
+  %t61 = icmp ult i64 %t59, 8
+  %t62 = select i1 %t61, i64 %t60, i64 0
+  %t63 = lshr i64 %a, %t62
+  %t64 = and i64 %t63, 7
+  %t65 = select i1 %t61, i64 %t64, i64 0
+  %t66 = shl i64 %t65, 48
+  %t67 = or i64 %t57, %t66
+  %t68 = lshr i64 %b, 56
+  %t69 = and i64 %t68, 7
+  %t70 = mul i64 %t69, 8
+  %t71 = icmp ult i64 %t69, 8
+  %t72 = select i1 %t71, i64 %t70, i64 0
+  %t73 = lshr i64 %a, %t72
+  %t74 = and i64 %t73, 7
+  %t75 = select i1 %t71, i64 %t74, i64 0
+  %t76 = shl i64 %t75, 56
+  %t77 = or i64 %t67, %t76
+  ret i64 %t77
+}

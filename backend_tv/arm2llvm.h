@@ -472,6 +472,8 @@ public:
   void lift_sat_shift_reg(unsigned opcode);
   void lift_sqdmulh(unsigned opcode);
   void lift_sqdmull(unsigned opcode);
+  void lift_sqrdmlah(unsigned opcode);
+  void lift_dot(unsigned opcode);
 };
 
 } // end namespace lifter

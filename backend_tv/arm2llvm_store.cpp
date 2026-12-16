@@ -571,54 +571,35 @@ void arm2llvm::lift_str_5(unsigned opcode) {
 }
 
 void arm2llvm::lift_str_4(unsigned opcode) {
-  unsigned numElts, eltSize;
+  // ST1-ST4 (single structure): store lane `index` of registers Vt..Vt+nregs-1
+  // to nregs consecutive elements
+  unsigned numElts, eltSize, nregs;
+  bool isPost;
 
   switch (opcode) {
-  case AArch64::ST1i8:
-  case AArch64::ST1i8_POST:
-    numElts = 16;
-    eltSize = 8;
+#define LANE_ST(N, SZ, ELTS)                                                   \
+  case AArch64::ST##N##i##SZ:                                                  \
+  case AArch64::ST##N##i##SZ##_POST:                                           \
+    numElts = ELTS;                                                            \
+    eltSize = SZ;                                                              \
+    nregs = N;                                                                 \
+    isPost = opcode == AArch64::ST##N##i##SZ##_POST;                           \
     break;
-  case AArch64::ST1i16:
-  case AArch64::ST1i16_POST:
-    numElts = 8;
-    eltSize = 16;
-    break;
-  case AArch64::ST1i32:
-  case AArch64::ST1i32_POST:
-    numElts = 4;
-    eltSize = 32;
-    break;
-  case AArch64::ST1i64:
-  case AArch64::ST1i64_POST:
-    numElts = 2;
-    eltSize = 64;
-    break;
+#define LANE_ST_ALL(N)                                                         \
+  LANE_ST(N, 8, 16)                                                            \
+  LANE_ST(N, 16, 8)                                                            \
+  LANE_ST(N, 32, 4)                                                            \
+  LANE_ST(N, 64, 2)
+    LANE_ST_ALL(1)
+    LANE_ST_ALL(2)
+    LANE_ST_ALL(3)
+    LANE_ST_ALL(4)
+#undef LANE_ST_ALL
+#undef LANE_ST
   default:
     *out << "\nError Unknown opcode\n";
     visitError();
-    break;
   }
-
-  unsigned nregs;
-  switch (opcode) {
-  case AArch64::ST1i8:
-  case AArch64::ST1i16:
-  case AArch64::ST1i32:
-  case AArch64::ST1i64:
-  case AArch64::ST1i8_POST:
-  case AArch64::ST1i16_POST:
-  case AArch64::ST1i32_POST:
-  case AArch64::ST1i64_POST:
-    nregs = 1;
-    break;
-  default:
-    assert(false);
-    break;
-  }
-  bool isPost =
-      opcode == AArch64::ST1i8_POST || opcode == AArch64::ST1i16_POST ||
-      opcode == AArch64::ST1i32_POST || opcode == AArch64::ST1i64_POST;
 
   auto regCounter = decodeRegSet(CurInst->getOperand(isPost ? 1 : 0).getReg());
   auto index = getImm(isPost ? 2 : 1);

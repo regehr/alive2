@@ -380,12 +380,40 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 
 ### Beyond RVA23U64
 
-Reachable with per-function `"target-features"`; these fail at lifting with
-"Unsupported instruction":
+Reachable with per-function `"target-features"` or `.option arch`. Lifted
+(2026-12-16), following the Sail/pseudocode in the ISA manual:
 
-- Zbkx (`XPERM4/8`)
-- scalar and vector crypto (Zk*, Zvk*: AES, SHA, SM3/SM4, `VGHSH`, `VGMUL`)
-- Zvbc (`VCLMUL`), Zcmp/Zcmt (push/pop, table jumps)
+- Zbkx (`XPERM4/8`); scalar crypto for RV64: Zkne/Zknd (`AES64ES/ESM/DS/DSM/
+  IM/KS1I/KS2`), Zknh (`SHA256*`, `SHA512*`), Zksed (`SM4ED/KS`), Zksh
+  (`SM3P0/P1`); all in backend_tv/riscv2llvm_crypto.cpp. Checked against
+  qemu-riscv64 -cpu max (84,000 results) and by symbolic tests in
+  tests/riscv-tv/extensions/{zk,zbkx}.
+- Zcmp (`CM_PUSH/POP/POPRET/POPRETZ/MVSA01/MVA01S`), in riscv2llvm_int.cpp.
+  Zcmp is incompatible with Zcd, which RVA23U64 includes, so it needs
+  `-mattr=+rva23u64,-c,-zcd,+zca,+zcb,+zcmp` (or, in asm tests,
+  `.option arch, rv64imafd_zicsr_zca_zcb_zcmp`); llc's own push/pop
+  prologues and epilogues verify end to end.
+- Zvbc (`VCLMUL/VCLMULH` .vv/.vx, SEW = 64 only). Alive2's encoding of
+  `llvm.clmul` is slow for the solver: symbolic x symbolic, and even
+  `clmul(x, 5)`, time out, so the tests use small constant multipliers.
+- Vector crypto: Zvkned (`VAES*`, `VAESKF1/2`, `VAESZ`), Zvkg
+  (`VGHSH/VGMUL`), Zvknha/b (`VSHA2CH/CL/MS`, SEW 32 or 64), Zvksed
+  (`VSM4K/VSM4R`), Zvksh (`VSM3ME/VSM3C`). vl must be a multiple of EGS
+  (asserted, since vl may be symbolic); the SEW, LMUL*VLEN >= EGW and
+  overlap rules are checked statically. SEW = 64 for vsha2 is accepted even
+  when only Zvknha is enabled (not checked). Concrete tests in
+  tests/riscv-tv/extensions/zvk compare against qemu at three inputs each.
+  30 of the 34 pass (AES rounds, key schedule, vaesz, all vsha2* at SEW 32
+  and 64, vsm3c, vsm3me, vsm4k, vsm4r). `vaesdm` (both forms) runs Alive2's
+  SMT out of memory, and `vghsh`/`vgmul` time out even on concrete inputs
+  (the GCM multiply is unrolled as 128 bit-serial steps; a clmul-and-reduce
+  formulation might be cheaper).
+
+Still unsupported:
+
+- Zcmt (`CM_JT/CM_JALT`): these jump through a table addressed by the JVT
+  CSR, which the linker builds; llc never emits them, and the table is not
+  visible to backend-tv.
 - vendor extensions (XThead*, XSf*, XQci, XAndes, …)
 
 `fp128` is rejected at the IR level even though the Q instructions are lifted.
@@ -465,7 +493,7 @@ rounding register shifts are only tested with a constant shift amount.
 
 - `TBX`, `PMUL/PMULL`, `URECPE/URSQRTE`, `CMGEv1i64rz`, `CMTSTv1i64`,
   `TRN/UZP` for `.2s/.2d`, `UMOVvi64_idx0`
-- `LD2/3/4` and `ST2/3/4` single-lane; `LD2R/LD3R/LD4R`
+- `LD2R/LD3R/LD4R` (single-lane `LD2/3/4` and `ST2/3/4` are lifted)
 - `LD1/ST1` with 2–4 registers: only `.1d/.2d` arrangements exist, and none
   have post-index forms
 - literal loads (`LDRWl/Xl/SWl/Sl/Dl/Ql`); `LDTR/STTR`
@@ -481,10 +509,24 @@ rounding register shifts are only tested with a constant shift amount.
 ### Feature-gated (reachable with a `"target-features"` attribute)
 
 LSE (`CAS`/`SWP`/`LDADD`…), RCPC `LDAPR`, CRC32, CSSC (`ABS/CNT/CTZ/SMAX/UMIN`
-scalar), dotprod (`SDOT/UDOT/USDOT`), v8.1 `SQRDMLAH/SQRDMLSH`, FlagM
+scalar), dotprod `USDOT`/`SUDOT` (i8mm; `SDOT/UDOT` vector and by-element
+are lifted, as are v8.1 `SQRDMLAH/SQRDMLSH` in every form), FlagM
 (`RMIF/SETF/CFINV`), `FRINT32/64`, FP16 `FMULX`/`FRECPE`/`FRSQRTE` and
-friends, BF16 `BFDOT`/`BFMLAL*`/`BFMMLA`, `FCMLA/FCADD`, AES/SHA, MOPS. SVE
+friends, BF16 `BFDOT`/`BFMLAL*`/`BFMMLA`, `FCMLA/FCADD`, AES/SHA. SVE
 and SME are not modeled at all.
+
+- MOPS (`SETP/SETM/SETE`, `CPYFP/CPYFM/CPYFE`, `CPYP/CPYM/CPYE` and their
+  variants): planned as one memset/memcpy/memmove per prologue-main-epilogue
+  triple (Xd and, for CPY, Xs advanced by Xn; Xn zeroed; NZCV havocked).
+  On hold until we have the Arm pseudocode on hand, because this machine has
+  no MOPS hardware to check against.
+- MTE (`IRG`, and with it `ADDG/SUBG`, `STG/ST2G/STZG`, `LDG`, `GMI`): left
+  unsupported on purpose. `IRG` puts a random tag in bits 59:56 of a pointer,
+  so lifting it needs a model of top-byte-ignore addressing: loads and
+  stores through a tagged pointer must reach the same object as the untagged
+  one, and Alive2's pointers have no such bits. Lifting `IRG` alone (as a
+  havoc of the tag bits) would make every later access through the result
+  look out of bounds.
 
 ### Complete list from the 2026-12-15 AArch64 run (`logs-aarch64/`)
 
@@ -531,7 +573,9 @@ types, ABI) never get here.
   `ST1Twov4h_POST` (2), `ST1Twov4s` (9), `ST1Twov4s_POST` (4),
   `ST1Twov8b` (1), `ST1Twov8b_POST` (2), `ST1Twov8h` (2),
   `ST1Twov8h_POST` (2)
-- Single-lane `LDn`/`STn` (`neon.ldNlane`/`stNlane`), 100 functions:
+- Single-lane `LDn`/`STn` (`neon.ldNlane`/`stNlane`), 100 functions
+  (**now lifted**; these functions now end in "failed-to-prove" because
+  Alive2 doesn't model the intrinsics, 5.H):
   `LD2i32` (1), `LD3i32` (1), `LD4i32` (1), `ST2i16` (3), `ST2i16_POST` (4),
   `ST2i32` (2), `ST2i32_POST` (8), `ST2i64` (4), `ST2i64_POST` (9),
   `ST2i8` (1), `ST2i8_POST` (4), `ST3i16` (3), `ST3i16_POST` (4),
@@ -569,7 +613,8 @@ types, ABI) never get here.
   only from inline asm), 28 functions:
   `CHKFEAT` (1), `HLT` (1), `HVC` (5), `LDTRBi` (2), `RPRFM` (1), `SVC` (6),
   `SYSxt` (12)
-- Feature-gated (`+dotprod`, `+rdm`, `+mops`, `+mte`), 8 functions:
+- Feature-gated (`+dotprod`, `+rdm`, `+mops`, `+mte`), 8 functions
+  (**dotprod and RDM are now lifted**; `SETP` and `IRG` are not, see above):
   `IRG` (1), `SDOTv8i8` (3), `SETP` (1), `SQRDMLAHv1i32` (1),
   `SQRDMLSHv1i32` (1), `UDOTv16i8` (1)
 - SVE/SME, from fixed-length SVE code (`+sve` or `vscale_range` on functions

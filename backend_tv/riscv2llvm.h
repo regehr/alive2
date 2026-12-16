@@ -114,6 +114,44 @@ class riscv2llvm final : public mc2llvm {
   void liftShAdd(unsigned shamt, bool isUW);
   void liftPack(unsigned opcode);
   void liftClmul(unsigned opcode);
+  void liftZcmpPushPop(unsigned opcode);
+  void liftZcmpMove(unsigned opcode);
+
+  // riscv2llvm_crypto.cpp
+  enum class CryptoSbox { AESFwd, AESInv, SM4 };
+  llvm::Value *sboxLookup(llvm::Value *bytes, const uint8_t *table);
+  llvm::Value *sboxLookup(llvm::Value *bytes, CryptoSbox box);
+  llvm::Value *aesXt2(llvm::Value *v);
+  llvm::Value *aesGFMul(llvm::Value *v, unsigned c);
+  llvm::Value *aesMixColumns(llvm::Value *bytes, bool inverse);
+  void liftXperm(unsigned opcode);
+  void liftAES64Round(unsigned opcode);
+  void liftAES64IM();
+  void liftAES64KS1I();
+  void liftAES64KS2();
+  void liftCryptoSigma(unsigned opcode);
+  void liftSM4(unsigned opcode);
+  struct VecCryptoCfg {
+    VConfig cfg;
+    unsigned EGS, n, groups;
+    llvm::Value *vl;
+  };
+  VecCryptoCfg vecCryptoSetup(std::initializer_list<unsigned> sews,
+                              unsigned EGW, const char *name);
+  llvm::Value *readVecCryptoGroup(const VecCryptoCfg &c, int idx);
+  llvm::Value *readVecCryptoScalarEG(const VecCryptoCfg &c, int idx);
+  void checkVecCryptoOverlap(const VecCryptoCfg &c, int a, int b,
+                             unsigned bRegs, const char *name);
+  void writeVecCryptoResult(const VecCryptoCfg &c, llvm::Value *res);
+  llvm::Value *aesSubWord(llvm::Value *w);
+  llvm::Value *shaFn(llvm::Value *x, unsigned SEW, unsigned which);
+  llvm::Value *rol32(llvm::Value *x, unsigned n);
+  void liftVAES(unsigned opcode);
+  void liftVAESKF(unsigned opcode);
+  void liftVGCM(unsigned opcode);
+  void liftVSHA2(unsigned opcode);
+  void liftVSM4(unsigned opcode);
+  void liftVSM3(unsigned opcode);
 
   // scalar floating-point instructions (riscv2llvm_float.cpp)
   llvm::Value *liftRoundingToInt(llvm::Value *src, int64_t mode);
@@ -310,6 +348,9 @@ class riscv2llvm final : public mc2llvm {
     AndN,
     Rol,
     Ror,
+    // Zvbc, SEW = 64 only
+    ClMul,
+    ClMulH,
     // saturating add and subtract; these also set vxsat
     SAddU,
     SAdd,

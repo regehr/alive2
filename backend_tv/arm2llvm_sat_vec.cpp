@@ -26,6 +26,8 @@ enum class SatOp {
   SQDMULH, SQRDMULH,
   // lift_sqdmull
   SQDMULL, SQDMLAL, SQDMLSL,
+  // lift_sqrdmlah
+  SQRDMLAH, SQRDMLSH,
 };
 
 // numElts and eltSize give the arrangement in the opcode's name: the
@@ -337,6 +339,30 @@ const SatInfo satInfos[] = {
     {AArch64::SQDMULLv4i32_v2i64, SatOp::SQDMULL, 4, 32, false},
     {AArch64::SQDMULLv8i16_indexed, SatOp::SQDMULL, 8, 16, true},
     {AArch64::SQDMULLv8i16_v4i32, SatOp::SQDMULL, 8, 16, false},
+    {AArch64::SQRDMLAHv1i16, SatOp::SQRDMLAH, 1, 16, false},
+    {AArch64::SQRDMLAHv1i16_indexed, SatOp::SQRDMLAH, 1, 16, true},
+    {AArch64::SQRDMLAHv1i32, SatOp::SQRDMLAH, 1, 32, false},
+    {AArch64::SQRDMLAHv1i32_indexed, SatOp::SQRDMLAH, 1, 32, true},
+    {AArch64::SQRDMLAHv2i32, SatOp::SQRDMLAH, 2, 32, false},
+    {AArch64::SQRDMLAHv2i32_indexed, SatOp::SQRDMLAH, 2, 32, true},
+    {AArch64::SQRDMLAHv4i16, SatOp::SQRDMLAH, 4, 16, false},
+    {AArch64::SQRDMLAHv4i16_indexed, SatOp::SQRDMLAH, 4, 16, true},
+    {AArch64::SQRDMLAHv4i32, SatOp::SQRDMLAH, 4, 32, false},
+    {AArch64::SQRDMLAHv4i32_indexed, SatOp::SQRDMLAH, 4, 32, true},
+    {AArch64::SQRDMLAHv8i16, SatOp::SQRDMLAH, 8, 16, false},
+    {AArch64::SQRDMLAHv8i16_indexed, SatOp::SQRDMLAH, 8, 16, true},
+    {AArch64::SQRDMLSHv1i16, SatOp::SQRDMLSH, 1, 16, false},
+    {AArch64::SQRDMLSHv1i16_indexed, SatOp::SQRDMLSH, 1, 16, true},
+    {AArch64::SQRDMLSHv1i32, SatOp::SQRDMLSH, 1, 32, false},
+    {AArch64::SQRDMLSHv1i32_indexed, SatOp::SQRDMLSH, 1, 32, true},
+    {AArch64::SQRDMLSHv2i32, SatOp::SQRDMLSH, 2, 32, false},
+    {AArch64::SQRDMLSHv2i32_indexed, SatOp::SQRDMLSH, 2, 32, true},
+    {AArch64::SQRDMLSHv4i16, SatOp::SQRDMLSH, 4, 16, false},
+    {AArch64::SQRDMLSHv4i16_indexed, SatOp::SQRDMLSH, 4, 16, true},
+    {AArch64::SQRDMLSHv4i32, SatOp::SQRDMLSH, 4, 32, false},
+    {AArch64::SQRDMLSHv4i32_indexed, SatOp::SQRDMLSH, 4, 32, true},
+    {AArch64::SQRDMLSHv8i16, SatOp::SQRDMLSH, 8, 16, false},
+    {AArch64::SQRDMLSHv8i16_indexed, SatOp::SQRDMLSH, 8, 16, true},
 };
 
 const SatInfo &getSatInfo(unsigned opcode) {
@@ -620,6 +646,35 @@ void arm2llvm::lift_sqdmulh(unsigned opcode) {
   product = satRShr(product, getElemSplat(numElts, W, eltSize), round,
                     /*isSigned=*/true);
   updateOutputReg(satToWidth(product, eltSize, /*toUnsigned=*/false));
+}
+
+// SQRDMLAH, SQRDMLSH (FEAT_RDM): Vd's lanes shifted up by the lane width,
+// plus or minus twice the product of Vn and Vm, plus the rounding
+// constant; the top half of that, saturated:
+//   accum = (Vd << esize) +/- 2 * Vn * Vm + (1 << (esize - 1))
+//   Vd = SignedSatQ(accum >> esize, esize)
+// all values are signed. scalar forms (v1iN) write one lane; indexed
+// forms take Vm's operand from a lane of a 128-bit register
+void arm2llvm::lift_sqrdmlah(unsigned opcode) {
+  auto &info = getSatInfo(opcode);
+  unsigned numElts = info.numElts, eltSize = info.eltSize;
+  assert(info.op == SatOp::SQRDMLAH || info.op == SatOp::SQRDMLSH);
+  bool subtract = info.op == SatOp::SQRDMLSH;
+  // (Vd << esize) and 2 * Vn * Vm each fit in 2 * esize + 1 signed bits,
+  // and the rounding constant is small, so 2 * esize + 3 can't wrap
+  unsigned W = 2 * eltSize + 3;
+  auto wideTy = getVecTy(W, numElts);
+  auto acc = readFromVecOperand(1, eltSize, numElts);
+  auto a = readFromVecOperand(2, eltSize, numElts);
+  auto b = info.indexed ? readSatIndexed(3, eltSize, numElts, getImm(4))
+                        : readFromVecOperand(3, eltSize, numElts);
+  Value *product = satDoubledProduct(a, b, W);
+  Value *accum =
+      createRawShl(createSExt(acc, wideTy), getElemSplat(numElts, W, eltSize));
+  accum = subtract ? createSub(accum, product) : createAdd(accum, product);
+  accum = satRShr(accum, getElemSplat(numElts, W, eltSize), /*round=*/true,
+                  /*isSigned=*/true);
+  updateOutputReg(satToWidth(accum, eltSize, /*toUnsigned=*/false));
 }
 
 // SQDMULL: twice the widening product, saturated.
