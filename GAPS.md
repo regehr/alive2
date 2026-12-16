@@ -12,6 +12,19 @@ most common reasons for rejecting a function were non-zero address spaces
 (2,632), non-IEEE denormal modes (1,818), unsupported vector element types
 (1,786), and `fsrmi` (1,261, see 2.C).
 
+A 2026-12-15 AArch64 run over `CodeGen/Generic`, `CodeGen/AArch64`, and
+`Transforms` (164,620 functions, `logs-aarch64/`) gave 65,378 correct,
+26,682 failed-to-prove (15,239 of them SMT timeouts, 5,559 "source is
+always UB", see 4.A), 64,653 unsupported, 7,046 llc aborts, 457 wall-clock
+timeouts, 397 incorrect, 6 segfaults (5 in llc's `WinCFGuard`), and 1
+Alive2 error. Most incorrect results are false alarms (1.A items 6–9, 3.A,
+5.D); four looked like real LLVM bugs. The most common reasons for
+rejecting a function were scalable vectors (10,965), vector arguments or
+returns that aren't 8 or 16 bytes (7,094), non-zero address spaces
+(4,237), unsupported vector element types (3,696), unsupported
+instructions (2,334, listed in 3.C), non-IEEE denormal modes (1,816), and
+backend-introduced libcalls (1,471, see 1.E).
+
 # Part 1: Shared by both targets
 
 ## 1.A Bugs and soundness holes
@@ -29,6 +42,8 @@ most common reasons for rejecting a function were non-zero address spaces
    - If either case turns out to matter: give every call with the same
      facts the same line number and make the column unique. LLVM keeps the
      line when it merges two locations on the same line.
+   - "can't locate corresponding source-side call instruction" ended 159
+     functions in the 2026-12-15 AArch64 run.
 
 2. **Realigned frames give false alarms.** An over-aligned alloca makes the
    prologue realign SP (AArch64 `and sp, x9, #-64`, RV64 `andi sp`). The
@@ -71,6 +86,67 @@ most common reasons for rejecting a function were non-zero address spaces
    stack pointer's offset is unconstrained in asm mode (5.A), and local
    memory passed to a callee is neither compared nor havocked (5.B).
 
+Items 6–9 were found in the 2026-12-15 AArch64 run over the LLVM test
+suite; only AArch64 was tested.
+
+6. **An indirect call through a function pointer loaded from memory gives a
+   false alarm** (82 of the run's 397 "incorrect" results). The lifter loads
+   the pointer as `i64` and calls through `inttoptr`, and the call is UB in
+   the target: "Source is more defined than target". Calling a pointer that
+   arrives as an argument verifies.
+   ```llvm
+   define i32 @f(ptr %p) {
+     %fp = load ptr, ptr %p
+     %r = call i32 %fp()
+     ret i32 %r
+   }
+   ```
+   It isn't yet known whether the fix belongs in the lifter (load a `ptr`)
+   or in Alive2's handling of calls through `inttoptr` pointers.
+7. **Loads widened past the end of an object give false alarms** (47
+   results). For `load <3 x i8>, ptr %p, align 4` llc emits `ldr s0, [x0]`,
+   which reads 4 bytes from a 3-byte object. That can't fault, since the
+   access stays inside one aligned 4-byte granule, but the lifted load is
+   out of bounds, so the target is UB. The same happens for `<3 x i16>`
+   (align 8), `<5 x i8>`, `<6 x i32>`, `<12 x i16>` and so on. Stores are
+   emitted at the exact width, so this is only a modeling problem. The
+   lifter could treat an over-read that stays inside the access's alignment
+   as reading poison bytes rather than as UB.
+   ```llvm
+   define i8 @f(ptr %p) {
+     %l = load <3 x i8>, ptr %p, align 4
+     %a = extractelement <3 x i8> %l, i32 0
+     %b = extractelement <3 x i8> %l, i32 2
+     %r = add i8 %a, %b
+     ret i8 %r
+   }
+   ```
+8. **The target uses the initializer of a constant global that the source
+   can't rely on** (12 results). For `weak constant` and
+   `externally_initialized constant` globals, the source treats the
+   contents as unknown, but the lifted target's copy has the initializer,
+   so loads give "Value mismatch". For example,
+   `@c = weak constant i32 42` with `load i32, ptr @c` fails.
+9. **Self-recursive functions: the target optimizer treats the lifted body
+   as the callee's body.** The lifted target is a definition of the very
+   function it calls, so the O3 run on the target draws conclusions about
+   the callee from the lifted code. For
+   ```llvm
+   define i32 @f(i32 %x) {
+     %r = call i32 @f(i32 %x)
+     ret i32 %r
+   }
+   ```
+   the target becomes `call i32 @f(i32 %#0)` followed by `ret i32 undef`
+   ("Target's return value is more undefined"). In other cases it adds
+   `noalias` to the return value and replaces arguments of recursive calls
+   with `undef`. In the run this accounts for about 35 false alarms
+   (TailCallElim, MergeFunc, SCCP and Inline tests) and for two of the
+   Alive2 crashes in 5.O. Facts inferred this way could in principle also
+   hide a bug. The fix is to keep the target optimizer from seeing the
+   lifted function as a definition of the callee, for example by renaming
+   it before optimizing.
+
 ## 1.B ABI / calling convention
 
 - **Aggregates:** struct and array arguments and returns are rejected, both in
@@ -105,6 +181,13 @@ intrinsics whose rounding mode isn't the default, and `thread_local`
 variables the function can reach (directly, through a constant expression,
 or through another global's initializer or an alias).
 
+The AArch64 run also hit these: coroutines and coroutine intrinsics (307
+functions), `llvm.objc.*` intrinsics (253), the `swifterror`,
+`swiftasync` and `swiftself` attributes (94), and functions with
+`available_externally` linkage (32), which llc doesn't emit. Some
+rejections come from Alive2's IR translation rather than from backend-tv:
+byte types, some metadata kinds, and metadata-typed arguments (5.P).
+
 backend-tv strips `noalias` parameters, `!tbaa`, `!tbaa.struct`, `!noalias`
 and `!alias.scope` from the source, with a warning, so the facts they carry
 are never checked (4.B, 5.F).
@@ -126,6 +209,26 @@ symbol not found":
 - `ldexp`
 - `llvm.clear_cache` (`__clear_cache` on AArch64, `__riscv_flush_icache` on
   RV64)
+
+The AArch64 run had 1,471 of these. Most are libm calls that llc emits
+for FP intrinsics with no instruction: `frexpf` (181), `fmodf`/`fmod`
+(221), `exp2f`/`exp2` (130), `logf`, `log2f`, `log10f` and their double
+versions, `sinf`, `cosf`, `tanf`, `atan2f`, the hyperbolic and inverse
+trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
+
+- `__safestack_unsafe_stack_ptr` (58, SafeStack)
+- `__arm_get_current_vg` (39, SME)
+- `__emupac_autda` (10, emulated pointer authentication)
+- `__llvm_memset_element_unordered_atomic_1` (10)
+- `__udivti3`, `__fixunssfti`, `__fixsfti` (i128)
+- **Intrinsic declarations the source doesn't have** (70): when llc turns
+  an intrinsic into a libcall, the lifter maps the call back to an
+  intrinsic overload of its own choosing, which may not be the one in the
+  source. `call void @llvm.memcpy.p0.p0.i32(...)` becomes `bl memcpy`,
+  which the lifter looks up as `llvm.memcpy.p0.p0.i64`: "global symbol
+  'llvm.memcpy.p0.p0.i64' not found". The same happens for `memmove`, and
+  for vector `llvm.exp`/`llvm.pow`/`llvm.cos` that llc scalarizes into
+  `expf`/`powf`/`cosf` calls (`llvm.exp.f32` not found).
 
 ## 1.F Other modeling gaps
 
@@ -167,8 +270,19 @@ symbol not found":
 - **`.uleb128`, `.sleb128`, and `.org`** in a section that's loaded are
   rejected rather than modeled.
 - **Solver scalability:** see 5.G (and the loop slowdown, 5.C).
+- **Pseudo-probes** (`.pseudoprobe` directives and the `.pseudo_probe`
+  section, from SampleProfile's pseudo-probe instrumentation) are rejected
+  with a confusing "the label '' clashes with a name the lifter uses" (20
+  functions in the AArch64 run). backend-tv could ignore the directives.
+- **A function named after a libcall** is confused with it. In
+  `InferAlignment/memintrinsics.ll` the function under test is called
+  `memcpy`, so the `bl memcpy` that llc emits for its `llvm.memcpy` is
+  lifted as a recursive call, with a poison argument.
 
 ## 1.G Tooling and code structure
+
+- Unnamed functions (`@0`) can't be selected: "Couldn't find function to
+  verify" (14 functions in the AArch64 run).
 
 - Thoroughly audit the boundary between shared / not shared code and figure
   out what we can do better.
@@ -285,7 +399,25 @@ Reachable with per-function `"target-features"`; these fail at lifting with
 
 ## 3.A Bugs and soundness holes
 
-None known.
+No soundness holes known. False alarms:
+
+- **`signext`/`zeroext` arguments passed on the stack.** For a call's ninth
+  and later integer arguments, llc stores only the value's own width
+  (`strb`/`strh`) into the 8-byte stack slot. The lifter reads the whole
+  slot and insists that the extension bits are set, so the argument is
+  poison: "Source is more defined than target". AAPCS64 leaves the rest of
+  the slot unspecified. A plain `i8` argument in the same position
+  verifies. Seen in `arm64-abi.ll`, `arm64-fast-isel-call.ll` and
+  `CodeGen/Generic/2003-05-28-ManyArgs.ll`.
+  ```llvm
+  declare void @g(i64, i64, i64, i64, i64, i64, i64, i64, i8 signext)
+  define void @f() {
+    call void @g(i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0,
+                 i8 signext -1)
+    ret void
+  }
+  ```
+- See also 1.A items 6–9, found by the 2026-12-15 AArch64 run.
 
 ## 3.B ABI / calling convention
 
@@ -308,9 +440,22 @@ None known.
 
 - `FMULX`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`, scalar and vector
 - `LDNP`/`STNP` (non-temporal accesses)
-- `XPACLRI` (`llvm.returnaddress`)
+- `XPACLRI` (`llvm.returnaddress`, and the `mcount` calls that
+  EntryExitInstrumenter inserts)
+- scalar `FABD32`/`FABD64`, from `fabs(fsub a, b)`; the vector forms are
+  lifted
+- `FRECPE`/`FRSQRTE` also come from `fdiv fast` with the
+  `"reciprocal-estimates"` function attribute
+- return-address signing from function attributes (no target feature):
+  `RETAB`, and the PAuth-LR `PACIBSPPC`
 - `ADR` of a code label is rejected ("global symbol not found"), which
-  matters for jump tables (1.F)
+  matters for jump tables (1.F). PAuth-LR return signing hits the same
+  limitation: before authenticating the return address (`hint #39` (PACM),
+  `hint #29` (AUTIASP)) it puts the address of the label that follows the
+  signing instruction in x16 with `adrp x16, .Ltmp0; add x16, x16,
+  :lo12:.Ltmp0`,
+  and is rejected with "global symbol '.Ltmp0' not found" (35 functions in
+  the AArch64 run, e.g. `Inline/inline-sign-return-address.ll`)
 
 Untested: `SQDMULH`/`SQRDMULH` and `SQDMULL/SQDMLAL/SQDMLSL` are lifted but
 have no tests, because `smul.fix.sat` times out (5.G). The saturating and
@@ -341,10 +486,124 @@ scalar), dotprod (`SDOT/UDOT/USDOT`), v8.1 `SQRDMLAH/SQRDMLSH`, FlagM
 friends, BF16 `BFDOT`/`BFMLAL*`/`BFMMLA`, `FCMLA/FCADD`, AES/SHA, MOPS. SVE
 and SME are not modeled at all.
 
+### Complete list from the 2026-12-15 AArch64 run (`logs-aarch64/`)
+
+Every opcode that failed with "Unsupported instruction" when backend-tv was
+run over llvm/test/Transforms, CodeGen/AArch64 and CodeGen/Generic: 230
+opcodes in 2334 functions. The count in parentheses is the number of
+functions. This is a lower bound: only the first unsupported instruction of
+a function is reported, and functions rejected before lifting (unsupported
+types, ABI) never get here.
+
+- Scalar FABD (plain IR: `fabs(fsub a, b)`; also `llvm.aarch64.sisd.fabd`),
+  19 functions:
+  `FABD32` (15), `FABD64` (4)
+- Non-temporal stores (plain IR: `!nontemporal`), 67 functions:
+  `STNPDi` (25), `STNPQi` (7), `STNPSi` (11), `STNPWi` (24)
+- Return-address stripping (`llvm.returnaddress`, EntryExitInstrumenter
+  `mcount`), 50 functions:
+  `XPACLRI` (50)
+- Pointer authentication (function attributes, `+v8.3a`,
+  `llvm.aarch64.hint`, inline asm), 12 functions:
+  `AUTIA1716` (2), `PACIA1716` (1), `PACIBSPPC` (1), `RETAA` (1),
+  `RETAB` (7)
+- Multi-register `LD1`/`ST1` (`neon.ld1xN`/`st1xN`, `ldN`/`stN` on `v1i64`),
+  148 functions:
+  `LD1Fourv16b` (1), `LD1Fourv1d_POST` (1), `LD1Fourv2s` (1),
+  `LD1Fourv2s_POST` (1), `LD1Fourv4h` (1), `LD1Fourv4h_POST` (1),
+  `LD1Fourv8b` (1), `LD1Fourv8b_POST` (1), `LD1Threev1d_POST` (1),
+  `LD1Threev2s` (1), `LD1Threev2s_POST` (1), `LD1Threev4h` (1),
+  `LD1Threev4h_POST` (1), `LD1Threev8b` (1), `LD1Threev8b_POST` (1),
+  `LD1Twov1d_POST` (1), `LD1Twov2s` (1), `LD1Twov2s_POST` (1),
+  `LD1Twov4h` (1), `LD1Twov4h_POST` (1), `LD1Twov4s` (1), `LD1Twov8b` (1),
+  `LD1Twov8b_POST` (1), `ST1Fourv16b` (2), `ST1Fourv16b_POST` (2),
+  `ST1Fourv1d_POST` (8), `ST1Fourv2d_POST` (4), `ST1Fourv2s` (2),
+  `ST1Fourv2s_POST` (4), `ST1Fourv4h` (2), `ST1Fourv4h_POST` (2),
+  `ST1Fourv4s` (2), `ST1Fourv4s_POST` (4), `ST1Fourv8b` (1),
+  `ST1Fourv8b_POST` (2), `ST1Fourv8h` (2), `ST1Fourv8h_POST` (2),
+  `ST1Threev16b` (2), `ST1Threev16b_POST` (2), `ST1Threev1d_POST` (8),
+  `ST1Threev2d_POST` (4), `ST1Threev2s` (2), `ST1Threev2s_POST` (4),
+  `ST1Threev4h` (2), `ST1Threev4h_POST` (2), `ST1Threev4s` (3),
+  `ST1Threev4s_POST` (4), `ST1Threev8b` (1), `ST1Threev8b_POST` (2),
+  `ST1Threev8h` (2), `ST1Threev8h_POST` (2), `ST1Twov16b` (1),
+  `ST1Twov16b_POST` (2), `ST1Twov1d_POST` (9), `ST1Twov2d_POST` (4),
+  `ST1Twov2s` (2), `ST1Twov2s_POST` (4), `ST1Twov4h` (2),
+  `ST1Twov4h_POST` (2), `ST1Twov4s` (9), `ST1Twov4s_POST` (4),
+  `ST1Twov8b` (1), `ST1Twov8b_POST` (2), `ST1Twov8h` (2),
+  `ST1Twov8h_POST` (2)
+- Single-lane `LDn`/`STn` (`neon.ldNlane`/`stNlane`), 100 functions:
+  `LD2i32` (1), `LD3i32` (1), `LD4i32` (1), `ST2i16` (3), `ST2i16_POST` (4),
+  `ST2i32` (2), `ST2i32_POST` (8), `ST2i64` (4), `ST2i64_POST` (9),
+  `ST2i8` (1), `ST2i8_POST` (4), `ST3i16` (3), `ST3i16_POST` (4),
+  `ST3i32` (1), `ST3i32_POST` (8), `ST3i64` (2), `ST3i64_POST` (8),
+  `ST3i8` (1), `ST3i8_POST` (4), `ST4i16` (3), `ST4i16_POST` (4),
+  `ST4i32` (1), `ST4i32_POST` (8), `ST4i64` (2), `ST4i64_POST` (8),
+  `ST4i8` (1), `ST4i8_POST` (4)
+- `FMULX` (`neon.fmulx`), 39 functions:
+  `FMULX32` (3), `FMULX64` (5), `FMULXv1i32_indexed` (5),
+  `FMULXv1i64_indexed` (5), `FMULXv2f32` (2), `FMULXv2f64` (2),
+  `FMULXv2i32_indexed` (5), `FMULXv2i64_indexed` (5), `FMULXv4f32` (2),
+  `FMULXv4i32_indexed` (5)
+- Reciprocal estimate/step (`neon.frecpe` etc., `"reciprocal-estimates"`),
+  25 functions:
+  `FRECPEv1i32` (2), `FRECPEv1i64` (2), `FRECPEv2f32` (2),
+  `FRECPEv2f64` (2), `FRECPEv4f32` (2), `FRECPSv2f32` (1),
+  `FRECPSv2f64` (1), `FRECPSv4f32` (1), `FRECPXv1i32` (1),
+  `FRECPXv1i64` (1), `FRSQRTEv1i32` (1), `FRSQRTEv1i64` (1),
+  `FRSQRTEv2f32` (1), `FRSQRTEv2f64` (1), `FRSQRTEv4f32` (1),
+  `FRSQRTS32` (1), `FRSQRTS64` (1), `FRSQRTSv2f32` (1), `FRSQRTSv2f64` (1),
+  `FRSQRTSv4f32` (1)
+- Exclusives
+  (`llvm.aarch64.ldxr`/`stxr`/`ldaxr`/`stlxr`/`ldxp`/`stxp`/`clrex`), 41
+  functions:
+  `CLREX` (1), `LDAXPX` (1), `LDAXRB` (2), `LDAXRH` (2), `LDAXRW` (2),
+  `LDAXRX` (2), `LDXPX` (1), `LDXRB` (2), `LDXRH` (2), `LDXRW` (3),
+  `LDXRX` (2), `STLXPX` (1), `STLXRB` (2), `STLXRH` (2), `STLXRW` (2),
+  `STLXRX` (2), `STXPX` (3), `STXRB` (2), `STXRH` (2), `STXRW` (2),
+  `STXRX` (3)
+- Barriers (`llvm.aarch64.dmb`/`dsb`/`isb`, speculative load hardening), 19
+  functions:
+  `DMB` (14), `DSB` (4), `ISB` (1)
+- System and miscellaneous
+  (`llvm.aarch64.sys`/`svc`/`hvc`/`hlt`/`chkfeat`/`range.prefetch`; `LDTRBi`
+  only from inline asm), 28 functions:
+  `CHKFEAT` (1), `HLT` (1), `HVC` (5), `LDTRBi` (2), `RPRFM` (1), `SVC` (6),
+  `SYSxt` (12)
+- Feature-gated (`+dotprod`, `+rdm`, `+mops`, `+mte`), 8 functions:
+  `IRG` (1), `SDOTv8i8` (3), `SETP` (1), `SQRDMLAHv1i32` (1),
+  `SQRDMLSHv1i32` (1), `UDOTv16i8` (1)
+- SVE/SME, from fixed-length SVE code (`+sve` or `vscale_range` on functions
+  with fixed vectors), 1778 functions:
+  `ADD_ZI_B` (1), `ADD_ZI_D` (1), `ADD_ZI_H` (1), `ADD_ZI_S` (1),
+  `ADD_ZZZ_S` (1), `AND_ZI` (4), `CNTD_XPiI` (6), `DUPM_ZI` (6),
+  `DUP_ZI_B` (1), `DUP_ZI_D` (4), `DUP_ZI_H` (1), `DUP_ZI_S` (2),
+  `DUP_ZR_B` (3), `DUP_ZR_D` (3), `DUP_ZR_H` (3), `DUP_ZR_S` (3),
+  `DUP_ZZI_Q` (9), `EOR_ZI` (4), `FDUP_ZI_D` (1), `FDUP_ZI_H` (1),
+  `FDUP_ZI_S` (1), `INDEX_II_B` (5), `INDEX_II_D` (8), `INDEX_II_H` (4),
+  `INDEX_II_S` (12), `LDR_ZXI` (48), `MOVPRFX_ZZ` (7), `MUL_ZI_B` (1),
+  `MUL_ZI_D` (1), `MUL_ZI_H` (1), `MUL_ZI_S` (1), `ORR_ZI` (2),
+  `PTRUE_B` (193), `PTRUE_D` (539), `PTRUE_H` (383), `PTRUE_S` (490),
+  `RDSVLI_XI` (2), `RDVLI_XI` (2), `SMAX_ZI_B` (1), `SMAX_ZI_D` (1),
+  `SMAX_ZI_H` (1), `SMAX_ZI_S` (1), `SMIN_ZI_B` (1), `SMIN_ZI_D` (1),
+  `SMIN_ZI_H` (1), `SMIN_ZI_S` (1), `STR_TX` (1), `SUB_ZI_B` (1),
+  `SUB_ZI_D` (1), `SUB_ZI_H` (1), `SUB_ZI_S` (1), `UMAX_ZI_B` (1),
+  `UMAX_ZI_D` (1), `UMAX_ZI_H` (1), `UMAX_ZI_S` (1), `UMIN_ZI_B` (1),
+  `UMIN_ZI_D` (2), `UMIN_ZI_H` (1), `UMIN_ZI_S` (1)
+
 ## 3.D Tooling and code structure
 
 - Give the lifter a proper per-instruction API. Instructions are already
   split across the `arm2llvm_*.cpp` files, but there's no clean interface.
+- Reject more unsupported input before running llc, so that llc doesn't
+  hit an assertion first. In the AArch64 run:
+  - SVE intrinsics on fixed-length types, in a function without SVE,
+    trip `AArch64Subtarget::getMaxSVEVectorSizeInBits()` or
+    `getSVEVectorSizeInBits()` (71 functions)
+  - "streaming SVE functions require SME" (126)
+  - `va_arg` trips "automatic va_arg instruction only works on Darwin"
+    in `LowerVAARG` (7), although 1.B says `va_arg` is rejected
+  - `ptrauth` operand bundles with a key other than IA/IB trip an
+    assertion in `LowerCall` (3)
 
 # Part 4: Toward autovectorized code
 
@@ -368,7 +627,10 @@ The sections are in the order that unblocks the most.
 - **Loops are never unrolled by default** (`--src-unroll`/`--tgt-unroll`
   default to 0). A loop that must run 4 times is reported as "Source function
   is always UB". Vectorized loops have a vector body, a remainder loop and
-  runtime alias checks, so backend-tv needs a default unroll policy.
+  runtime alias checks, so backend-tv needs a default unroll policy. In the
+  2026-12-15 AArch64 run, 5,559 functions ended this way, 2,398 of them
+  from LoopVectorize tests (most have trip counts in the hundreds), and
+  15,239 more ended in SMT timeouts.
 
 ## 4.B Aliasing facts are stripped (both targets)
 
@@ -646,12 +908,78 @@ element, so a large read-only global can't be used. backend-tv lifts
 `.zero`/`.space`/`.fill` runs as `[N x i8]` arrays, so for zero-filled runs
 a cheaper encoding of `zeroinitializer` would be enough.
 
-## 5.O SMT errors on valid input (needs triage)
+## 5.O Crashes and SMT errors on valid input
 
-Neither has been reduced yet:
-- "SMT Error: invalid extract application": 66 functions in the 2026-12-15
-  RV64 run, all in `CodeGen/RISCV/rvv`, e.g.
-  `rvv/fixed-vectors-fp2i.ll:fp2si_v2f32_v2i1`.
-- "Invalid expr": 29 functions, mostly InstCombine, Attributor, and
-  DeadStoreElimination tests, e.g.
-  `Transforms/Attributor/memory_locations.ll:internal_only_rec`.
+Reduced in December 2026. The crash reproducers are in the repository root
+as `alive2-crash-*.ll`; each crashes plain `build/alive-tv <file>`.
+
+- **"SMT Error: invalid extract application" from `sitofp`/`fptosi` with
+  an `i1` operand or result.** Plain alive-tv fails on
+  `%r = sitofp i1 %a to float` against `select i1 %a, float -1.0,
+  float 0.0`, and on `fptosi float %x to i1` (scalar or vector) against an
+  `fcmp`. This explains the 66 RV64 functions in `CodeGen/RISCV/rvv`
+  (e.g. `rvv/fixed-vectors-fp2i.ll:fp2si_v2f32_v2i1`) and the 6 AArch64
+  ones (`sitofp i1` in `arm64-fast-isel-conversion*.ll`,
+  `llvm.fptosi.sat.i1` in `fptosi-sat-scalar.ll`).
+- **`allockind("alloc")` without `allocsize`**
+  (`alive2-crash-allockind-no-allocsize.ll`). The returned block seems to
+  have no valid size expression. When a counterexample is printed,
+  `Memory::print` evaluates it and fails
+  `smt/expr.cpp:95 isValid()`; otherwise the result is "ERROR: Invalid
+  expr". This is behind most of the ~25 "Invalid expr" results in each run
+  (strdup/strndup, custom allocators in DeadStoreElimination, e.g.
+  `Transforms/DeadStoreElimination/zeroed-missing.ll`), and the crash in
+  `InstCombine/malloc-free-mismatched.ll:no_family` and
+  `malloc-free.ll:indirect_alloc_cmp`.
+- **Source and target call the same function, but only the source's call
+  has `memory(none)`** (`alive2-crash-call-memory-attr-mismatch.ll`):
+  `std::vector::operator[]` out of range in `Memory::setState`, called from
+  `State::addFnCall`. backend-tv reaches it through 1.A item 9 (e.g.
+  `TailCallElim/accum_recursion.ll:test3_fib`).
+- **Only the target's calls return `noalias`**
+  (`alive2-crash-call-noalias-mismatch.ll`). With two calls,
+  `FunctionExpr::add` fails its assertion (`smt/exprs.cpp:249`) in
+  `mkLocalDisjAddrAxioms`, from `mkFnRet`. With one call the result is
+  "ERROR: Invalid expr", probably the same bug, and probably the cause of
+  the "Invalid expr" results in recursive Attributor and TailCallElim
+  tests (e.g. `Transforms/Attributor/memory_locations.ll:internal_only_rec`).
+  backend-tv reaches it through 1.A item 9 (`Attributor/nocapture-2.ll:srec16`).
+- Not yet reduced: "SMT Error: unclassified exception" (5 AArch64
+  functions, in SLPVectorizer tests and `InstCombine/fmul-sqrt.ll`).
+
+## 5.P IR that Alive2's translation rejects or loses
+
+Seen in the 2026-12-15 AArch64 run:
+
+- **Byte types** (`b8`, `b16`, `b32`, `b64`, `b128`, and odd widths):
+  "Unsupported type: b32" and so on, 379 functions (`bitextract`/
+  `bitinsert`, GVN byte conversions).
+- **Metadata kinds** that `llvm2alive.cpp` rejects ("Unsupported metadata:
+  N", 845 functions). By kind: `!callsite` (161), custom (non-fixed) kinds
+  (159), `!invariant.load` (71), `!memprof` (66), `!invariant.group` (64),
+  `!fpmath` (60), `!annotation` (58), `!llvm.access.group` (45),
+  `!mem.cache_hint` (34), `!make.implicit` (26), `!alloc_token` (21),
+  `!nofpclass` (20), `!captures` (12), `!callee_type` (10),
+  `!pcsections`, `!mmra`, `!DIAssignID`, `!noalias.addrspace`,
+  `!inline_history`, `!llvm.mem.parallel_loop_access`, `!nofreeobj`,
+  `!call_target`. Most of these could be dropped rather than rejected.
+- **Metadata-typed arguments**: "Unsupported type: metadata" (589
+  functions). These come from constrained intrinsics with no non-strict
+  model (`constrained.frem`, `powi`, `sin`, `cos`, ...; constrained
+  `fadd`/`fptosi`/`fptrunc` with default modes do verify),
+  `llvm.type.test`/`type.checked.load`/`public.type.test`,
+  `llvm.read_register`/`write_register`, `llvm.convert.to/from.arbitrary.fp`,
+  and `llvm.allow.runtime.check`/`allow.ubsan.check`. The message is
+  misleading: it is the intrinsic that isn't supported.
+- **Lost facts** (false alarms, not reduced):
+  - a `range(...)` attribute on a call argument seems to be dropped. For
+    `memset(..., i64 range(i64 8, 17) %len)` llc emits two overlapping
+    8-byte stores, which is correct for 8 ≤ len ≤ 16 but reported as
+    "Source is more defined than target"
+    (`PreISelIntrinsicLowering/AArch64/bounded-memset.ll:range_min_8`)
+  - `speculatable` on a callee isn't honored, so llc hoisting the call out
+    of a branch is a false alarm (`SimplifyCFG/speculate-call.ll`)
+- **Allocation functions** (needs triage): 32 "incorrect" results involve
+  `malloc`/`free`/`aligned_alloc`/`operator new`/`allocsize`, mostly in
+  `InstCombine/malloc-free.ll`, `allocsize.ll`, `dead-alloc-elim.ll`, and
+  GlobalDCE's `make_*` tests. Not examined yet.
