@@ -106,8 +106,26 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
   };
   flushPadding();
   // a value computed from code addresses -- a jump table entry -- can't
-  // be evaluated until the layout of the code is known
-  if (refersToCodeLabel(Value)) {
+  // be evaluated until the layout of the code is known. it has to be a
+  // constant plus at most one code address. a pointer-sized code address
+  // (plus a constant) may also be a pointer to the function, and stays
+  // one; anything else is rejected below
+  // the function's own symbol, alone, is the address of the function,
+  // which the lifter models as a pointer and not as a code address
+  auto plainSymbol = [&]() -> const MCSymbol * {
+    const MCExpr *E = Value;
+    if (auto *BE = dyn_cast<MCBinaryExpr>(E);
+        BE && isa<MCConstantExpr>(BE->getRHS()) &&
+        (BE->getOpcode() == MCBinaryExpr::Add ||
+         BE->getOpcode() == MCBinaryExpr::Sub))
+      E = BE->getLHS();
+    auto *SR = dyn_cast<MCSymbolRefExpr>(E);
+    return SR ? &SR->getSymbol() : nullptr;
+  };
+  auto *plain = plainSymbol();
+  auto n = refersToCodeLabel(Value) ? codeLabelCoeff(Value) : std::nullopt;
+  if (n && (*n == 0 || *n == 1) && !(plain && Size == 8) &&
+      !(plain && plain->getName() == funcSym)) {
     debug() << "[emitValue of a code label expression]\n";
     curROData.push_back(RODataItem{LabelExpr{Value, Size}});
     advancePos(Size);
@@ -209,6 +227,65 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   curBB = MF.addBlock(lab);
   MF.labelOffsets[lab] = codeOff;
   prev_line = ASMLine::label;
+}
+
+std::optional<int64_t> MCStreamerWrapper::codeLabelCoeff(const MCExpr *E) {
+  switch (E->getKind()) {
+  case MCExpr::Constant:
+    return 0;
+  case MCExpr::SymbolRef:
+    if (cast<MCSymbolRefExpr>(E)->getSpecifier())
+      return std::nullopt;
+    if (MF.labelOffsets.contains(
+            cast<MCSymbolRefExpr>(E)->getSymbol().getName()))
+      return 1;
+    return std::nullopt;
+  case MCExpr::Unary: {
+    auto *UE = cast<MCUnaryExpr>(E);
+    auto n = codeLabelCoeff(UE->getSubExpr());
+    if (!n)
+      return std::nullopt;
+    switch (UE->getOpcode()) {
+    case MCUnaryExpr::Plus:
+      return n;
+    case MCUnaryExpr::Minus:
+      return -*n;
+    case MCUnaryExpr::Not:
+      return *n == 0 ? n : std::nullopt;
+    case MCUnaryExpr::LNot:
+      return std::nullopt;
+    }
+    return std::nullopt;
+  }
+  case MCExpr::Binary: {
+    auto *BE = cast<MCBinaryExpr>(E);
+    auto l = codeLabelCoeff(BE->getLHS()), r = codeLabelCoeff(BE->getRHS());
+    if (!l || !r)
+      return std::nullopt;
+    switch (BE->getOpcode()) {
+    case MCBinaryExpr::Add:
+      return *l + *r;
+    case MCBinaryExpr::Sub:
+      return *l - *r;
+    case MCBinaryExpr::Mul:
+    case MCBinaryExpr::Div:
+    case MCBinaryExpr::Mod:
+    case MCBinaryExpr::Shl:
+    case MCBinaryExpr::AShr:
+    case MCBinaryExpr::LShr:
+    case MCBinaryExpr::And:
+    case MCBinaryExpr::Or:
+    case MCBinaryExpr::Xor:
+      if (*l == 0 && *r == 0)
+        return 0;
+      return std::nullopt;
+    default:
+      return std::nullopt;
+    }
+  }
+  default:
+    return std::nullopt;
+  }
 }
 
 bool MCStreamerWrapper::refersToCodeLabel(const MCExpr *E) {

@@ -156,6 +156,9 @@ private:
 
   // does the expression mention one of the function's code labels?
   bool refersToCodeLabel(const llvm::MCExpr *E);
+  // how many times the expression counts a code address, if it's a
+  // constant plus a multiple of one: what a LabelExpr can hold
+  std::optional<int64_t> codeLabelCoeff(const llvm::MCExpr *E);
   ASMLine prev_line{ASMLine::none};
   // the global being collected: the label that starts it, the section
   // it's in, its alignment, and its bytes so far. curSym is empty when
