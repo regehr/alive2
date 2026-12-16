@@ -755,7 +755,20 @@ void State::copyUBFromBB(
 
   for (auto *src_bb : I->second) {
     bool all_paths_ok = true;
+    // Fallback when the incoming edges don't match one-to-one (e.g., the src
+    // BB has predecessors but the tgt BB is the entry block): the src BB's UB
+    // can still be copied if, whatever edge each function took, the tgt has
+    // already made at least as many calls as the src made to reach src_bb.
+    // analysis.ranges_fn_calls is the union over all tgt incoming edges.
+    bool all_paths_ok_merged = true;
     for (auto &[_, src_data] : src_state->predecessor_data.at(src_bb)) {
+      if (all_paths_ok_merged &&
+          !analysis.ranges_fn_calls.isLargerThanInclReads(
+            src_data.analysis.ranges_fn_calls))
+        all_paths_ok_merged = false;
+
+      if (!all_paths_ok)
+        continue;
       auto I = ranges::find_if(tgt_data, [&](const auto &p) {
         return is_eq(p.second.path <=> src_data.path);
       });
@@ -763,10 +776,9 @@ void State::copyUBFromBB(
           !I->second.analysis.ranges_fn_calls.isLargerThanInclReads(
             src_data.analysis.ranges_fn_calls)) {
         all_paths_ok = false;
-        break;
       }
     }
-    if (all_paths_ok)
+    if (all_paths_ok || all_paths_ok_merged)
       copyUBFrom(*src_bb);
   }
 }
