@@ -6,6 +6,7 @@
 #include "llvm/MC/MCSectionELF.h"
 #include "llvm/MC/MCStreamer.h"
 #include "llvm/MC/MCSymbol.h"
+#include "llvm/Support/LEB128.h"
 
 #include "backend_tv/lifter.h"
 
@@ -360,18 +361,30 @@ public:
     exit(-1);
   }
 
-  // these aren't modeled; dropping one from a global would shift
-  // everything after it
+  // a constant LEB128 value becomes its encoded bytes. any other value
+  // (such as a label difference) would need the final layout, so it's
+  // rejected: dropping it from a global would shift everything after it
+  void emitLEB128(const llvm::MCExpr *Value, bool isSigned) {
+    const char *directive = isSigned ? ".sleb128" : ".uleb128";
+    checkDataInCode(directive);
+    if (!collectingData())
+      return;
+    auto *ce = llvm::dyn_cast<llvm::MCConstantExpr>(Value);
+    if (!ce)
+      error(std::string(directive) + " with a non-constant value is not "
+                                     "supported");
+    uint8_t buf[16];
+    unsigned len = isSigned ? llvm::encodeSLEB128(ce->getValue(), buf)
+                            : llvm::encodeULEB128(ce->getValue(), buf);
+    emitBytes(llvm::StringRef(reinterpret_cast<const char *>(buf), len));
+  }
+
   virtual void emitULEB128Value(const llvm::MCExpr *Value) override {
-    checkDataInCode(".uleb128");
-    if (collectingData())
-      error(".uleb128 is not supported");
+    emitLEB128(Value, /*isSigned=*/false);
   }
 
   virtual void emitSLEB128Value(const llvm::MCExpr *Value) override {
-    checkDataInCode(".sleb128");
-    if (collectingData())
-      error(".sleb128 is not supported");
+    emitLEB128(Value, /*isSigned=*/true);
   }
 
   virtual void emitValueToOffset(const llvm::MCExpr *Offset,
