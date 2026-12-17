@@ -1,6 +1,7 @@
-; CHECK: ERROR: global symbol '.Ltmp0' not found
-; ADR of a code label has no lifted address
+; CHECK: 1 correct transformations
+; ADR of a code label is lifted as codeBase plus the label's offset, so
+; the difference of two such addresses is a constant
 
-define ptr @f() {
-  ret ptr null
+define i64 @f() {
+  ret i64 4
 }
