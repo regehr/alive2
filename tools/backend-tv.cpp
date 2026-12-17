@@ -14,6 +14,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/Support/CodeGen.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_os_ostream.h"
@@ -52,6 +53,16 @@ llvm::cl::opt<std::string>
 llvm::cl::opt<string>
     opt_mtriple("mtriple", llvm::cl::desc("Override target triple for module"),
                 llvm::cl::cat(alive_cmdargs));
+
+// the same as llc's -O: the code generator's optimization level. like
+// llc's, it is a prefix option taking one character, defaults to 2, and
+// is passed to the TargetMachine; see compileModule() in
+// llvm/tools/llc/llc.cpp
+llvm::cl::opt<char>
+    opt_O("O",
+          llvm::cl::desc("Optimization level. [-O0, -O1, -O2, or -O3] "
+                         "(default = '-O2')"),
+          llvm::cl::Prefix, llvm::cl::init('2'), llvm::cl::cat(alive_cmdargs));
 
 // TEMPORARY, TO BE REMOVED: -backend=aarch64|riscv64 is kept only for
 // compatibility with scripts and habits from before backend-tv chose its
@@ -621,8 +632,9 @@ it should more or less work the same way here: -mtriple overrides the
 module's target triple (with neither, LLVM's default triple is used),
 -march overrides the triple's architecture, and -mcpu, -mattr,
 -mtune, -target-abi, -code-model, and the rest of llc's code
-generation flags apply as they do in llc. Apart from -mtriple, these
-flags are not listed below; see llc --help for them.
+generation flags apply as they do in llc. Apart from -mtriple and -O
+(the code generator's optimization level, -O2 by default, as in llc),
+these flags are not listed below; see llc --help for them.
 
 The lifter models AArch64 with FP and NEON under AAPCS64, and RV64
 with the LP64D ABI, on ELF targets; other targets and subtargets are
@@ -722,8 +734,15 @@ rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
   if (TheTriple.getTriple().empty())
     TheTriple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
 
+  auto OptLevel = llvm::CodeGenOpt::parseLevel(opt_O);
+  if (!OptLevel) {
+    *out << "ERROR: invalid optimization level.\n";
+    exit(-1);
+  }
+
   auto &LibOpts = lifter::libraryOptions();
-  auto ETM = llvm::codegen::createTargetMachineForTriple(LibOpts, TheTriple);
+  auto ETM = llvm::codegen::createTargetMachineForTriple(LibOpts, TheTriple,
+                                                         *OptLevel);
   if (!ETM) {
     *out << "ERROR: " << llvm::toString(ETM.takeError()) << "\n";
     exit(-1);
