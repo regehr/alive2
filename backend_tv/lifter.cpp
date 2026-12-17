@@ -35,6 +35,21 @@ MCTargetOptions getMCTargetOptions() {
   return Options;
 }
 
+void nameGlobals(Module *M) {
+  int num = 0;
+  for (auto G = M->global_begin(); G != M->global_end(); ++G) {
+    if (G->hasName())
+      continue;
+    G->setName("g" + std::to_string(num++));
+  }
+  num = 0;
+  for (auto &F : *M) {
+    if (F.hasName())
+      continue;
+    F.setName("f" + std::to_string(num++));
+  }
+}
+
 void addDebugInfo(Function *srcFn,
                   unordered_map<unsigned, Instruction *> &lineMap) {
   auto &M = *srcFn->getParent();

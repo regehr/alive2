@@ -547,6 +547,8 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   // assembly comes from a file
   std::optional<uint64_t> frameBytes;
   std::unordered_map<unsigned, llvm::Instruction *> lineMap;
+  // name unnamed globals before codegen, so the assembly uses our names
+  lifter::nameGlobals(srcModule);
   // Handwritten assembly can use .loc to identify source calls too.
   lifter::addDebugInfo(srcFn, lineMap);
   if (opt_asm_input == "") {

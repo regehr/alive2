@@ -1,5 +1,4 @@
-; XFAIL: global symbol '__unnamed_1' not found
-; nameGlobals() names @0 only after llc has called it __unnamed_1
+; unnamed globals are named before codegen, so llc uses the same names
 @0 = external global i32
 define i32 @f() {
   %v = load i32, ptr @0

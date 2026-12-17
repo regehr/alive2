@@ -1179,7 +1179,6 @@ public:
   void avoidArgMD(llvm::CallInst *ci, const std::string &str);
   void checkInstSupport(llvm::Instruction &i, std::set<llvm::Type *> &typeSet);
   void checkSupport(llvm::Function *srcFn);
-  void nameGlobals(llvm::Module *M);
   virtual void fixupOptimizedTgt(llvm::Function *tgt);
 
   // How many bytes below its entry SP the function's stack frame

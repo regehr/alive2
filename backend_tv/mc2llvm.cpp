@@ -1626,7 +1626,7 @@ void mc2llvm::createStackMem() {
 
 pair<Function *, Function *> mc2llvm::run() {
   checkSupport(srcFn);
-  nameGlobals(srcFn->getParent());
+  lifter::nameGlobals(srcFn->getParent());
   // inline asm in the target can push and pop without emitting CFI, so
   // the CFI frame depth doesn't account for it; note this before the
   // source's inline asm is rewritten away
@@ -2076,21 +2076,6 @@ void mc2llvm::checkSupport(Function *srcFn) {
   }
 
   debug() << llvmInstCount << " LLVM instructions in source function\n";
-}
-
-void mc2llvm::nameGlobals(Module *M) {
-  int num = 0;
-  for (auto G = M->global_begin(); G != M->global_end(); ++G) {
-    if (G->hasName())
-      continue;
-    G->setName("g" + std::to_string(num++));
-  }
-  num = 0;
-  for (auto &F : *M) {
-    if (F.hasName())
-      continue;
-    F.setName("f" + std::to_string(num++));
-  }
 }
 
 // Alive2 doesn't model llvm.sincos, and src and tgt can disagree about

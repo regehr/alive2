@@ -39,6 +39,13 @@ extern std::ostream *debugOut;
 std::ostream &debug();
 
 /*
+ * give every unnamed global variable and function a name. this must
+ * happen before generateAsm(): otherwise llc's Mangler calls them
+ * __unnamed_N, and the lifter can't find them by name
+ */
+void nameGlobals(llvm::Module *M);
+
+/*
  * add debug into to an IR file that will help the lifter figure out
  * which LLVM instruction each asm instruction came from
  */
