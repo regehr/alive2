@@ -50,7 +50,7 @@ void riscv2llvm::liftJump(unsigned opcode) {
     // dangling on purpose, with the assumption that it's a tail
     // call
     auto returnAddress = readFromReg(RISCV::X1, getIntTy(64));
-    doDirectCall();
+    doDirectCall(operand);
     doReturn(returnAddress);
   }
 }
@@ -242,10 +242,15 @@ void riscv2llvm::liftLUI() {
       // rd sees a value unrelated to the address, and so fails to verify
       updateOutputReg(getHiTag(decodeSymbolOperand(expr).name));
       break;
-    default:
-      *out << "unknown specifier: " << (string)MAI->getSpecifierName(specifier)
-           << "\n";
+    default: {
+      // MCAsmInfo::getSpecifierName() only knows @ specifiers, so print
+      // the whole operand, which names a % specifier such as %tprel_hi
+      string s;
+      raw_string_ostream os(s);
+      MAI->printExpr(os, *expr);
+      *out << "\nERROR: lui with " << s << " is not supported\n\n";
       exit(-1);
+    }
     }
   }
 }

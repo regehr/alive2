@@ -1007,10 +1007,10 @@ Value *mc2llvm::guardIntegerABI(Value *value, Value *valid) {
                           LLVMBB);
 }
 
-void mc2llvm::doDirectCall() {
+void mc2llvm::doDirectCall(unsigned opNum) {
   debug() << "in doDirectCall\n";
 
-  auto &op0 = CurInst->getOperand(0);
+  auto &op0 = CurInst->getOperand(opNum);
   assert(op0.isExpr());
   // a call to an address past the start of a function isn't a call to any
   // function that we know about

@@ -1137,7 +1137,8 @@ public:
                                  llvm::Value *ifOverflow);
   void assertSame(llvm::Value *a, llvm::Value *b);
   llvm::Value *guardIntegerABI(llvm::Value *value, llvm::Value *valid);
-  void doDirectCall();
+  // the callee is the symbol in operand opNum of the current instruction
+  void doDirectCall(unsigned opNum = 0);
   llvm::Instruction *getCurLLVMInst();
   // the source call whose call-site facts (signature, calling convention,
   // attributes) the current assembly call takes. callee is the function or
