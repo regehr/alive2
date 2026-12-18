@@ -22,7 +22,8 @@ Alive2 error. Most incorrect results are false alarms (1.A items 6–9, 3.A,
 rejecting a function were scalable vectors (10,965), vector arguments or
 returns that aren't 8 or 16 bytes (7,094), non-zero address spaces
 (4,237), unsupported vector element types (3,696), unsupported
-instructions (2,334, listed in 3.C), non-IEEE denormal modes (1,816), and
+instructions (2,334; 3.C lists the ones still missing), non-IEEE denormal
+modes (1,816), and
 backend-introduced libcalls (1,471, see 1.E).
 
 # Part 1: Shared by both targets
@@ -42,6 +43,8 @@ backend-introduced libcalls (1,471, see 1.E).
    - If either case turns out to matter: give every call with the same
      facts the same line number and make the column unique. LLVM keeps the
      line when it merges two locations on the same line.
+   - With `--asm-input`, a call is rejected if the source calls it might
+     stand for disagree, even when its `.loc` names one of them.
    - "can't locate corresponding source-side call instruction" ended 159
      functions in the 2026-12-15 AArch64 run.
 
@@ -86,12 +89,15 @@ backend-introduced libcalls (1,471, see 1.E).
    stack pointer's offset is unconstrained in asm mode (5.A), and local
    memory passed to a callee is neither compared nor havocked (5.B).
 
-   The lifter overwrites the stack below SP and the outgoing argument slots
-   after each call (`backend_tv/mc2llvm_stack.cpp`), but only where it can
-   work out SP statically: not in a function that realigns SP or has a
-   variable-sized frame. A tail call can still pass the callee a pointer to
-   memory below SP (`below-sp-tail-call-arg`, XFAIL on both targets), which
-   is the second of the holes above.
+   A tail call that passes the callee a pointer to memory below SP verifies
+   because of the second hole (`below-sp-tail-call-arg`, XFAIL on both
+   targets). The lifter could instead reject pointer arguments below SP, but
+   that might reject correct code that passes a dangling pointer.
+
+   Separately, stack memory that a call doesn't preserve (below SP, and the
+   outgoing argument slots) is clobbered only where the lifter can work out
+   SP statically (`backend_tv/mc2llvm_stack.cpp`). Functions that realign SP
+   or have a variable-sized frame can still rely on it surviving.
 
 Items 6–9 were found in the 2026-12-15 AArch64 run over the LLVM test
 suite; only AArch64 was tested.
@@ -279,6 +285,8 @@ trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
   translation (5.N). The lifter keeps `.zero`/`.space`/`.fill` as runs, so
   writable globals of any size are fine: their initializers aren't
   translated.
+- **`.set`, `.equ`, and `sym = value`**: using a symbol that one of these
+  assigns is rejected.
 - **`.uleb128`, `.sleb128`, and `.org`** in a section that's loaded are
   rejected rather than modeled.
 - **Solver scalability:** see 5.G (and the loop slowdown, 5.C).
@@ -292,9 +300,6 @@ trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
   lifted as a recursive call, with a poison argument.
 
 ## 1.G Tooling and code structure
-
-- Unnamed functions (`@0`) can't be selected: "Couldn't find function to
-  verify" (14 functions in the AArch64 run).
 
 - Thoroughly audit the boundary between shared / not shared code and figure
   out what we can do better.
@@ -348,10 +353,8 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 - **One VLEN per run:** VLEN = 64 × vscale (`--single-vscale`, default 2, so
   VLEN=128). Checking several VLENs waits on the multi-vscale work (5.L).
   A function whose `"target-features"` require a larger VLEN (`+zvl256b`
-  and up) makes llc abort with "riscv-v-vector-bits-min specified is lower
-  than the Zvl\*b limitation" (854 functions in the 2026-12-15 run, 753 of
-  them LoopVectorize tests). backend-tv should raise vscale to match, or at
-  least give a clean error.
+  and up) is rejected (854 functions in the 2026-12-15 run, 753 of them
+  LoopVectorize tests). backend-tv should raise vscale to match.
 - **vtype is tracked statically.** Vector instructions are not lifted where
   vtype is unknown: after `vsetvl` (register form), after a call, and where
   paths with different settings merge.
@@ -379,8 +382,8 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 
 ### Mostly reached via inline asm or target intrinsics
 
-- `AUIPC`, so `lla`/`la` and every medany/PIC address computation; `JAL`
-  with a link register other than `x0`
+- `AUIPC` with anything but `%pcrel_hi`, such as `%got_pcrel_hi`, which PIC
+  code uses; `JAL` with a link register other than `x0`
 - `FENCE`, `FENCE.TSO`, `FENCE.I`, and `PAUSE` (which is a `FENCE`
   encoding)
 - `LR`/`SC` and every AMO (Zaamo, Zacas, Zabha)
@@ -393,43 +396,23 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 
 ### Beyond RVA23U64
 
-Reachable with per-function `"target-features"` or `.option arch`. Lifted
-(2026-12-16), following the Sail/pseudocode in the ISA manual:
+Reachable with per-function `"target-features"` or `.option arch`.
 
-- Zbkx (`XPERM4/8`); scalar crypto for RV64: Zkne/Zknd (`AES64ES/ESM/DS/DSM/
-  IM/KS1I/KS2`), Zknh (`SHA256*`, `SHA512*`), Zksed (`SM4ED/KS`), Zksh
-  (`SM3P0/P1`); all in backend_tv/riscv2llvm_crypto.cpp. Checked against
-  qemu-riscv64 -cpu max (84,000 results) and by symbolic tests in
-  tests/riscv-tv/extensions/{zk,zbkx}.
-- Zcmp (`CM_PUSH/POP/POPRET/POPRETZ/MVSA01/MVA01S`), in riscv2llvm_int.cpp.
-  Zcmp is incompatible with Zcd, which RVA23U64 includes, so it needs
-  `-mattr=+rva23u64,-c,-zcd,+zca,+zcb,+zcmp` (or, in asm tests,
-  `.option arch, rv64imafd_zicsr_zca_zcb_zcmp`); llc's own push/pop
-  prologues and epilogues verify end to end.
-- Zvbc (`VCLMUL/VCLMULH` .vv/.vx, SEW = 64 only). Alive2's encoding of
-  `llvm.clmul` is slow for the solver: symbolic x symbolic, and even
-  `clmul(x, 5)`, time out, so the tests use small constant multipliers.
-- Vector crypto: Zvkned (`VAES*`, `VAESKF1/2`, `VAESZ`), Zvkg
-  (`VGHSH/VGMUL`), Zvknha/b (`VSHA2CH/CL/MS`, SEW 32 or 64), Zvksed
-  (`VSM4K/VSM4R`), Zvksh (`VSM3ME/VSM3C`). vl must be a multiple of EGS
-  (asserted, since vl may be symbolic); the SEW, LMUL*VLEN >= EGW and
-  overlap rules are checked statically. SEW = 64 for vsha2 is accepted even
-  when only Zvknha is enabled (not checked). Concrete tests in
-  tests/riscv-tv/extensions/zvk compare against qemu at three inputs each.
-  30 of the 34 pass (AES rounds, key schedule, vaesz, all vsha2* at SEW 32
-  and 64, vsm3c, vsm3me, vsm4k, vsm4r). `vaesdm` (both forms) runs Alive2's
-  SMT out of memory, and `vghsh`/`vgmul` time out even on concrete inputs
-  (the GCM multiply is unrolled as 128 bit-serial steps; a clmul-and-reduce
-  formulation might be cheaper).
+- Zvbc tests use only small constant multipliers: Alive2's encoding of
+  `llvm.clmul` is slow for the solver, and symbolic x symbolic, and even
+  `clmul(x, 5)`, time out.
+- `vaesdm` (both forms) runs Alive2's SMT out of memory, and `vghsh`/`vgmul`
+  time out even on concrete inputs. The GCM multiply is unrolled as 128
+  bit-serial steps; a clmul-and-reduce formulation might be cheaper.
+- SEW = 64 for `vsha2*` is accepted even when only Zvknha is enabled.
 
-Still unsupported:
+Unsupported:
 
 - Zcmt (`CM_JT/CM_JALT`): these jump through a table addressed by the JVT
   CSR, which the linker builds; llc never emits them, and the table is not
   visible to backend-tv.
 - vendor extensions (XThead*, XSf*, XQci, XAndes, …)
-
-`fp128` is rejected at the IR level even though the Q instructions are lifted.
+- `fp128`, which is rejected at the IR level.
 
 ## 2.E Tooling
 
@@ -483,21 +466,15 @@ No soundness holes known. False alarms:
 - `LDNP`/`STNP` (non-temporal accesses)
 - `XPACLRI` (`llvm.returnaddress`, and the `mcount` calls that
   EntryExitInstrumenter inserts)
-- scalar `FABD32`/`FABD64`, from `fabs(fsub a, b)`; the vector forms are
-  lifted
+- scalar `FABD32`/`FABD64`, from `fabs(fsub a, b)`
 - `FRECPE`/`FRSQRTE` also come from `fdiv fast` with the
   `"reciprocal-estimates"` function attribute
-- return-address signing from function attributes (no target feature):
-  `RETAB`, and the PAuth-LR `PACIBSPPC`
-- `ADRP`/`ADD :lo12:` of a code label is rejected ("global symbol not
-  found"); `ADR` of one is lifted, for jump tables (1.F). PAuth-LR return
-  signing hits this: before authenticating the return address (`hint #39` (PACM),
-  `hint #29` (AUTIASP)) it puts the address of the label that follows the
-  signing instruction in x16 with `adrp x16, .Ltmp0; add x16, x16,
-  :lo12:.Ltmp0`,
-  and used to be rejected with "global symbol '.Ltmp0' not found" (35
-  functions in the AArch64 run, e.g. `Inline/inline-sign-return-address.ll`).
-  Now the signing instruction before it is rejected first
+- return-address signing from function attributes (no target feature); see
+  PAC below
+- `ADRP`/`ADD :lo12:` of a code label ("global symbol not found"). PAuth-LR
+  return signing needs this as well as PAC: before authenticating, it puts
+  the address of the label after the signing instruction in x16 (35 functions
+  in the AArch64 run, e.g. `Inline/inline-sign-return-address.ll`)
 
 Untested: `SQDMULH`/`SQRDMULH` and `SQDMULL/SQDMLAL/SQDMLSL` are lifted but
 have no tests, because `smul.fix.sat` times out (5.G). The saturating and
@@ -505,11 +482,8 @@ rounding register shifts are only tested with a constant shift amount.
 
 ### Mostly reached via inline asm or target intrinsics
 
-- `TBX`, `PMUL/PMULL`, `URECPE/URSQRTE`, `CMGEv1i64rz`, `CMTSTv1i64`,
-  `TRN/UZP` for `.2s/.2d`, `UMOVvi64_idx0`
-- `LD2R/LD3R/LD4R` (single-lane `LD2/3/4` and `ST2/3/4` are lifted)
-- `LD1/ST1` with 2–4 registers: only `.1d/.2d` arrangements exist, and none
-  have post-index forms
+- `CMTSTv1i64`, `TRN/UZP` for `.2s/.2d`, `UMOVvi64_idx0`
+- `LD2R/LD3R/LD4R`
 - literal loads (`LDRWl/Xl/SWl/Sl/Dl/Ql`); `LDTR/STTR`
 - exclusives and acquire/release (`LDXR/STXR/LDAXR/STLXR/LDAR/STLR/CLREX`),
   `DMB/DSB/ISB`
@@ -517,17 +491,16 @@ rounding register shifts are only tested with a constant shift amount.
   `TPIDR_EL0`, cycle counter (`llvm.readcyclecounter`), `MSR` pstate
   immediates
 - `SYS`/`DC`/`IC`, `HLT`/`UDF`/`SVC`
-- all of PAC, including `PACIASP`/`AUTIASP` and the `hint #N` spellings that
-  llc uses below Armv8.3. These are rejected on purpose: as no-ops they gave
-  false approvals. A model would be small: signing the entry LR gives an
-  arbitrary tag that depends on the key and SP, and authenticating asserts
-  that LR holds that tag
+- all of PAC, including the `hint #N` spellings that llc uses below Armv8.3.
+  Rejected on purpose; worth modeling only to run on code built with
+  `-mbranch-protection`. A model would be small: signing the entry LR gives
+  an arbitrary tag that depends on the key and SP, and authenticating
+  asserts that LR holds that tag
 
 ### Feature-gated (reachable with a `"target-features"` attribute)
 
 LSE (`CAS`/`SWP`/`LDADD`…), RCPC `LDAPR`, CRC32, CSSC (`ABS/CNT/CTZ/SMAX/UMIN`
-scalar), dotprod `USDOT`/`SUDOT` (i8mm; `SDOT/UDOT` vector and by-element
-are lifted, as are v8.1 `SQRDMLAH/SQRDMLSH` in every form), FlagM
+scalar), `USDOT`/`SUDOT` (i8mm), FlagM
 (`RMIF/SETF/CFINV`), `FRINT32/64`, FP16 `FMULX`/`FRECPE`/`FRSQRTE` and
 friends, BF16 `BFDOT`/`BFMLAL*`/`BFMMLA`, `FCMLA/FCADD`, AES/SHA. SVE
 and SME are not modeled at all.
@@ -535,8 +508,8 @@ and SME are not modeled at all.
 - MOPS (`SETP/SETM/SETE`, `CPYFP/CPYFM/CPYFE`, `CPYP/CPYM/CPYE` and their
   variants): planned as one memset/memcpy/memmove per prologue-main-epilogue
   triple (Xd and, for CPY, Xs advanced by Xn; Xn zeroed; NZCV havocked).
-  On hold until we have the Arm pseudocode on hand, because this machine has
-  no MOPS hardware to check against.
+  The Arm pseudocode is in the local copy of the ISA specification; this
+  machine has no MOPS hardware to check against.
 - MTE (`IRG`, and with it `ADDG/SUBG`, `STG/ST2G/STZG`, `LDG`, `GMI`): left
   unsupported on purpose. `IRG` puts a random tag in bits 59:56 of a pointer,
   so lifting it needs a model of top-byte-ignore addressing: loads and
@@ -545,14 +518,14 @@ and SME are not modeled at all.
   havoc of the tag bits) would make every later access through the result
   look out of bounds.
 
-### Complete list from the 2026-12-15 AArch64 run (`logs-aarch64/`)
+### Still missing from the 2026-12-15 AArch64 run (`logs-aarch64/`)
 
-Every opcode that failed with "Unsupported instruction" when backend-tv was
-run over llvm/test/Transforms, CodeGen/AArch64 and CodeGen/Generic: 230
-opcodes in 2334 functions. The count in parentheses is the number of
-functions. This is a lower bound: only the first unsupported instruction of
-a function is reported, and functions rejected before lifting (unsupported
-types, ABI) never get here.
+Opcodes that failed with "Unsupported instruction" when backend-tv was run
+over llvm/test/Transforms, CodeGen/AArch64 and CodeGen/Generic, and that
+aren't lifted yet. The count in parentheses is the number of functions. This
+is a lower bound: only the first unsupported instruction of a function is
+reported, and functions rejected before lifting (unsupported types, ABI)
+never get here.
 
 - Scalar FABD (plain IR: `fabs(fsub a, b)`; also `llvm.aarch64.sisd.fabd`),
   19 functions:
@@ -566,40 +539,6 @@ types, ABI) never get here.
   `llvm.aarch64.hint`, inline asm), 12 functions:
   `AUTIA1716` (2), `PACIA1716` (1), `PACIBSPPC` (1), `RETAA` (1),
   `RETAB` (7)
-- Multi-register `LD1`/`ST1` (`neon.ld1xN`/`st1xN`, `ldN`/`stN` on `v1i64`),
-  148 functions:
-  `LD1Fourv16b` (1), `LD1Fourv1d_POST` (1), `LD1Fourv2s` (1),
-  `LD1Fourv2s_POST` (1), `LD1Fourv4h` (1), `LD1Fourv4h_POST` (1),
-  `LD1Fourv8b` (1), `LD1Fourv8b_POST` (1), `LD1Threev1d_POST` (1),
-  `LD1Threev2s` (1), `LD1Threev2s_POST` (1), `LD1Threev4h` (1),
-  `LD1Threev4h_POST` (1), `LD1Threev8b` (1), `LD1Threev8b_POST` (1),
-  `LD1Twov1d_POST` (1), `LD1Twov2s` (1), `LD1Twov2s_POST` (1),
-  `LD1Twov4h` (1), `LD1Twov4h_POST` (1), `LD1Twov4s` (1), `LD1Twov8b` (1),
-  `LD1Twov8b_POST` (1), `ST1Fourv16b` (2), `ST1Fourv16b_POST` (2),
-  `ST1Fourv1d_POST` (8), `ST1Fourv2d_POST` (4), `ST1Fourv2s` (2),
-  `ST1Fourv2s_POST` (4), `ST1Fourv4h` (2), `ST1Fourv4h_POST` (2),
-  `ST1Fourv4s` (2), `ST1Fourv4s_POST` (4), `ST1Fourv8b` (1),
-  `ST1Fourv8b_POST` (2), `ST1Fourv8h` (2), `ST1Fourv8h_POST` (2),
-  `ST1Threev16b` (2), `ST1Threev16b_POST` (2), `ST1Threev1d_POST` (8),
-  `ST1Threev2d_POST` (4), `ST1Threev2s` (2), `ST1Threev2s_POST` (4),
-  `ST1Threev4h` (2), `ST1Threev4h_POST` (2), `ST1Threev4s` (3),
-  `ST1Threev4s_POST` (4), `ST1Threev8b` (1), `ST1Threev8b_POST` (2),
-  `ST1Threev8h` (2), `ST1Threev8h_POST` (2), `ST1Twov16b` (1),
-  `ST1Twov16b_POST` (2), `ST1Twov1d_POST` (9), `ST1Twov2d_POST` (4),
-  `ST1Twov2s` (2), `ST1Twov2s_POST` (4), `ST1Twov4h` (2),
-  `ST1Twov4h_POST` (2), `ST1Twov4s` (9), `ST1Twov4s_POST` (4),
-  `ST1Twov8b` (1), `ST1Twov8b_POST` (2), `ST1Twov8h` (2),
-  `ST1Twov8h_POST` (2)
-- Single-lane `LDn`/`STn` (`neon.ldNlane`/`stNlane`), 100 functions
-  (**now lifted**; these functions now end in "failed-to-prove" because
-  Alive2 doesn't model the intrinsics, 5.H):
-  `LD2i32` (1), `LD3i32` (1), `LD4i32` (1), `ST2i16` (3), `ST2i16_POST` (4),
-  `ST2i32` (2), `ST2i32_POST` (8), `ST2i64` (4), `ST2i64_POST` (9),
-  `ST2i8` (1), `ST2i8_POST` (4), `ST3i16` (3), `ST3i16_POST` (4),
-  `ST3i32` (1), `ST3i32_POST` (8), `ST3i64` (2), `ST3i64_POST` (8),
-  `ST3i8` (1), `ST3i8_POST` (4), `ST4i16` (3), `ST4i16_POST` (4),
-  `ST4i32` (1), `ST4i32_POST` (8), `ST4i64` (2), `ST4i64_POST` (8),
-  `ST4i8` (1), `ST4i8_POST` (4)
 - `FMULX` (`neon.fmulx`), 39 functions:
   `FMULX32` (3), `FMULX64` (5), `FMULXv1i32_indexed` (5),
   `FMULXv1i64_indexed` (5), `FMULXv2f32` (2), `FMULXv2f64` (2),
@@ -630,10 +569,8 @@ types, ABI) never get here.
   only from inline asm), 28 functions:
   `CHKFEAT` (1), `HLT` (1), `HVC` (5), `LDTRBi` (2), `RPRFM` (1), `SVC` (6),
   `SYSxt` (12)
-- Feature-gated (`+dotprod`, `+rdm`, `+mops`, `+mte`), 8 functions
-  (**dotprod and RDM are now lifted**; `SETP` and `IRG` are not, see above):
-  `IRG` (1), `SDOTv8i8` (3), `SETP` (1), `SQRDMLAHv1i32` (1),
-  `SQRDMLSHv1i32` (1), `UDOTv16i8` (1)
+- Feature-gated (`+mops`, `+mte`), 2 functions (see above):
+  `IRG` (1), `SETP` (1)
 - SVE/SME, from fixed-length SVE code (`+sve` or `vscale_range` on functions
   with fixed vectors), 1778 functions:
   `ADD_ZI_B` (1), `ADD_ZI_D` (1), `ADD_ZI_H` (1), `ADD_ZI_S` (1),
@@ -740,7 +677,9 @@ reproducers the `.ll` file is the source and the `.s` file is handwritten
 target assembly:
 
 ```sh
-build/backend-tv --backend=riscv64 --asm-input=X.s X.ll   # or --backend=aarch64
+# or -mtriple=aarch64-unknown-linux-gnu
+build/backend-tv -mtriple=riscv64-unknown-linux-gnu -mattr=+rva23u64 \
+  --asm-input=X.s X.ll
 ```
 
 A call in an `--asm-input` file is matched to the source by debug line:
@@ -986,17 +925,9 @@ a cheaper encoding of `zeroinitializer` would be enough.
 
 ## 5.O Crashes and SMT errors on valid input
 
-Reduced in December 2026. The crash reproducers are in the repository root
-as `alive2-crash-*.ll`; each crashes plain `build/alive-tv <file>`.
+The crash reproducers are `ready_to_report/alive2-crash-*.ll`; each crashes
+plain `build/alive-tv <file>`.
 
-- **"SMT Error: invalid extract application" from `sitofp`/`fptosi` with
-  an `i1` operand or result.** Plain alive-tv fails on
-  `%r = sitofp i1 %a to float` against `select i1 %a, float -1.0,
-  float 0.0`, and on `fptosi float %x to i1` (scalar or vector) against an
-  `fcmp`. This explains the 66 RV64 functions in `CodeGen/RISCV/rvv`
-  (e.g. `rvv/fixed-vectors-fp2i.ll:fp2si_v2f32_v2i1`) and the 6 AArch64
-  ones (`sitofp i1` in `arm64-fast-isel-conversion*.ll`,
-  `llvm.fptosi.sat.i1` in `fptosi-sat-scalar.ll`).
 - **`allockind("alloc")` without `allocsize`**
   (`alive2-crash-allockind-no-allocsize.ll`). The returned block seems to
   have no valid size expression. When a counterexample is printed,
