@@ -576,7 +576,8 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
 
   auto [F1, F2] =
       lifter::liftFunc(srcFn, std::move(AsmBuffer), lineMap, opt_optimize_tgt,
-                       out, *TM, frameBytes);
+                       out, *TM, frameBytes,
+                       /*handwrittenAsm=*/opt_asm_input != "");
 
   tryReplacePtrtoInt(F2);
 

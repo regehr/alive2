@@ -97,7 +97,7 @@ pair<Function *, Function *>
 liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
          std::string optimize_tgt, std::ostream *out, TargetMachine &TM,
-         optional<uint64_t> frameBytes) {
+         optional<uint64_t> frameBytes, bool handwrittenAsm) {
   auto arch = TM.getTargetTriple().getArch();
   unique_ptr<mc2llvm> lifter;
   if (arch == Triple::aarch64) {
@@ -111,7 +111,10 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
 
   lifter->optimizeTgt = optimize_tgt;
   lifter->codegenFrameBytes = frameBytes;
+  lifter->handwrittenAsm = handwrittenAsm;
   auto [adjustedSrc, tgtFn] = lifter->run();
+
+  lifter->clobberStackAtCalls();
 
   auto tgtModule = tgtFn->getParent();
 

@@ -86,6 +86,13 @@ backend-introduced libcalls (1,471, see 1.E).
    stack pointer's offset is unconstrained in asm mode (5.A), and local
    memory passed to a callee is neither compared nor havocked (5.B).
 
+   The lifter overwrites the stack below SP and the outgoing argument slots
+   after each call (`backend_tv/mc2llvm_stack.cpp`), but only where it can
+   work out SP statically: not in a function that realigns SP or has a
+   variable-sized frame. A tail call can still pass the callee a pointer to
+   memory below SP (`below-sp-tail-call-arg`, XFAIL on both targets), which
+   is the second of the holes above.
+
 Items 6–9 were found in the 2026-12-15 AArch64 run over the LLVM test
 suite; only AArch64 was tested.
 
@@ -310,9 +317,10 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
    (`tests/riscv-tv/extensions/v/vsetvli-deterministic`); in source-side
    inline asm it is a false approval
    (`tests/riscv-tv/inline-asm/vsetvli-deterministic-wrong`). Both tests are
-   XFAIL. No Alive2 change is needed: two calls with the same arguments to
-   a `memory(none)` function already return the same value, so the lifter
-   could lift the choice of `vl` as such a call.
+   XFAIL. The choice should be a `memory(none)` function of AVL and VLMAX,
+   but Alive2 makes a target call with no matching source call UB, so this
+   waits for shared uninterpreted functions for `speculatable` calls in the
+   Alive2 core.
 
 ## 2.B ABI / calling convention
 
@@ -432,7 +440,11 @@ Still unsupported:
 
 ## 3.A Bugs and soundness holes
 
-No soundness holes known. False alarms:
+Soundness hole: `PACIASP`, `AUTIASP` and the B-key forms are no-ops, so code
+that returns to a signed address, or authenticates with the wrong SP,
+verifies (`tests/arm-tv/soundness/pac-*`, XFAIL).
+
+False alarms:
 
 - **`signext`/`zeroext` arguments passed on the stack.** For a call's ninth
   and later integer arguments, llc stores only the value's own width

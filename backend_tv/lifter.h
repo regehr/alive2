@@ -73,12 +73,14 @@ generateAsm(llvm::Module &, llvm::TargetMachine &TM,
  * has been rewritten, for example to implement ABI checks. frameBytes is
  * the function's stack frame size from generateAsm(), if known; without
  * it the lifter works the size out from the CFA directives.
+ * handwrittenAsm says that the assembly didn't come from generateAsm().
  */
 std::pair<llvm::Function *, llvm::Function *>
 liftFunc(llvm::Function *, std::unique_ptr<llvm::MemoryBuffer>,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
          std::string optimize_tgt, std::ostream *out, llvm::TargetMachine &TM,
-         std::optional<uint64_t> frameBytes = std::nullopt);
+         std::optional<uint64_t> frameBytes = std::nullopt,
+         bool handwrittenAsm = false);
 
 /*
  * random utility function

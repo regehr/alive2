@@ -4,18 +4,19 @@ using namespace std;
 using namespace llvm;
 using namespace lifter;
 
-void MCFunction::checkEntryBlock(unsigned jumpOpcode, MCContext &Ctx) {
+void MCFunction::checkEntryBlock(unsigned jumpOpcode, const string &start,
+                                 MCContext &Ctx) {
   // LLVM doesn't let the entry block be a jump target, but assembly
   // does; we can fix that up by adding an extra block at the start
   // of the function. simplifyCFG will clean this up when it's not
   // needed.
   assert(!BBs.empty() && "expected at least one block");
-  auto *firstSym = Ctx.getOrCreateSymbol(BBs[0].getName());
+  auto *startSym = Ctx.getOrCreateSymbol(start);
   BBs.emplace(BBs.begin(), EntryName);
   MCInst jmp_instr;
   jmp_instr.setOpcode(jumpOpcode);
   jmp_instr.addOperand(
-      MCOperand::createExpr(MCSymbolRefExpr::create(firstSym, Ctx)));
+      MCOperand::createExpr(MCSymbolRefExpr::create(startSym, Ctx)));
   BBs[0].addInstBegin(std::move(jmp_instr));
 }
 
@@ -177,6 +178,19 @@ void MCStreamerWrapper::emitValueImpl(const MCExpr *Value, unsigned Size,
   }
 }
 
+void MCStreamerWrapper::checkCodeFill(Align A) {
+  // code is always this aligned, so there is never any padding
+  if (A <= Align(getContext().getTargetTriple().isAArch64() ? 4 : 2))
+    return;
+  // nothing falls through into the padding after a barrier, such as a
+  // return or an unconditional branch
+  if (prev_line == ASMLine::terminator &&
+      MCII.get(curBB->getInstrs().back().getOpcode()).isBarrier())
+    return;
+  error("an alignment directive with a fill value, in code that can fall "
+        "through to the padding, is not supported");
+}
+
 void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   auto *sec = getCurrentSectionOnly();
   std::string secName = sec->getName().str();
@@ -219,7 +233,8 @@ void MCStreamerWrapper::emitLabel(MCSymbol *Symbol, SMLoc Loc) {
   if (MF.findBlockByName(lab))
     error("the label '" + lab + "' clashes with a name the lifter uses");
   if (!codeSec.first) {
-    funcSym = lab;
+    if (funcSym.empty())
+      funcSym = lab;
     codeSec = getCurrentSection();
   }
   // the block may stay empty, e.g. when another label follows at once;

@@ -236,11 +236,11 @@ void riscv2llvm::liftLUI() {
     auto specifier = rvExpr->getSpecifier();
     switch (specifier) {
     case ELF::R_RISCV_HI20:
-      // rather than the symbol's real high bits, an arbitrary value per
-      // symbol, which %lo consumers (ADDI, loads, stores) check that their
-      // base register holds; see getPointerFromMCExpr(). any other use of
+      // rather than the symbol's real high bits, an arbitrary value, which
+      // %lo consumers (ADDI, loads, stores) check that their base register
+      // holds; see hiTagName() and getPointerFromMCExpr(). any other use of
       // rd sees a value unrelated to the address, and so fails to verify
-      updateOutputReg(getHiTag(decodeSymbolOperand(expr).name));
+      updateOutputReg(getHiTag(hiTagName(decodeSymbolOperand(expr))));
       break;
     default: {
       // MCAsmInfo::getSpecifierName() only knows @ specifiers, so print

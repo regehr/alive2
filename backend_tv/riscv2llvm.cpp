@@ -686,6 +686,7 @@ vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
     }
     args.push_back(param);
   }
+  callStackArgBytes = CC.stackArgBytes();
   debug() << "marshalled up " << args.size() << " arguments\n";
   return args;
 }
@@ -809,6 +810,7 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
       zext = true;
   }
 
+  markCallStack(callStackArgBytes);
   auto RV = enforceSExtZExt(CI, sext, zext);
 
   // Calls overwrite ra; its precise link address is not modeled yet.
@@ -1244,6 +1246,18 @@ void riscv2llvm::createRegisterFile() {
   createStore(getUnsignedIntConst(0, 64), RegFile[RISCV::X0]);
 }
 
+// %hi(var+c) is (var+c+0x800) >> 12, so it changes only where var+c is
+// 0x800 mod 0x1000. two offsets in the same 2048-byte aligned block, or in
+// the same smaller block that var's alignment guarantees, share it. LLVM
+// relies on this to fold an offset into %lo alone, as in "lui a0, %hi(var);
+// lw a0, %lo(var+4)(a0)". so name the tag by the start of the block
+string riscv2llvm::hiTagName(const SymbolOperand &sym) {
+  auto align =
+      min(lookupSymbol(sym.name)->getPointerAlignment(DL), Align(2048));
+  uint64_t block = (uint64_t)sym.offset & ~(align.value() - 1);
+  return "%hi " + sym.name + "+" + to_string((int64_t)block);
+}
+
 /*
  * RISC-V memory operations are of the form:
  *
@@ -1254,11 +1268,9 @@ void riscv2llvm::createRegisterFile() {
  *
  * the pointer comes from the symbol, which keeps its provenance; the
  * base register only has to hold the value the matching "lui %hi(var)"
- * wrote, its symbol's tag (see getHiTag()). anything else -- a wrong or
- * clobbered register, or %hi of another symbol -- fails an assertion.
- * the tag ignores the offset, so this does not check that %hi(var) and
- * %lo(var+c) agree on the carry out of the low 12 bits; LLVM folds an
- * offset into %lo only when the symbol's alignment rules a carry out
+ * wrote, its tag (see hiTagName()). anything else -- a wrong or clobbered
+ * register, or %hi of another symbol or of an offset that may have other
+ * high bits -- fails an assertion
  */
 Value *riscv2llvm::getPointerFromMCExpr() {
   auto op1 = CurInst->getOperand(1);
@@ -1281,7 +1293,7 @@ Value *riscv2llvm::getPointerFromMCExpr() {
     *out << "\nERROR: symbol operand without %lo is not supported\n\n";
     exit(-1);
   }
-  assertSame(readFromRegOperand(1), getHiTag(sym.name));
+  assertSame(readFromRegOperand(1), getHiTag(hiTagName(sym)));
   return getExprVar(op2.getExpr()).first;
 }
 

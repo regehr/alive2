@@ -3,6 +3,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/Mangler.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/MCParser/MCTargetAsmParser.h"
 #include "llvm/MC/MCSymbol.h"
@@ -42,8 +43,20 @@ Function *mc2llvm::copyFunctionToTarget(Function *f, const Twine &name) {
   return newF;
 }
 
+void mc2llvm::rejectAssignedSymbol(const string &name) {
+  for (auto &sym : Str->assignedSymbols) {
+    if (demangle(sym) != name)
+      continue;
+    *out << "\nERROR: the symbol '" << name
+         << "' is given a value by .set or similar; using it is not "
+            "supported\n\n";
+    exit(-1);
+  }
+}
+
 Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
   debug() << "  lazyAddGlobal '" << newGlobal << "'\n";
+  rejectAssignedSymbol(newGlobal);
 
   {
     // These are names the backend synthesizes -- lowering llvm.memset to a
@@ -241,6 +254,7 @@ Constant *mc2llvm::lookupGlobal(const string &nm) {
     return glob->second;
 
   if (inlineAsmMode) {
+    rejectAssignedSymbol(name);
     // declare the source module's symbol under its own name; see
     // inlineAsmMode
     auto *srcGV = srcFn->getParent()->getNamedValue(name);
@@ -1285,6 +1299,10 @@ bool sameCallSiteFacts(const CallInst &a, FunctionType *aTy, const CallInst &b,
 // when it names a call to the same callee, and otherwise find every source
 // call that the assembly call might have come from: if they all agree on
 // those facts, any of them will do.
+//
+// In handwritten assembly, a .loc is only the author's claim. llc gives a
+// merged call line 0, but nothing keeps the author from naming just one of
+// the source calls that a call stands for, so there they all have to agree.
 CallInst *mc2llvm::findSourceCall(Value *callee) {
   bool indirect = !callee;
   string name = indirect ? "" : callee->getName().str();
@@ -1312,8 +1330,26 @@ CallInst *mc2llvm::findSourceCall(Value *callee) {
   };
 
   if (auto *CI = dyn_cast_or_null<CallInst>(getCurLLVMInst());
-      CI && !CI->isInlineAsm() && matches(*CI))
+      CI && !CI->isInlineAsm() && matches(*CI)) {
+    if (handwrittenAsm) {
+      auto typeOf = [&](const CallInst &c) {
+        return indirect ? c.getFunctionType() : directCallType(c, callee);
+      };
+      for (auto &i : instructions(*srcFn)) {
+        auto *other = dyn_cast<CallInst>(&i);
+        if (!other || other->isInlineAsm() || !matches(*other) ||
+            sameCallSiteFacts(*CI, typeOf(*CI), *other, typeOf(*other)))
+          continue;
+        *out << "\nERROR: the .loc of a call to "
+             << (indirect ? string("a function pointer") : name)
+             << " can't be trusted in handwritten assembly, and the source "
+                "calls it might stand for differ in their signatures or "
+                "attributes\n\n";
+        exit(-1);
+      }
+    }
     return CI;
+  }
 
   // Otherwise, every source call the assembly call could have come from. For
   // a direct call that includes indirect source calls, since the backend
@@ -1483,8 +1519,14 @@ void mc2llvm::parseAssembly() {
   auto *MCOFI = Targ->createMCObjectFileInfo(*MCCtx.get(), false);
   MCCtx->setObjectFileInfo(MCOFI);
 
-  Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), *MCII,
-                                        lineMap, out);
+  // the symbol that llc gives the function. an inline asm block has no
+  // function symbol, and starts at its first label
+  SmallString<64> funcSym;
+  if (!inlineAsmMode)
+    Mangler().getNameWithPrefix(funcSym, srcFn,
+                                /*CannotUsePrivateLabel=*/false);
+  Str = make_unique<MCStreamerWrapper>(*MCCtx.get(), *IA.get(), *MCII, lineMap,
+                                       out, funcSym.str().str());
   Str->setUseAssemblerInfoForParsing(true);
   Str->inInlineAsm = inlineAsmMode;
 

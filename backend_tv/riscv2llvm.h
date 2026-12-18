@@ -280,6 +280,9 @@ class riscv2llvm final : public mc2llvm {
   // this maps each such label to the auipc's operand, and the tag is keyed
   // by label
   std::map<std::string, const llvm::MCExpr *> pcrelHi;
+  // the key of the tag (see getHiTag()) that %hi(sym) writes and %lo(sym)
+  // checks for
+  std::string hiTagName(const SymbolOperand &sym);
   llvm::Value *getPointerFromMCExpr();
   llvm::Value *getPointerOperand();
   std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,

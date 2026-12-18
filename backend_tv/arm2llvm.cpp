@@ -334,7 +334,8 @@ tuple<Value *, Value *, Value *> arm2llvm::getParamsStoreReg() {
       offsetReg == AArch64::WZR) {
     extTyp = extendTypeVal ? SXTW : UXTW;
   } else if ((offsetReg >= AArch64::X0 && offsetReg <= AArch64::X28) ||
-             offsetReg == AArch64::FP || offsetReg == AArch64::XZR) {
+             offsetReg == AArch64::FP || offsetReg == AArch64::LR ||
+             offsetReg == AArch64::XZR) {
     // The manual assigns a value LSL to extTyp if extendTypeVal is 1
     // which for a value of 64 bits, is the same as UXTX
     extTyp = extendTypeVal ? SXTX : UXTX;
@@ -528,11 +529,12 @@ tuple<Value *, Value *> arm2llvm::getParamsLoadReg() {
          (offsetReg == AArch64::WZR));
 
   int extTyp = -1, shiftAmt;
-  if ((offsetReg >= AArch64::W0 && offsetReg <= AArch64::W29) ||
+  if ((offsetReg >= AArch64::W0 && offsetReg <= AArch64::W30) ||
       offsetReg == AArch64::WZR) {
     extTyp = extendTypeVal ? SXTW : UXTW;
   } else if ((offsetReg >= AArch64::X0 && offsetReg <= AArch64::X28) ||
-             offsetReg == AArch64::FP || offsetReg == AArch64::XZR) {
+             offsetReg == AArch64::FP || offsetReg == AArch64::LR ||
+             offsetReg == AArch64::XZR) {
     // The manual assigns a value LSL to extTyp if extendTypeVal is 1
     // which for a value of 64 bits, is the same as UXTX
     extTyp = extendTypeVal ? SXTX : UXTX;
@@ -748,6 +750,7 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
     }
     args.push_back(param);
   }
+  callStackArgBytes = CC.stackArgBytes();
   debug() << "marshalled up " << args.size() << " arguments\n";
   return args;
 }
@@ -814,6 +817,7 @@ void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
       zext = true;
   }
 
+  markCallStack(callStackArgBytes);
   auto RV = enforceSExtZExt(CI, sext, zext);
 
   // invalidate machine state that is not guaranteed to be preserved across a

@@ -107,6 +107,9 @@ public:
 
   const uint16_t NO_SPECIFIER = 0xfff;
 
+  // the assembly came from the user (--asm-input), not from llc
+  bool handwrittenAsm{false};
+
   // the pass pipeline used to optimize lifted code
   std::string optimizeTgt{"O3"};
 
@@ -207,6 +210,8 @@ public:
 
   llvm::Function *copyFunctionToTarget(llvm::Function *f,
                                        const llvm::Twine &name);
+  // exit with an error if .set or similar gives this symbol a value
+  void rejectAssignedSymbol(const std::string &name);
   llvm::Constant *lazyAddGlobal(std::string newGlobal);
 
   // create lifted globals only on demand -- saves time and clutter for
@@ -1189,6 +1194,16 @@ public:
   void checkInstSupport(llvm::Instruction &i, std::set<llvm::Type *> &typeSet);
   void checkSupport(llvm::Function *srcFn);
   virtual void fixupOptimizedTgt(llvm::Function *tgt);
+
+  // a call doesn't preserve the stack below SP, or the argBytes bytes at SP
+  // that hold its stack arguments. doCall() marks each call, right after it,
+  // and clobberStackAtCalls() overwrites that memory, before optimization
+  llvm::Function *callStackMarker{nullptr};
+  std::vector<std::pair<llvm::CallInst *, uint64_t>> callStackMarkers;
+  void markCallStack(uint64_t argBytes);
+  void clobberStackAtCalls();
+  // set by marshallArgs(): the size of the call's stack argument area
+  uint64_t callStackArgBytes{0};
 
   // How many bytes below its entry SP the function's stack frame
   // reaches, according to the CFA directives, or nullopt when that can't

@@ -10,6 +10,8 @@
 
 #include "backend_tv/lifter.h"
 
+#include <set>
+
 namespace lifter {
 
 // Represents a basic block of machine instructions
@@ -122,7 +124,9 @@ public:
     return nullptr;
   }
 
-  void checkEntryBlock(unsigned, llvm::MCContext &);
+  // add an entry block that jumps to the block called `start`
+  void checkEntryBlock(unsigned jumpOpcode, const std::string &start,
+                       llvm::MCContext &);
 };
 
 /*
@@ -150,6 +154,11 @@ private:
     codeOff += pad;
     MF.codeAlign = std::max(MF.codeAlign, A);
   }
+
+  // an alignment directive with a fill value pads with that value, even in
+  // code, so reaching the padding would execute it. without one, the
+  // assembler pads code with nops
+  void checkCodeFill(llvm::Align A);
 
   bool inFunctionCode() {
     return codeSec.first && !FunctionEnded && getCurrentSection() == codeSec;
@@ -217,10 +226,11 @@ private:
     posBase = posAlign();
     posOff = 0;
   }
-  // the function's code: its symbol (the first code label), and the
-  // section and subsection it's in. the function ends at its symbol's
-  // .size; code anywhere else isn't laid out after the code before it,
-  // so it can't be modeled as a continuation of it
+  // the function's code: its symbol (the first code label, if the
+  // constructor wasn't given one), and the section and subsection it's
+  // in. the function ends at its symbol's .size; code anywhere else isn't
+  // laid out after the code before it, so it can't be modeled as a
+  // continuation of it
   std::string funcSym;
   llvm::MCSectionSubPair codeSec{nullptr, 0};
   bool FunctionEnded = false;
@@ -339,6 +349,11 @@ private:
 public:
   MCFunction MF;
 
+  // symbols that .set (or .equ, or sym = value) gives a value. we don't
+  // follow the assignments, so the lifter rejects any use of such a symbol,
+  // before or after the assignment: the assembler applies it to both
+  std::set<std::string> assignedSymbols;
+
   // bytes emitted into a code section would be executed as instructions,
   // which the lifter can't see, so they're rejected rather than dropped.
   // set while parsing a source-side inline asm block, to say so in the
@@ -426,11 +441,14 @@ public:
   std::vector<CFIEvent> CFIEvents;
   unsigned numCFIStartProcs{0};
 
+  // funcSym is the symbol of the function to lift; if it's empty, the code
+  // starts at its first label, whatever that is
   MCStreamerWrapper(llvm::MCContext &Context, const llvm::MCInstrAnalysis &IA,
                     const llvm::MCInstrInfo &MCII,
                     std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
-                    std::ostream *out)
-      : MCStreamer{Context}, IA{IA}, MCII{MCII}, lineMap{lineMap}, out{out} {}
+                    std::ostream *out, std::string funcSym)
+      : MCStreamer{Context}, IA{IA}, MCII{MCII}, funcSym{std::move(funcSym)},
+        lineMap{lineMap}, out{out} {}
 
   // finish the global being collected, if there is one. this happens at
   // its .size, at the next label, at a section switch, and at the end of
@@ -500,7 +518,7 @@ public:
   // only a bare symbol and a single level of symbol+constant or
   // symbol-constant are modeled; anything else is rejected. Forms that
   // still reduce to symbol+offset -- commuted (8+g), nested (g+4+4), or
-  // a .set symbol (emitAssignment records nothing) -- would need a
+  // a .set symbol (see assignedSymbols) -- would need a
   // recursive walk over the MCExpr, but codegen emits only the flat
   // form, so they arise only in hand-written --asm-input
   virtual void emitValueImpl(const llvm::MCExpr *Value, unsigned Size,
@@ -510,8 +528,10 @@ public:
                                     uint8_t FillLen = 1,
                                     unsigned MaxBytesToEmit = 0) override {
     debug() << "[emitValueToAlignment= " << Alignment.value() << "]\n";
-    if (inFunctionCode())
+    if (inFunctionCode()) {
+      checkCodeFill(Alignment);
       alignCode(Alignment, MaxBytesToEmit);
+    }
     // moves the position, which the next label takes its alignment from;
     // and pads the global being collected, if more of its data follows
     alignPos(Alignment, MaxBytesToEmit);
@@ -532,6 +552,7 @@ public:
   virtual void emitAssignment(llvm::MCSymbol *Symbol,
                               const llvm::MCExpr *Value) override {
     debug() << "[emitAssignment]\n";
+    assignedSymbols.insert(Symbol->getName().str());
   }
 
   virtual void emitDwarfLocDirective(unsigned FileNo, unsigned Line,
@@ -626,7 +647,9 @@ public:
     if (MF.findBlockByName(MCFunction::EntryName))
       error(std::string("the label '") + MCFunction::EntryName +
             "' is reserved");
-    MF.checkEntryBlock(jumpOpcode, getContext());
+    if (!MF.findBlockByName(funcSym))
+      error("the assembly doesn't define the function '" + funcSym + "'");
+    MF.checkEntryBlock(jumpOpcode, funcSym, getContext());
   }
 
   // Fill in the CFG

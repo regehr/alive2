@@ -52,6 +52,7 @@
  */
 
 #include "backend_tv/mc2llvm.h"
+#include "backend_tv/stack_addresses.h"
 #include "llvm_util/llvm_optimizer.h"
 
 #include "llvm/Analysis/AssumptionCache.h"
@@ -70,43 +71,6 @@
 using namespace std;
 using namespace lifter;
 using namespace llvm;
-
-namespace {
-
-// SCEV deliberately leaves ptrtoint/inttoptr opaque. For scratch sizing
-// we only need address bits, on our integral 64-bit targets. Interpret
-// those casts in the analysis without changing the lifted IR's provenance.
-class AsmStackAddresses : public SCEVRewriteVisitor<AsmStackAddresses> {
-  SmallPtrSet<const SCEV *, 16> active;
-
-public:
-  using SCEVRewriteVisitor::SCEVRewriteVisitor;
-
-  SCEVUse visit(SCEVUse s) {
-    if (!active.insert(s).second)
-      return s;
-    auto result = SCEVRewriteVisitor::visit(s);
-    active.erase(s);
-    return result;
-  }
-
-  SCEVUse visitUnknown(SCEVUseT<const SCEVUnknown *> s) {
-    if (auto *cast = dyn_cast<PtrToIntInst>(s->getValue());
-        cast && cast->getType()->isIntegerTy(64))
-      return visit(SE.getPtrToAddrExpr(SE.getSCEV(cast->getOperand(0))));
-    return s;
-  }
-
-  SCEVUse visitPtrToAddrExpr(SCEVUseT<const SCEVPtrToAddrExpr *> s) {
-    if (auto *unknown = dyn_cast<SCEVUnknown>(s->getOperand()))
-      if (auto *cast = dyn_cast<IntToPtrInst>(unknown->getValue());
-          cast && cast->getOperand(0)->getType()->isIntegerTy(64))
-        return visit(SE.getSCEV(cast->getOperand(0)));
-    return SCEVRewriteVisitor::visitPtrToAddrExpr(s);
-  }
-};
-
-} // namespace
 
 void mc2llvm::asmError(const string &msg) {
   *out << "\nERROR: inline asm: " << msg << "\n\n";
@@ -623,7 +587,7 @@ void mc2llvm::sizeInlineAsmStack() {
   TargetLibraryInfoImpl TLII(LiftedModule->getTargetTriple());
   TargetLibraryInfo TLI(TLII);
   ScalarEvolution SE(*liftedFn, TLI, AC, DT, LI);
-  AsmStackAddresses addresses(SE);
+  StackAddresses addresses(SE);
   auto base = SE.getPtrToAddrExpr(SE.getSCEV(stackMem));
   int64_t lowest = 0;
   auto access = [&](Value *ptr, Type *ty) {

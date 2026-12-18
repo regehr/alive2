@@ -1,8 +1,6 @@
 ; CHECK: 1 incorrect transformations
-; XFAIL: Transformation seems to be correct!
 ;
-; The store goes to p+i, but the lifter sign-extends an x30 index register
-; from 8 bits.
+; The store goes to p+i, not to p plus the sign-extended low 8 bits of i
 define void @test(ptr %p, i64 %i, i64 %v) {
   %t = trunc i64 %i to i8
   %k = sext i8 %t to i64
