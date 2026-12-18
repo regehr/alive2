@@ -338,6 +338,7 @@ public:
   void lift_stp_2(unsigned opcode);
   void lift_ldp_1(unsigned opcode);
   void lift_ldp_2(unsigned opcode);
+  [[noreturn]] void rejectPointerAuth();
   void lift_adrp();
   std::string pageTagName(const SymbolOperand &sym);
   std::pair<llvm::Value *, uint16_t> getSymbolAddress(int baseIdx, int symIdx);

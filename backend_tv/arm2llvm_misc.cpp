@@ -5,6 +5,14 @@
 using namespace lifter;
 using namespace llvm;
 
+// as nops, these would let code return to a signed address, or authenticate
+// with the wrong modifier
+void arm2llvm::rejectPointerAuth() {
+  *out << "\nERROR: pointer authentication is not supported\n\n";
+  out->flush();
+  exit(-1);
+}
+
 void arm2llvm::lift_adrp() {
   assert(CurInst->getOperand(0).isReg());
   auto &op = CurInst->getOperand(1);

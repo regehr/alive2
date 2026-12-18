@@ -440,11 +440,7 @@ Still unsupported:
 
 ## 3.A Bugs and soundness holes
 
-Soundness hole: `PACIASP`, `AUTIASP` and the B-key forms are no-ops, so code
-that returns to a signed address, or authenticates with the wrong SP,
-verifies (`tests/arm-tv/soundness/pac-*`, XFAIL).
-
-False alarms:
+No soundness holes known. False alarms:
 
 - **`signext`/`zeroext` arguments passed on the stack.** For a call's ninth
   and later integer arguments, llc stores only the value's own width
@@ -499,8 +495,9 @@ False alarms:
   `hint #29` (AUTIASP)) it puts the address of the label that follows the
   signing instruction in x16 with `adrp x16, .Ltmp0; add x16, x16,
   :lo12:.Ltmp0`,
-  and is rejected with "global symbol '.Ltmp0' not found" (35 functions in
-  the AArch64 run, e.g. `Inline/inline-sign-return-address.ll`)
+  and used to be rejected with "global symbol '.Ltmp0' not found" (35
+  functions in the AArch64 run, e.g. `Inline/inline-sign-return-address.ll`).
+  Now the signing instruction before it is rejected first
 
 Untested: `SQDMULH`/`SQRDMULH` and `SQDMULL/SQDMLAL/SQDMLSL` are lifted but
 have no tests, because `smul.fix.sat` times out (5.G). The saturating and
@@ -520,8 +517,11 @@ rounding register shifts are only tested with a constant shift amount.
   `TPIDR_EL0`, cycle counter (`llvm.readcyclecounter`), `MSR` pstate
   immediates
 - `SYS`/`DC`/`IC`, `HLT`/`UDF`/`SVC`
-- PAC beyond `PACIASP`/`AUTIASP` (treated as no-ops): `RETAA/RETAB`,
-  `BRAA`/`BLRAA`, general `PACIA`/`AUTIA`
+- all of PAC, including `PACIASP`/`AUTIASP` and the `hint #N` spellings that
+  llc uses below Armv8.3. These are rejected on purpose: as no-ops they gave
+  false approvals. A model would be small: signing the entry LR gives an
+  arbitrary tag that depends on the key and SP, and authenticating asserts
+  that LR holds that tag
 
 ### Feature-gated (reachable with a `"target-features"` attribute)
 

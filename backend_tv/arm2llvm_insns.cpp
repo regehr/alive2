@@ -48,13 +48,39 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::PRFMroX:
   case AArch64::PRFMui:
   case AArch64::PRFUMi:
+  case AArch64::NOP:
+    break;
+
+  case AArch64::HINT:
+    // below Armv8.3, llc spells the pointer authentication instructions in
+    // the hint space as hints
+    switch (I.getOperand(0).getImm()) {
+    case 7:  // XPACLRI
+    case 8:  // PACIA1716
+    case 10: // PACIB1716
+    case 12: // AUTIA1716
+    case 14: // AUTIB1716
+    case 24: // PACIAZ
+    case 25: // PACIASP
+    case 26: // PACIBZ
+    case 27: // PACIBSP
+    case 28: // AUTIAZ
+    case 29: // AUTIASP
+    case 30: // AUTIBZ
+    case 31: // AUTIBSP
+    case 39: // PACM
+      rejectPointerAuth();
+    default:
+      // BTI and the rest are nops
+      break;
+    }
+    break;
+
   case AArch64::PACIASP:
   case AArch64::PACIBSP:
   case AArch64::AUTIASP:
   case AArch64::AUTIBSP:
-  case AArch64::HINT:
-  case AArch64::NOP:
-    break;
+    rejectPointerAuth();
 
   case AArch64::BRK:
     // FIXME -- look at the argument and emit ubsan_trap if appropriate
