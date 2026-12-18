@@ -339,6 +339,8 @@ public:
   void lift_ldp_1(unsigned opcode);
   void lift_ldp_2(unsigned opcode);
   void lift_adrp();
+  std::string pageTagName(const SymbolOperand &sym);
+  std::pair<llvm::Value *, uint16_t> getSymbolAddress(int baseIdx, int symIdx);
   void lift_adr();
   void lift_cbz();
   void lift_tbz(unsigned opcode);

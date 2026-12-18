@@ -220,7 +220,11 @@ tuple<Value *, int, Value *> arm2llvm::getStoreParams() {
     return make_tuple(baseAddr, op2.getImm(), readFromOperand(0));
   } else {
     assert(op2.isExpr());
-    auto [globalVar, _] = getExprVar(op2.getExpr());
+    auto [globalVar, specifier] = getSymbolAddress(1, 2);
+    if (isGOT(specifier)) {
+      *out << "\nERROR: store to a GOT entry\n\n";
+      exit(-1);
+    }
     return make_tuple(globalVar, 0, readFromOperand(0));
   }
 }
@@ -1274,7 +1278,11 @@ Value *arm2llvm::readFromOperand(int idx, unsigned immSize) {
   // Expr operand is required for a combination of ADRP and ADDXri address
   // calculation
   assert(op.isExpr());
-  auto [val, _] = getExprVar(op.getExpr());
+  auto [val, specifier] = getSymbolAddress(1, idx);
+  if (isGOT(specifier)) {
+    *out << "\nERROR: :got_lo12: is only supported on a load\n\n";
+    exit(-1);
+  }
   return val;
 }
 

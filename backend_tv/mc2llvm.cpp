@@ -761,6 +761,21 @@ pair<Value *, uint16_t> mc2llvm::getExprVar(const MCExpr *expr) {
   return make_pair(globalVar, sym.specifier);
 }
 
+Value *mc2llvm::getHiTag(const string &sym) {
+  auto &tag = hiTags[sym];
+  if (!tag) {
+    // made wherever lifting is now, then moved to the entry block, which
+    // dominates every use. an opaque call rather than "freeze poison",
+    // which the target optimizer may replace with a constant that two
+    // symbols then share
+    auto *I = createUnknownInt(64);
+    auto &entry = liftedFn->getEntryBlock();
+    I->moveBefore(entry.getFirstInsertionPt());
+    tag = I;
+  }
+  return tag;
+}
+
 Value *mc2llvm::createUSHL(Value *a, Value *b) {
   auto size = getBitWidth(b);
   if (size > 8)

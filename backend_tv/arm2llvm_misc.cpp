@@ -7,10 +7,54 @@ using namespace llvm;
 
 void arm2llvm::lift_adrp() {
   assert(CurInst->getOperand(0).isReg());
-  // the lifted :lo12: (or :got_lo12:) instruction that completes the
-  // address produces all of it, so this one writes nothing; just make sure
-  // that the symbol exists
-  lookupSymbol(decodeSymbolOperand(CurInst->getOperand(1).getExpr()).name);
+  auto &op = CurInst->getOperand(1);
+  if (!op.isExpr()) {
+    *out << "\nERROR: ADRP with a numeric offset is not supported\n\n";
+    exit(-1);
+  }
+  auto sym = decodeSymbolOperand(op.getExpr());
+  if (sym.specifier != AArch64::S_ABS_PAGE &&
+      sym.specifier != AArch64::S_ABS_PAGE_NC &&
+      sym.specifier != AArch64::S_GOT_PAGE) {
+    *out << "\nERROR: ADRP with this relocation specifier is not "
+            "supported\n\n";
+    exit(-1);
+  }
+  lookupSymbol(sym.name); // exits if the symbol doesn't exist
+  // rather than the real page address, write an arbitrary value that the
+  // :lo12: (or :got_lo12:) instruction completing the address checks for;
+  // see getSymbolAddress(). any other use of the register sees a value
+  // unrelated to the address, and so fails to verify
+  updateOutputReg(getHiTag(pageTagName(sym)));
+}
+
+// what an ADRP and the instruction that completes its address have to agree
+// on: whether this is the symbol or its GOT entry, the symbol, and the offset
+std::string arm2llvm::pageTagName(const SymbolOperand &sym) {
+  bool got = sym.specifier == AArch64::S_GOT_PAGE ||
+             sym.specifier == AArch64::S_GOT_LO12;
+  return (got ? "%got_page " : "%page ") + sym.name + "+" +
+         std::to_string(sym.offset);
+}
+
+// the address that a :lo12: (or :got_lo12:) operand completes. the pointer
+// comes from the symbol, which keeps its provenance; the base register only
+// has to hold the tag that the matching ADRP wrote. the caller handles the
+// returned specifier, which is S_LO12 or S_GOT_LO12
+std::pair<Value *, uint16_t> arm2llvm::getSymbolAddress(int baseIdx,
+                                                        int symIdx) {
+  auto *expr = CurInst->getOperand(symIdx).getExpr();
+  auto sym = decodeSymbolOperand(expr);
+  if (sym.specifier != AArch64::S_LO12 &&
+      sym.specifier != AArch64::S_GOT_LO12) {
+    *out << "\nERROR: symbol operand without :lo12: or :got_lo12: is not "
+            "supported\n\n";
+    exit(-1);
+  }
+  assertSame(readFromRegTyped(CurInst->getOperand(baseIdx).getReg(),
+                              getIntTy(64)),
+             getHiTag(pageTagName(sym)));
+  return getExprVar(expr);
 }
 
 // ADR Xd, label: Xd = PC + offset, where the label is within 1 MiB. the

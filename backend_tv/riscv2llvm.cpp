@@ -1244,21 +1244,6 @@ void riscv2llvm::createRegisterFile() {
   createStore(getUnsignedIntConst(0, 64), RegFile[RISCV::X0]);
 }
 
-Value *riscv2llvm::getHiTag(const string &sym) {
-  auto &tag = hiTags[sym];
-  if (!tag) {
-    // made wherever lifting is now, then moved to the entry block, which
-    // dominates every use. an opaque call rather than "freeze poison",
-    // which the target optimizer may replace with a constant that two
-    // symbols then share
-    auto *I = createUnknownInt(64);
-    auto &entry = liftedFn->getEntryBlock();
-    I->moveBefore(entry.getFirstInsertionPt());
-    tag = I;
-  }
-  return tag;
-}
-
 /*
  * RISC-V memory operations are of the form:
  *

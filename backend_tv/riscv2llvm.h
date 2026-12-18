@@ -275,15 +275,11 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *canonicalizeNaN(llvm::Value *V);
   llvm::Value *readFromImmOperand(int idx, unsigned immed_width,
                                   unsigned result_width);
-  // the value "lui rd, %hi(sym)" writes, and that a %lo(sym) user's base
-  // register must hold: an arbitrary 64-bit value, one per symbol, made
-  // once in the entry block so it is the same along every path
-  std::map<std::string, llvm::Value *> hiTags;
-  // "label: auipc rd, %pcrel_hi(sym)" works the same way, except that its
-  // %pcrel_lo(label) users name the label rather than the symbol: this maps
-  // each such label to the auipc's operand, and the tag is keyed by label
+  // "label: auipc rd, %pcrel_hi(sym)" also writes a tag (see getHiTag()),
+  // but its %pcrel_lo(label) users name the label rather than the symbol:
+  // this maps each such label to the auipc's operand, and the tag is keyed
+  // by label
   std::map<std::string, const llvm::MCExpr *> pcrelHi;
-  llvm::Value *getHiTag(const std::string &sym);
   llvm::Value *getPointerFromMCExpr();
   llvm::Value *getPointerOperand();
   std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,

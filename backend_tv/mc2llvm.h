@@ -1116,6 +1116,12 @@ public:
   // the address that a symbol operand refers to -- its lifted global plus
   // its offset -- and the operand's specifier
   std::pair<llvm::Value *, uint16_t> getExprVar(const llvm::MCExpr *expr);
+
+  // the value that a register holding the high part of a symbol's address
+  // (RISC-V %hi, AArch64 ADRP) must have: an arbitrary 64-bit value, one per
+  // key, made once in the entry block so it is the same along every path
+  std::map<std::string, llvm::Value *> hiTags;
+  llvm::Value *getHiTag(const std::string &key);
   // The signed low byte controls direction; oversized shifts produce zero.
   llvm::Value *createUSHL(llvm::Value *a, llvm::Value *b);
   // The signed low byte controls direction; oversized right shifts sign-fill.

@@ -961,7 +961,7 @@ void arm2llvm::lift_ldr1(unsigned opcode) {
   MCOperand &op2 = CurInst->getOperand(2);
   if (op2.isExpr()) {
     debug() << "[operand 2 is expr]\n";
-    auto [globalVar, specifier] = getExprVar(op2.getExpr());
+    auto [globalVar, specifier] = getSymbolAddress(1, 2);
     if (isGOT(specifier)) {
       // a GOT entry holds the address of a symbol, not of an offset from it
       if (decodeSymbolOperand(op2.getExpr()).offset != 0) {
