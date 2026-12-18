@@ -1515,6 +1515,36 @@ vector<pair<BasicBlock *, MCBasicBlock *>> mc2llvm::createBlocks() {
   return BBs;
 }
 
+// end the current block with a call to an opaque function that nothing in
+// the source can match, so the code verifies only where the source is UB.
+// A bare unreachable would be unsound: the target is optimized before the
+// comparison, and the optimizer could fold away the branch leading here.
+// An llvm.trap would be unsound too, since it would match a trap in the
+// source.
+void mc2llvm::createUnmatchableCall() {
+  auto *FT = FunctionType::get(Type::getVoidTy(Ctx), false);
+  auto callee = LiftedModule->getOrInsertFunction(
+      "__backend_tv_fell_off_function_end", FT);
+  CallInst::Create(callee, {}, "", LLVMBB);
+  createUnreachable();
+}
+
+// the MC basic blocks that control can reach from the function's entry,
+// including through the jump tables that findDispatches() recognized
+set<const MCBasicBlock *> mc2llvm::findReachableBlocks() {
+  auto *entry = &Str->MF.BBs[0];
+  set<const MCBasicBlock *> reachable{entry};
+  vector<MCBasicBlock *> worklist{entry};
+  while (!worklist.empty()) {
+    auto *bb = worklist.back();
+    worklist.pop_back();
+    for (auto *succ : bb->getSuccs())
+      if (reachable.insert(succ).second)
+        worklist.push_back(succ);
+  }
+  return reachable;
+}
+
 // lift the instructions of one MC basic block into its LLVM block. a block
 // that would need to fall through past the end of the code it belongs to
 // gets an unreachable terminator and is added to fallthroughBlocks, for
@@ -1554,17 +1584,8 @@ void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
     auto succs = MCBB->getSuccs().size();
     if (succs == 0 && !inlineAsmMode) {
       // Control runs off the end of the function, into whatever code
-      // comes next. Model that as a call to an opaque function that
-      // nothing in the source can match, so the code verifies only where
-      // the source is UB. A bare unreachable would be unsound: the target
-      // is optimized before the comparison, and the optimizer could fold
-      // away the branch leading here. An llvm.trap would be unsound too,
-      // since it would match a trap in the source.
-      auto *FT = FunctionType::get(Type::getVoidTy(Ctx), false);
-      auto callee = LiftedModule->getOrInsertFunction(
-          "__backend_tv_fell_off_function_end", FT);
-      CallInst::Create(callee, {}, "", LLVMBB);
-      createUnreachable();
+      // comes next.
+      createUnmatchableCall();
     } else {
       // in inline asm, a block with no successor would end in a call,
       // return, indirect jump, or branch out of the asm, all of which have
@@ -1721,8 +1742,20 @@ pair<Function *, Function *> mc2llvm::run() {
 
   debug() << "\n\nlifting assembly instructions to LLVM\n";
 
-  for (auto &[llvm_bb, mc_bb] : BBs)
-    liftBlock(llvm_bb, mc_bb, fallthroughBlocks);
+  // llc can emit dead code, at -O0 in particular. don't lift it: the
+  // dataflow analyses don't visit it, so a jump table dispatch there would
+  // be taken for an indirect tail call that the source doesn't have. if a
+  // block is wrongly skipped, reaching it makes verification fail
+  auto reachableMCBlocks = findReachableBlocks();
+  for (auto &[llvm_bb, mc_bb] : BBs) {
+    if (reachableMCBlocks.contains(mc_bb)) {
+      liftBlock(llvm_bb, mc_bb, fallthroughBlocks);
+    } else {
+      debug() << "not lifting unreachable block " << mc_bb->getName() << "\n";
+      LLVMBB = llvm_bb;
+      createUnmatchableCall();
+    }
+  }
 
   // Labels after a return can leave unreachable trailing blocks. Use the
   // lifted CFG: generic MC instruction metadata does not recognize every

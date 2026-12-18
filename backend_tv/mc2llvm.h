@@ -1173,6 +1173,8 @@ public:
   // the pieces of run() that lifting an inline asm block reuses
   void parseAssembly();
   std::vector<std::pair<llvm::BasicBlock *, MCBasicBlock *>> createBlocks();
+  void createUnmatchableCall();
+  std::set<const MCBasicBlock *> findReachableBlocks();
   void liftBlock(llvm::BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
                  std::set<llvm::BasicBlock *> &fallthroughBlocks);
   void createStackMem();
