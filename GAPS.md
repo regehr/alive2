@@ -171,8 +171,7 @@ suite; only AArch64 was tested.
 - **FP types:** `fp128` is rejected on both targets. Vectors of `bfloat` are
   rejected on RV64 unless the function has Zvfbfmin (through
   `"target-features"`): without it llc splits them into scalars.
-- **Vectors of pointers** are rejected on both targets, so `masked.gather` and
-  `masked.scatter` can't be verified (4.D).
+- **Vectors of pointers** are rejected on both targets (4.D).
 - **Stack arguments:** incoming stack arguments capped at 32 slots (256 bytes,
   `numStackSlots`).
 - **Target configuration:** only ELF psABI targets with 64-bit pointers are
@@ -215,7 +214,7 @@ attributes the source doesn't have (`pow` gets `memory(errnomem: write)`).
 Any call that llc creates and the source doesn't contain fails with "global
 symbol not found":
 
-- i128 division (`__divti3`)
+- i128 division (`__divti3`, `__udivti3`)
 - i128↔FP conversions (`__floattidf`, `__fixunssfti`, `__fixsfti`,
   `__floatuntidf`)
 - `frem` (`fmodf`)
@@ -233,7 +232,6 @@ trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
 - `__arm_get_current_vg` (39, SME)
 - `__emupac_autda` (10, emulated pointer authentication)
 - `__llvm_memset_element_unordered_atomic_1` (10)
-- `__udivti3`, `__fixunssfti`, `__fixsfti` (i128)
 - **Intrinsic declarations the source doesn't have** (70): when llc turns
   an intrinsic into a libcall, the lifter maps the call back to an
   intrinsic overload of its own choosing, which may not be the one in the
@@ -281,10 +279,8 @@ trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
   llc.
 - **Huge read-only globals:** a constant global that the target reads is
   rejected ("Unsupported constant") when any array in its lifted
-  initializer has more than 100 × 1024 elements, the limit in Alive2's type
-  translation (5.N). The lifter keeps `.zero`/`.space`/`.fill` as runs, so
-  writable globals of any size are fine: their initializers aren't
-  translated.
+  initializer is over Alive2's size limit (5.N). Writable globals of any
+  size are fine: their initializers aren't translated.
 - **`.set`, `.equ`, and `sym = value`**: using a symbol that one of these
   assigns is rejected.
 - **`.uleb128`, `.sleb128`, and `.org`** in a section that's loaded are
@@ -345,8 +341,8 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
   - RVV tuple types (`target("riscv.vector.tuple", …)`), which are what the
     segment load/store intrinsics use
 - **Half precision:** vector `half` arithmetic needs Zvfh, which RVA23U64
-  lacks, so without `+zvfh` it is rejected. `vfredusum`/`vfwredusum` and
-  `vfrsqrt7`/`vfrec7` aren't lifted at any width.
+  lacks, so without `+zvfh` it is rejected. `vfredusum`/`vfwredusum` aren't
+  lifted at any width.
 
 ## 2.C RVV modeling
 
@@ -392,7 +388,7 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 - `MOP.R`/`MOP.RR`/`C.MOP` (Zimop, Zcmop), and with them the Zicfiss
   shadow-stack and Zicfilp landing-pad sequences
 - RVV fault-only-first loads (`vleNff.v`, `vlsegNeNff.v`), `vfrec7.v`,
-  `vfrsqrt7.v`
+  `vfrsqrt7.v` (at any width)
 
 ### Beyond RVA23U64
 
@@ -412,7 +408,6 @@ Unsupported:
   CSR, which the linker builds; llc never emits them, and the table is not
   visible to backend-tv.
 - vendor extensions (XThead*, XSf*, XQci, XAndes, …)
-- `fp128`, which is rejected at the IR level.
 
 ## 2.E Tooling
 
@@ -450,8 +445,7 @@ No soundness holes known. False alarms:
 - **Vector arguments:** only 8- and 16-byte vectors. `<3 x i32>`, `<2 x i8>`
   and any `<N x i1>` are rejected, so `masked.load` with a mask argument fails.
 - **FP types:** vector arithmetic on `half` and `bfloat` is promoted to f32
-  lanes, and 4 lanes is usually too slow for the solver. 8-lane `half`
-  arithmetic and vector FMA/FDIV/FSQRT time out (5.G).
+  lanes, which is slow for the solver (5.G).
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
 - **Other platforms:** Darwin's ABI (packed stack args, caller-extended
@@ -462,13 +456,15 @@ No soundness holes known. False alarms:
 
 ### Hit by plain IR at `-mcpu=generic` (confirmed by probes)
 
-- `FMULX`, `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX`, scalar and vector
-- `LDNP`/`STNP` (non-temporal accesses)
+- `FMULX` (`neon.fmulx`), scalar and vector
+- `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX` (`neon.frecpe` etc.), scalar and
+  vector. `FRECPE`/`FRSQRTE` also come from `fdiv fast` with the
+  `"reciprocal-estimates"` function attribute
+- `LDNP`/`STNP` (non-temporal accesses, `!nontemporal`)
 - `XPACLRI` (`llvm.returnaddress`, and the `mcount` calls that
   EntryExitInstrumenter inserts)
-- scalar `FABD32`/`FABD64`, from `fabs(fsub a, b)`
-- `FRECPE`/`FRSQRTE` also come from `fdiv fast` with the
-  `"reciprocal-estimates"` function attribute
+- scalar `FABD32`/`FABD64`, from `fabs(fsub a, b)` or
+  `llvm.aarch64.sisd.fabd`
 - return-address signing from function attributes (no target feature); see
   PAC below
 - `ADRP`/`ADD :lo12:` of a code label ("global symbol not found"). PAuth-LR
@@ -527,25 +523,22 @@ is a lower bound: only the first unsupported instruction of a function is
 reported, and functions rejected before lifting (unsupported types, ABI)
 never get here.
 
-- Scalar FABD (plain IR: `fabs(fsub a, b)`; also `llvm.aarch64.sisd.fabd`),
-  19 functions:
+- Scalar FABD, 19 functions:
   `FABD32` (15), `FABD64` (4)
-- Non-temporal stores (plain IR: `!nontemporal`), 67 functions:
+- Non-temporal stores, 67 functions:
   `STNPDi` (25), `STNPQi` (7), `STNPSi` (11), `STNPWi` (24)
-- Return-address stripping (`llvm.returnaddress`, EntryExitInstrumenter
-  `mcount`), 50 functions:
+- Return-address stripping, 50 functions:
   `XPACLRI` (50)
 - Pointer authentication (function attributes, `+v8.3a`,
   `llvm.aarch64.hint`, inline asm), 12 functions:
   `AUTIA1716` (2), `PACIA1716` (1), `PACIBSPPC` (1), `RETAA` (1),
   `RETAB` (7)
-- `FMULX` (`neon.fmulx`), 39 functions:
+- `FMULX`, 39 functions:
   `FMULX32` (3), `FMULX64` (5), `FMULXv1i32_indexed` (5),
   `FMULXv1i64_indexed` (5), `FMULXv2f32` (2), `FMULXv2f64` (2),
   `FMULXv2i32_indexed` (5), `FMULXv2i64_indexed` (5), `FMULXv4f32` (2),
   `FMULXv4i32_indexed` (5)
-- Reciprocal estimate/step (`neon.frecpe` etc., `"reciprocal-estimates"`),
-  25 functions:
+- Reciprocal estimate/step, 25 functions:
   `FRECPEv1i32` (2), `FRECPEv1i64` (2), `FRECPEv2f32` (2),
   `FRECPEv2f64` (2), `FRECPEv4f32` (2), `FRECPSv2f32` (1),
   `FRECPSv2f64` (1), `FRECPSv4f32` (1), `FRECPXv1i32` (1),
@@ -628,26 +621,25 @@ The sections are in the order that unblocks the most.
   is always UB". Vectorized loops have a vector body, a remainder loop and
   runtime alias checks, so backend-tv needs a default unroll policy. In the
   2026-12-15 AArch64 run, 5,559 functions ended this way, 2,398 of them
-  from LoopVectorize tests (most have trip counts in the hundreds), and
-  15,239 more ended in SMT timeouts.
+  from LoopVectorize tests (most have trip counts in the hundreds).
 
 ## 4.B Aliasing facts are stripped (both targets)
 
-Since llc never sees the stripped facts, codegen that relies on
-them isn't exercised. The fix belongs in the Alive2 core (5.F).
+Codegen that relies on the facts backend-tv strips (1.C) isn't exercised. The
+fix belongs in the Alive2 core (5.F).
 
 ## 4.C RV64: Alive2 semantics for VP/EVL intrinsics
 
 The loop vectorizer's RISC-V output uses EVL tail folding. 26 of the 29 RV64
-kernels that vectorized end in "failed-to-prove" because the source
-contains VP/EVL intrinsics that Alive2 treats as unknown calls. The fix
-belongs in the Alive2 core (5.E).
+kernels that vectorized are blocked by this. The fix belongs in the Alive2
+core (5.E).
 
 ## 4.D Vectors of pointers (both targets)
 
-Gather and scatter kernels are rejected ("only vectors of integers, half,
-bfloat, float, and double are supported"). RV64 already lifts RVV indexed loads and
-stores; only the IR-side type check blocks them. See also 1.B.
+Gather and scatter kernels (`masked.gather`, `masked.scatter`) are rejected
+("only vectors of integers, half, bfloat, float, and double are supported").
+RV64 already lifts RVV indexed loads and stores; only the IR-side type check
+blocks them.
 
 ## 4.E Fast-math FP reductions (both targets)
 
@@ -658,8 +650,7 @@ depends on the order of evaluation. AArch64 has the same problem with
 
 ## 4.F Longer term
 
-- **Vector FP is expensive for the solver even outside loops:** small-vector
-  `fptosi`, `sqrt`, and `fma` time out on RV64 at 30 s (5.G).
+- Vector FP is expensive for the solver even outside loops (5.G).
 
 # Part 5: Changes to Alive2 Core
 
@@ -830,9 +821,8 @@ Alive2 treats these as unknown calls, so the loop vectorizer's EVL
 tail-folded loops, the usual shape of RVV loops, end in "failed-to-prove":
 
 - `experimental.get.vector.length`
-- `vp.load`, `vp.store`, `vp.merge`
-- `vp` arithmetic and reductions (seen: `vp.sdiv`, `vp.reduce.fadd`)
-- `experimental.vp.strided.load`, `experimental.vp.reverse`
+- the `vp.*` and `experimental.vp.*` intrinsics; 5.H ranks the most common.
+  Reductions such as `vp.reduce.fadd` are also affected
 
 `get.vector.length` is the tricky one. LangRef makes it nondeterministic:
 - 0 when `%cnt` is 0, otherwise at least
@@ -845,8 +835,8 @@ so would approve too much.
 
 ## 5.F `noalias` parameters and `!tbaa.struct` (4.B, 1.C)
 
-Alive2's IR translation rejects both, so backend-tv strips them from the
-source, and llc never sees the facts they carry. The `ParamAttrs::NoAlias`
+Alive2's IR translation rejects both, which is why backend-tv strips them
+from the source (1.C). The `ParamAttrs::NoAlias`
 flag exists but has no semantics for parameters. Giving it a meaning would
 let backend-tv keep the facts and check codegen that relies on them.
 
@@ -871,11 +861,135 @@ A cheaper encoding of FP operations, or of NaN propagation, would help most.
 These are lifted fine, but Alive2 treats them as unknown calls in the source,
 so the answer is always "failed-to-prove":
 
-- `masked.load`, `stepvector`
+- generic vector intrinsics: `stepvector`, and those in the table below
 - FP reductions (5.I)
 - target intrinsics (`llvm.riscv.*`, `llvm.aarch64.*`)
 - `returnaddress`, `frameaddress`, `stacksave`/`stackrestore`
-- libm calls such as `pow`
+- libm calls
+
+### Most common in the RV64 run
+
+Ranked from the 2026-12-21 RV64 run (`logs-rv64/`, 176,174 functions), in
+which 17,786 functions ended in "failed-to-prove" with at least one unknown
+call listed as an approximation. For 17,128 of them it was the only one.
+These are the top 40 of 347 intrinsics. Type overloads are merged, and so are
+RVV masked and unmasked forms.
+
+- **Blocked**: functions where the intrinsic is reported
+- **Sole**: those where it is the only blocker reported. For math
+  intrinsics this includes functions where the matching libcall (e.g.
+  `pow`) is also unknown, so both would need support.
+
+| # | Intrinsic | Blocked | Sole | Test files |
+|--:|---|--:|--:|--:|
+| 1 | `llvm.vp.merge` | 635 | 614 | 18 |
+| 2 | `llvm.riscv.vloxei` | 506 | 506 | 7 |
+| 3 | `llvm.riscv.vluxei` | 506 | 505 | 11 |
+| 4 | `llvm.riscv.vadd` | 483 | 267 | 17 |
+| 5 | `llvm.vp.load` | 311 | 268 | 21 |
+| 6 | `llvm.experimental.vp.strided.load` | 253 | 253 | 7 |
+| 7 | `llvm.riscv.vsoxei` | 224 | 224 | 4 |
+| 8 | `llvm.riscv.vsuxei` | 222 | 222 | 4 |
+| 9 | `llvm.type.test` (rejected, see 5.P) | 201 | 201 | 105 |
+| 10 | `llvm.masked.load` | 169 | 155 | 27 |
+| 11 | `llvm.vp.udiv` | 161 | 161 | 3 |
+| 12 | `llvm.riscv.vle` | 160 | 143 | 15 |
+| 13 | `llvm.vp.sdiv` | 159 | 159 | 3 |
+| 14 | `llvm.vp.srem` | 159 | 159 | 3 |
+| 15 | `llvm.vp.urem` | 159 | 159 | 3 |
+| 16 | `llvm.riscv.vsub` | 158 | 155 | 8 |
+| 17 | `llvm.riscv.vsetvli` | 157 | 121 | 10 |
+| 18 | `llvm.ldexp` | 156 | 138 | 15 |
+| 19 | `llvm.riscv.vrgather.vx` | 152 | 150 | 4 |
+| 20 | `llvm.vector.insert` | 145 | 136 | 12 |
+| 21 | `llvm.vector.extract` | 143 | 129 | 15 |
+| 22 | `llvm.riscv.vmerge` | 142 | 100 | 11 |
+| 23 | `llvm.experimental.vp.reverse` | 140 | 125 | 11 |
+| 24 | `llvm.riscv.vsll` | 139 | 136 | 7 |
+| 25 | `llvm.riscv.vlse` | 138 | 137 | 8 |
+| 26 | `llvm.riscv.vand` | 138 | 135 | 8 |
+| 27 | `llvm.riscv.vsadd` | 138 | 135 | 8 |
+| 28 | `llvm.riscv.vor` | 134 | 131 | 4 |
+| 29 | `llvm.riscv.vsaddu` | 134 | 131 | 4 |
+| 30 | `llvm.riscv.vxor` | 134 | 131 | 4 |
+| 31 | `llvm.riscv.vmsge` | 133 | 133 | 2 |
+| 32 | `llvm.riscv.vsra` | 132 | 129 | 3 |
+| 33 | `llvm.riscv.vsrl` | 132 | 129 | 3 |
+| 34 | `llvm.riscv.vmsgeu` | 131 | 131 | 1 |
+| 35 | `llvm.riscv.vror` | 131 | 128 | 2 |
+| 36 | `llvm.pow` | 131 | 82 | 21 |
+| 37 | `llvm.riscv.vrol` | 130 | 128 | 2 |
+| 38 | `llvm.riscv.vslideup` | 130 | 126 | 10 |
+| 39 | `llvm.riscv.vslidedown` | 127 | 123 | 7 |
+| 40 | `llvm.vp.store` | 125 | 118 | 12 |
+
+- 2,604 functions are blocked only by VP intrinsics (5.E).
+- `llvm.riscv.*` accounts for 12,182 functions, spread over 208 intrinsics.
+- Not in the table: 2,513 functions, almost all RVV segment loads, that are
+  rejected on calls using `riscv.vector.tuple` (2.B). They need that type as
+  well as the intrinsics.
+- The counts are upper bounds: Alive2 only lists approximations that affected
+  the counterexample it found, and a function may still time out or hit
+  another blocker once the intrinsic is modeled.
+
+### Most common in the AArch64 run
+
+Ranked from the 2026-12-21 AArch64 run (`logs-aarch64/`, 165,307 functions),
+in which 4,417 functions ended in "failed-to-prove" with at least one unknown
+call. Another 750 were rejected on an unsupported intrinsic. These are the top
+40 of 277 intrinsics; the columns are as in the RV64 table.
+
+| # | Intrinsic | Blocked | Sole | Test files |
+|--:|---|--:|--:|--:|
+| 1 | `llvm.type.test` (rejected) | 201 | 201 | 105 |
+| 2 | `llvm.ldexp` | 149 | 127 | 16 |
+| 3 | `llvm.aarch64.neon.smull` | 136 | 136 | 10 |
+| 4 | `llvm.pow` | 127 | 83 | 23 |
+| 5 | `llvm.aarch64.neon.umull` | 126 | 126 | 10 |
+| 6 | `llvm.aarch64.neon.sqdmull` | 102 | 49 | 7 |
+| 7 | `llvm.aarch64.neon.sabd` | 99 | 99 | 7 |
+| 8 | `llvm.aarch64.neon.uabd` | 78 | 77 | 7 |
+| 9 | `llvm.vector.partial.reduce.add` | 73 | 73 | 5 |
+| 10 | `llvm.aarch64.neon.sqadd` | 63 | 11 | 12 |
+| 11 | `llvm.experimental.constrained.frem` (rejected) | 57 | 57 | 14 |
+| 12 | `llvm.aarch64.neon.fcvtzs` | 57 | 24 | 5 |
+| 13 | `llvm.experimental.noalias.scope.decl` (rejected) | 56 | 56 | 20 |
+| 14 | `llvm.aarch64.neon.sqsub` | 56 | 10 | 9 |
+| 15 | `llvm.aarch64.neon.sqrdmulh` | 52 | 18 | 4 |
+| 16 | `llvm.aarch64.neon.srshl` | 47 | 35 | 2 |
+| 17 | `llvm.convert.from.arbitrary.fp` (rejected) | 44 | 44 | 2 |
+| 18 | `llvm.vector.reduce.fadd` | 44 | 44 | 12 |
+| 19 | `llvm.aarch64.neon.urshl` | 44 | 32 | 3 |
+| 20 | `llvm.masked.load` | 44 | 31 | 15 |
+| 21 | `llvm.type.checked.load` (rejected) | 41 | 41 | 29 |
+| 22 | `llvm.vector.extract` | 39 | 39 | 6 |
+| 23 | `llvm.aarch64.neon.st2` | 39 | 34 | 7 |
+| 24 | `llvm.experimental.convergence.entry` (rejected) | 38 | 38 | 21 |
+| 25 | `llvm.experimental.memset.pattern` | 37 | 37 | 9 |
+| 26 | `llvm.cos` | 37 | 31 | 16 |
+| 27 | `llvm.aarch64.neon.sshl` | 35 | 34 | 2 |
+| 28 | `llvm.launder.invariant.group` | 34 | 34 | 16 |
+| 29 | `llvm.powi` | 33 | 31 | 7 |
+| 30 | `llvm.aarch64.neon.st2lane` | 32 | 32 | 4 |
+| 31 | `llvm.aarch64.neon.st3` | 32 | 30 | 4 |
+| 32 | `llvm.aarch64.neon.st4` | 32 | 30 | 5 |
+| 33 | `llvm.aarch64.neon.st3lane` | 30 | 30 | 3 |
+| 34 | `llvm.aarch64.neon.st4lane` | 30 | 30 | 3 |
+| 35 | `llvm.assume` with operand bundles (rejected) | 30 | 30 | 11 |
+| 36 | `llvm.vector.shuffle` | 29 | 29 | 3 |
+| 37 | `llvm.masked.store` | 29 | 17 | 11 |
+| 38 | `llvm.experimental.widenable.condition` | 28 | 28 | 6 |
+| 39 | `llvm.aarch64.neon.srhadd` | 27 | 27 | 5 |
+| 40 | `llvm.exp10` | 27 | 27 | 3 |
+
+- `llvm.aarch64.*` accounts for 2,210 functions, spread over 140 intrinsics.
+  `smull`, `umull`, `sabd` and `uabd` block about 440 of them, nearly always
+  as the only blocker, and need only simple integer semantics.
+- 1,187 of the 4,417 are blocked only by library calls (`strnlen`, `wcslen`,
+  `memchr`, ...), not intrinsics.
+- 11,022 functions are rejected earlier for scalable vectors, so the
+  intrinsics they need aren't counted.
+- As for RV64, the counts are upper bounds.
 
 ## 5.I FP reductions (4.E, 1.D)
 
@@ -885,14 +999,13 @@ that llc lowers to `faddp` always end in "failed-to-prove".
 
 - Ordered reductions need only the sequential semantics.
 - With `reassoc`, they need semantics that allow any order of association.
-  Until then backend-tv rejects them on RV64.
 
 ## 5.J FP exceptions (1.F)
 
-Neither side models FP exception flags or traps, so backend-tv rejects
-constrained intrinsics with `fpexcept.strict` or `fpexcept.maytrap`.
-Modeling exceptions would let it accept them, and would catch miscompiles
-that change only which exceptions are raised.
+Neither side models FP exception flags or traps. Modeling them would let
+backend-tv accept the constrained intrinsics it now rejects for this reason
+(1.F), and would catch miscompiles that change only which exceptions are
+raised.
 
 ## 5.K `sret` on the source function (1.B)
 
