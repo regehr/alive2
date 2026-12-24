@@ -759,8 +759,10 @@ void State::copyUBFromBB(
       auto I = ranges::find_if(tgt_data, [&](const auto &p) {
         return is_eq(p.second.path <=> src_data.path);
       });
-      auto &tgt_analysis = I == tgt_data.end() ? analysis : I->second.analysis;
-      if (!tgt_analysis.ranges_fn_calls.isLargerThanInclReads(
+      bool no_match = I == tgt_data.end();
+      auto &tgt_analysis = no_match ? analysis : I->second.analysis;
+      if ((no_match && !config::tgt_is_asm) ||
+          !tgt_analysis.ranges_fn_calls.isLargerThanInclReads(
             src_data.analysis.ranges_fn_calls)) {
         all_paths_ok = false;
         break;
