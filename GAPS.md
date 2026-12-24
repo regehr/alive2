@@ -154,7 +154,7 @@ suite; only AArch64 was tested.
    ("Target's return value is more undefined"). In other cases it adds
    `noalias` to the return value and replaces arguments of recursive calls
    with `undef`. In the run this accounts for about 35 false alarms
-   (TailCallElim, MergeFunc, SCCP and Inline tests) and for two of the
+   (TailCallElim, MergeFunc, SCCP and Inline tests) and for one of the
    Alive2 crashes in 5.O. Facts inferred this way could in principle also
    hide a bug. The fix is to keep the target optimizer from seeing the
    lifted function as a definition of the callee, for example by renaming
@@ -821,8 +821,8 @@ Alive2 treats these as unknown calls, so the loop vectorizer's EVL
 tail-folded loops, the usual shape of RVV loops, end in "failed-to-prove":
 
 - `experimental.get.vector.length`
-- the `vp.*` and `experimental.vp.*` intrinsics; 5.H ranks the most common.
-  Reductions such as `vp.reduce.fadd` are also affected
+- the `vp.*` and `experimental.vp.*` intrinsics, except `vp.merge`; 5.H ranks
+  the most common. Reductions such as `vp.reduce.fadd` are also affected
 
 `get.vector.length` is the tricky one. LangRef makes it nondeterministic:
 - 0 when `%cnt` is 0, otherwise at least
@@ -863,7 +863,7 @@ so the answer is always "failed-to-prove":
 
 - generic vector intrinsics: `stepvector`, and those in the table below
 - FP reductions (5.I)
-- target intrinsics (`llvm.riscv.*`, `llvm.aarch64.*`)
+- target intrinsics (`llvm.riscv.*` except `orc.b`, `llvm.aarch64.*`)
 - `returnaddress`, `frameaddress`, `stacksave`/`stackrestore`
 - libm calls
 
@@ -872,8 +872,8 @@ so the answer is always "failed-to-prove":
 Ranked from the 2026-12-21 RV64 run (`logs-rv64/`, 176,174 functions), in
 which 17,786 functions ended in "failed-to-prove" with at least one unknown
 call listed as an approximation. For 17,128 of them it was the only one.
-These are the top 40 of 347 intrinsics. Type overloads are merged, and so are
-RVV masked and unmasked forms.
+These are the most common ones still unmodeled. Type overloads are merged,
+and so are RVV masked and unmasked forms.
 
 - **Blocked**: functions where the intrinsic is reported
 - **Sole**: those where it is the only blocker reported. For math
@@ -882,48 +882,47 @@ RVV masked and unmasked forms.
 
 | # | Intrinsic | Blocked | Sole | Test files |
 |--:|---|--:|--:|--:|
-| 1 | `llvm.vp.merge` | 635 | 614 | 18 |
-| 2 | `llvm.riscv.vloxei` | 506 | 506 | 7 |
-| 3 | `llvm.riscv.vluxei` | 506 | 505 | 11 |
-| 4 | `llvm.riscv.vadd` | 483 | 267 | 17 |
-| 5 | `llvm.vp.load` | 311 | 268 | 21 |
-| 6 | `llvm.experimental.vp.strided.load` | 253 | 253 | 7 |
-| 7 | `llvm.riscv.vsoxei` | 224 | 224 | 4 |
-| 8 | `llvm.riscv.vsuxei` | 222 | 222 | 4 |
-| 9 | `llvm.type.test` (rejected, see 5.P) | 201 | 201 | 105 |
-| 10 | `llvm.masked.load` | 169 | 155 | 27 |
-| 11 | `llvm.vp.udiv` | 161 | 161 | 3 |
-| 12 | `llvm.riscv.vle` | 160 | 143 | 15 |
-| 13 | `llvm.vp.sdiv` | 159 | 159 | 3 |
-| 14 | `llvm.vp.srem` | 159 | 159 | 3 |
-| 15 | `llvm.vp.urem` | 159 | 159 | 3 |
-| 16 | `llvm.riscv.vsub` | 158 | 155 | 8 |
-| 17 | `llvm.riscv.vsetvli` | 157 | 121 | 10 |
-| 18 | `llvm.ldexp` | 156 | 138 | 15 |
-| 19 | `llvm.riscv.vrgather.vx` | 152 | 150 | 4 |
-| 20 | `llvm.vector.insert` | 145 | 136 | 12 |
-| 21 | `llvm.vector.extract` | 143 | 129 | 15 |
-| 22 | `llvm.riscv.vmerge` | 142 | 100 | 11 |
-| 23 | `llvm.experimental.vp.reverse` | 140 | 125 | 11 |
-| 24 | `llvm.riscv.vsll` | 139 | 136 | 7 |
-| 25 | `llvm.riscv.vlse` | 138 | 137 | 8 |
-| 26 | `llvm.riscv.vand` | 138 | 135 | 8 |
-| 27 | `llvm.riscv.vsadd` | 138 | 135 | 8 |
-| 28 | `llvm.riscv.vor` | 134 | 131 | 4 |
-| 29 | `llvm.riscv.vsaddu` | 134 | 131 | 4 |
-| 30 | `llvm.riscv.vxor` | 134 | 131 | 4 |
-| 31 | `llvm.riscv.vmsge` | 133 | 133 | 2 |
-| 32 | `llvm.riscv.vsra` | 132 | 129 | 3 |
-| 33 | `llvm.riscv.vsrl` | 132 | 129 | 3 |
-| 34 | `llvm.riscv.vmsgeu` | 131 | 131 | 1 |
-| 35 | `llvm.riscv.vror` | 131 | 128 | 2 |
-| 36 | `llvm.pow` | 131 | 82 | 21 |
-| 37 | `llvm.riscv.vrol` | 130 | 128 | 2 |
-| 38 | `llvm.riscv.vslideup` | 130 | 126 | 10 |
-| 39 | `llvm.riscv.vslidedown` | 127 | 123 | 7 |
-| 40 | `llvm.vp.store` | 125 | 118 | 12 |
+| 1 | `llvm.riscv.vloxei` | 506 | 506 | 7 |
+| 2 | `llvm.riscv.vluxei` | 506 | 505 | 11 |
+| 3 | `llvm.riscv.vadd` | 483 | 267 | 17 |
+| 4 | `llvm.vp.load` | 311 | 268 | 21 |
+| 5 | `llvm.experimental.vp.strided.load` | 253 | 253 | 7 |
+| 6 | `llvm.riscv.vsoxei` | 224 | 224 | 4 |
+| 7 | `llvm.riscv.vsuxei` | 222 | 222 | 4 |
+| 8 | `llvm.type.test` (rejected, see 5.P) | 201 | 201 | 105 |
+| 9 | `llvm.masked.load` | 169 | 155 | 27 |
+| 10 | `llvm.vp.udiv` | 161 | 161 | 3 |
+| 11 | `llvm.riscv.vle` | 160 | 143 | 15 |
+| 12 | `llvm.vp.sdiv` | 159 | 159 | 3 |
+| 13 | `llvm.vp.srem` | 159 | 159 | 3 |
+| 14 | `llvm.vp.urem` | 159 | 159 | 3 |
+| 15 | `llvm.riscv.vsub` | 158 | 155 | 8 |
+| 16 | `llvm.riscv.vsetvli` | 157 | 121 | 10 |
+| 17 | `llvm.ldexp` | 156 | 138 | 15 |
+| 18 | `llvm.riscv.vrgather.vx` | 152 | 150 | 4 |
+| 19 | `llvm.vector.insert` | 145 | 136 | 12 |
+| 20 | `llvm.vector.extract` | 143 | 129 | 15 |
+| 21 | `llvm.riscv.vmerge` | 142 | 100 | 11 |
+| 22 | `llvm.experimental.vp.reverse` | 140 | 125 | 11 |
+| 23 | `llvm.riscv.vsll` | 139 | 136 | 7 |
+| 24 | `llvm.riscv.vlse` | 138 | 137 | 8 |
+| 25 | `llvm.riscv.vand` | 138 | 135 | 8 |
+| 26 | `llvm.riscv.vsadd` | 138 | 135 | 8 |
+| 27 | `llvm.riscv.vor` | 134 | 131 | 4 |
+| 28 | `llvm.riscv.vsaddu` | 134 | 131 | 4 |
+| 29 | `llvm.riscv.vxor` | 134 | 131 | 4 |
+| 30 | `llvm.riscv.vmsge` | 133 | 133 | 2 |
+| 31 | `llvm.riscv.vsra` | 132 | 129 | 3 |
+| 32 | `llvm.riscv.vsrl` | 132 | 129 | 3 |
+| 33 | `llvm.riscv.vmsgeu` | 131 | 131 | 1 |
+| 34 | `llvm.riscv.vror` | 131 | 128 | 2 |
+| 35 | `llvm.pow` | 131 | 82 | 21 |
+| 36 | `llvm.riscv.vrol` | 130 | 128 | 2 |
+| 37 | `llvm.riscv.vslideup` | 130 | 126 | 10 |
+| 38 | `llvm.riscv.vslidedown` | 127 | 123 | 7 |
+| 39 | `llvm.vp.store` | 125 | 118 | 12 |
 
-- 2,604 functions are blocked only by VP intrinsics (5.E).
+- 1,990 functions are blocked only by VP intrinsics (5.E).
 - `llvm.riscv.*` accounts for 12,182 functions, spread over 208 intrinsics.
 - Not in the table: 2,513 functions, almost all RVV segment loads, that are
   rejected on calls using `riscv.vector.tuple` (2.B). They need that type as
@@ -1051,11 +1050,6 @@ plain `build/alive-tv <file>`.
   `Transforms/DeadStoreElimination/zeroed-missing.ll`), and the crash in
   `InstCombine/malloc-free-mismatched.ll:no_family` and
   `malloc-free.ll:indirect_alloc_cmp`.
-- **Source and target call the same function, but only the source's call
-  has `memory(none)`** (`alive2-crash-call-memory-attr-mismatch.ll`):
-  `std::vector::operator[]` out of range in `Memory::setState`, called from
-  `State::addFnCall`. backend-tv reaches it through 1.A item 9 (e.g.
-  `TailCallElim/accum_recursion.ll:test3_fib`).
 - **Only the target's calls return `noalias`**
   (`alive2-crash-call-noalias-mismatch.ll`). With two calls,
   `FunctionExpr::add` fails its assertion (`smt/exprs.cpp:249`) in
