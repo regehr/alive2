@@ -10,15 +10,18 @@
 #include "util/version.h"
 
 #include "Target/RISCV/RISCVSubtarget.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/CodeGen/CommandFlags.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_os_ostream.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/Transforms/Utils/Local.h"
 
 #include <fstream>
 #include <iostream>
@@ -133,9 +136,9 @@ llvm::cl::opt<bool> save_lifted_ir(
 
 llvm::cl::opt<bool> test_replace_ptrtoint(
     "test-replace-ptrtoint",
-    llvm::cl::desc("Test the rewrite of ptr-int round trips into a single "
-                   "GEP, which is always applied to the lifted code, by "
-                   "running it on the source (default=false)"),
+    llvm::cl::desc("Test the rewrite of ptr-int round trips into pointer "
+                   "arithmetic, which is always applied to the lifted "
+                   "code, by running it on the source (default=false)"),
     llvm::cl::init(false), llvm::cl::cat(alive_cmdargs));
 
 llvm::cl::opt<string> opt_asm_input(
@@ -191,66 +194,209 @@ llvm::ExitOnError ExitOnErr;
 // models; set up in main()
 unique_ptr<llvm::TargetMachine> TM;
 
-// Given an intToPtr instruction, checks for a round trip
-// from a ptrToInt instruction, then replaces with a single GEP instruction.
-bool tryReplaceRoundTrip(llvm::IntToPtrInst *intToPtr) {
-  assert(intToPtr);
+// Alive2 is much slower when a function contains ptrtoint and inttoptr, and
+// lifted code is full of address arithmetic that goes through integers. This
+// class rewrites an inttoptr whose operand is computed from a ptrtoint, using
+// only operations that have a pointer equivalent, to compute the pointer
+// directly:
+//
+//   ptrtoint p              ->  p
+//   add x, y                ->  gep i8, x', y
+//   or disjoint x, y        ->  gep i8, x', y
+//   sub x, y                ->  gep i8, x', (0 - y)
+//   and x, -(2^k)           ->  ptrmask x', -(2^k)
+//   select c, x, y          ->  select c, x', y'
+//   phi x, y, ...           ->  phi x', y', ...
+//
+// where x' is the pointer equivalent of x.
+//
+// This is NOT sound for LLVM IR in general: the inttoptr may be based on any
+// exposed pointer, but the new pointer is only based on p. It is for lifted
+// code, where:
+//
+// - The target is checked in asm mode, in which an out-of-bounds pointer
+//   accesses whatever block is at its address, as a physical one does.
+//
+// - Parameters aren't captures(none), which makes ptrtoint UB in Alive2;
+//   mc2llvm::fixupOptimizedTgt() removes it.
+//
+// - Any nuw, nsw, or disjoint is right. We drop them, and so would hide the
+//   poison from a wrong one. The lifter doesn't create these, LLVM's
+//   optimizer adds them where it can prove them.
+//
+// An integer load feeding an inttoptr must not be turned into a pointer load,
+// even in asm mode: the loaded bytes may come from more than one pointer, and
+// Alive2's pointer load then returns the wrong address.
+class RoundTripRewriter {
+  using Value = llvm::Value;
+  using Instruction = llvm::Instruction;
 
-  // we only understand add instructions in this context
-  auto *op_inst = dyn_cast<llvm::Instruction>(intToPtr->getOperand(0));
-  if (!op_inst || op_inst->getOpcode() != llvm::Instruction::Add)
-    return false;
+  llvm::Function &fn;
+  const llvm::DataLayout &DL;
+  // integers that might have a pointer equivalent; once solve() is done, the
+  // ones that do
+  llvm::SmallSetVector<Value *, 16> candidates;
+  // a pointer may itself come from an inttoptr that we replace later on
+  llvm::DenseMap<std::pair<Value *, llvm::Type *>, llvm::WeakTrackingVH>
+      pointers;
 
-  // keep track of (ptr + int) vs (int + ptr)
-  bool ptrOnLeft = true;
-  auto *ptrToInt = dyn_cast<llvm::PtrToIntInst>(op_inst->getOperand(0));
-
-  if (!ptrToInt) {
-    ptrOnLeft = false;
-    ptrToInt = dyn_cast<llvm::PtrToIntInst>(op_inst->getOperand(1));
+  // the pointer that v is the full address of, if it's a ptrtoint
+  Value *getBase(Value *v, llvm::Type *ptrTy) {
+    // a narrower ptrtoint truncates the pointer, which its pointer equivalent
+    // would not. these may be vectors, so compare element widths
+    auto *cast = dyn_cast<llvm::PtrToIntOperator>(v);
+    if (!cast || cast->getPointerOperand()->getType() != ptrTy ||
+        cast->getType()->getScalarSizeInBits() !=
+            DL.getPointerTypeSizeInBits(ptrTy))
+      return nullptr;
+    return cast->getPointerOperand();
   }
 
-  if (!ptrToInt)
-    return false;
+  static bool isAdd(Instruction *i) {
+    if (auto *orInst = dyn_cast<llvm::PossiblyDisjointInst>(i))
+      return orInst->isDisjoint();
+    return i->getOpcode() == Instruction::Add;
+  }
 
-  // a narrower ptrtoint truncates the pointer, and the GEP would not, which
-  // would make the result more defined than the round trip it replaces.
-  // the round trip may be on vectors, so compare element widths
-  auto &DL = intToPtr->getModule()->getDataLayout();
-  if (ptrToInt->getType()->getScalarSizeInBits() !=
-      DL.getPointerSizeInBits(ptrToInt->getPointerAddressSpace()))
-    return false;
+  static bool isAlignDown(Instruction *i) {
+    const llvm::APInt *mask;
+    return i->getOpcode() == Instruction::And &&
+           llvm::PatternMatch::match(i->getOperand(1),
+                                     llvm::PatternMatch::m_APInt(mask)) &&
+           mask->isNegatedPowerOf2();
+  }
 
-  llvm::IRBuilder<> B(intToPtr);
+  // the operands that could supply the pointer
+  static llvm::SmallVector<Value *, 4> pointerOperands(Instruction *i) {
+    if (isAdd(i))
+      return {i->getOperand(0), i->getOperand(1)};
+    if (i->getOpcode() == Instruction::Sub || isAlignDown(i))
+      return {i->getOperand(0)};
+    if (auto *sel = dyn_cast<llvm::SelectInst>(i))
+      return {sel->getTrueValue(), sel->getFalseValue()};
+    if (auto *phi = dyn_cast<llvm::PHINode>(i))
+      return llvm::SmallVector<Value *, 4>(phi->incoming_values());
+    return {};
+  }
 
-  llvm::Value *gep = B.CreateGEP(B.getInt8Ty(), ptrToInt->getOperand(0),
-                                 {op_inst->getOperand(ptrOnLeft ? 1 : 0)}, "");
+  // which operand of an add is the pointer? either works, since in asm mode
+  // only the address matters, but Alive2 is faster if we guess right, and an
+  // operand that's directly a ptrtoint is the better guess
+  Value *addBase(Instruction *i, llvm::Type *ptrTy) {
+    auto *x = i->getOperand(0), *y = i->getOperand(1);
+    if (!candidates.contains(x) ||
+        (candidates.contains(y) && !getBase(x, ptrTy) && getBase(y, ptrTy)))
+      return y;
+    return x;
+  }
 
-  intToPtr->replaceAllUsesWith(gep);
-  intToPtr->eraseFromParent();
-  // the add and the ptrtoint may have other users; in lifted code, a
-  // single ptrtoint of the stack pointer typically feeds every
-  // SP-relative address. remove them only once they're dead
-  if (op_inst->use_empty())
-    op_inst->eraseFromParent();
-  if (ptrToInt->use_empty())
-    ptrToInt->eraseFromParent();
+  // finds the integers that v is computed from that have a pointer equivalent
+  void solve(Value *root, llvm::Type *ptrTy) {
+    candidates.clear();
+    candidates.insert(root);
+    for (unsigned n = 0; n < candidates.size(); ++n)
+      if (auto *i = dyn_cast<Instruction>(candidates[n]);
+          i && !getBase(i, ptrTy))
+        for (auto *op : pointerOperands(i))
+          candidates.insert(op);
 
-  return true;
-}
+    // start by assuming that they all do, since phis can be cyclic, and
+    // remove the ones that don't until nothing changes
+    auto isBad = [&](Value *v) {
+      if (getBase(v, ptrTy))
+        return false;
+      auto *i = dyn_cast<Instruction>(v);
+      if (!i)
+        return true;
+      auto ops = pointerOperands(i);
+      auto good = [&](Value *op) { return candidates.contains(op); };
+      return ops.empty() ||
+             !(isAdd(i) ? llvm::any_of(ops, good) : llvm::all_of(ops, good));
+    };
+    while (candidates.remove_if(isBad))
+      ;
+  }
 
-// find and collapse sequences of the form ptrToInt, add, intToPtr
-// into a single GEP instruction. Possible performance benefits.
-void tryReplacePtrtoInt(llvm::Function *fn) {
-  // collect first: the rewrite can erase the add and ptrtoint feeding an
-  // inttoptr, and those aren't guaranteed to precede it in layout order
-  llvm::SmallVector<llvm::IntToPtrInst *> intToPtrs;
-  for (auto &Inst : instructions(*fn))
-    if (auto *intToPtr = dyn_cast<llvm::IntToPtrInst>(&Inst))
-      intToPtrs.push_back(intToPtr);
-  for (auto *intToPtr : intToPtrs)
-    tryReplaceRoundTrip(intToPtr);
-}
+  // the pointer equivalent of v, which goes next to v, so that it's available
+  // wherever v is
+  Value *getPointer(Value *v, llvm::Type *ptrTy) {
+    if (auto it = pointers.find({v, ptrTy}); it != pointers.end())
+      return it->second;
+    if (auto *base = getBase(v, ptrTy))
+      return base;
+
+    auto *i = cast<Instruction>(v);
+    if (auto *phi = dyn_cast<llvm::PHINode>(i)) {
+      auto *newPhi = llvm::PHINode::Create(ptrTy, phi->getNumIncomingValues(),
+                                           "", phi->getIterator());
+      // before visiting the operands, which can depend on this phi
+      pointers[{v, ptrTy}] = newPhi;
+      for (unsigned n = 0; n < phi->getNumIncomingValues(); ++n)
+        newPhi->addIncoming(getPointer(phi->getIncomingValue(n), ptrTy),
+                            phi->getIncomingBlock(n));
+      return newPhi;
+    }
+
+    llvm::IRBuilder<> B(i);
+    Value *result;
+    if (isAdd(i)) {
+      auto *base = addBase(i, ptrTy);
+      auto *offset = i->getOperand(base == i->getOperand(0) ? 1 : 0);
+      result = B.CreateGEP(B.getInt8Ty(), getPointer(base, ptrTy), offset);
+    } else if (i->getOpcode() == Instruction::Sub) {
+      auto *base = getPointer(i->getOperand(0), ptrTy);
+      result = B.CreateGEP(B.getInt8Ty(), base, B.CreateNeg(i->getOperand(1)));
+    } else if (auto *sel = dyn_cast<llvm::SelectInst>(i)) {
+      auto *x = getPointer(sel->getTrueValue(), ptrTy);
+      auto *y = getPointer(sel->getFalseValue(), ptrTy);
+      result = B.CreateSelect(sel->getCondition(), x, y);
+    } else {
+      assert(isAlignDown(i));
+      auto *base = getPointer(i->getOperand(0), ptrTy);
+      result =
+          B.CreateIntrinsic(llvm::Intrinsic::ptrmask, {ptrTy, i->getType()},
+                            {base, i->getOperand(1)});
+    }
+    pointers[{v, ptrTy}] = result;
+    return result;
+  }
+
+public:
+  RoundTripRewriter(llvm::Function &fn)
+      : fn(fn), DL(fn.getParent()->getDataLayout()) {}
+
+  void run() {
+    // collect these first, since the rewrite adds and removes instructions
+    llvm::SmallVector<llvm::IntToPtrInst *> casts;
+    for (auto &i : instructions(fn))
+      if (auto *cast = dyn_cast<llvm::IntToPtrInst>(&i))
+        casts.push_back(cast);
+
+    // integers that may be dead when we're done. they can have other users;
+    // in lifted code, a single ptrtoint of the stack pointer typically feeds
+    // every SP-relative address
+    llvm::SmallVector<llvm::WeakTrackingVH> maybeDead;
+    for (auto *cast : casts) {
+      auto *addr = cast->getOperand(0);
+      auto *ptrTy = cast->getType();
+      solve(addr, ptrTy);
+      if (!candidates.contains(addr))
+        continue;
+      cast->replaceAllUsesWith(getPointer(addr, ptrTy));
+      cast->eraseFromParent();
+      maybeDead.push_back(addr);
+      for (auto *v : candidates)
+        if (isa<llvm::PHINode>(v))
+          maybeDead.push_back(v);
+    }
+
+    // the phis first: one in a loop keeps itself alive
+    for (auto &v : maybeDead)
+      if (auto *phi = dyn_cast_or_null<llvm::PHINode>(v))
+        llvm::RecursivelyDeleteDeadPHINode(phi);
+    llvm::RecursivelyDeleteTriviallyDeadInstructionsPermissive(maybeDead);
+  }
+};
 
 void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
           llvm::TargetLibraryInfoWrapperPass &TLI) {
@@ -536,7 +682,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
 
   if (test_replace_ptrtoint) {
     llvm::raw_os_ostream streamWrapper(*out);
-    tryReplacePtrtoInt(srcFn);
+    RoundTripRewriter(*srcFn).run();
     srcFn->print(streamWrapper);
     streamWrapper.flush();
     exit(0);
@@ -579,7 +725,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
                        out, *TM, frameBytes,
                        /*handwrittenAsm=*/opt_asm_input != "");
 
-  tryReplacePtrtoInt(F2);
+  RoundTripRewriter(*F2).run();
 
   // after every change to the lifted code, so that this is what gets verified
   if (save_lifted_ir) {
