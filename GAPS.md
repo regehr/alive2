@@ -1182,3 +1182,51 @@ Until this is fixed, backend-tv can't replace an `i64` load that feeds an
 nearly all of the `inttoptr` instructions (not counting constant expressions)
 still left in the lifted code for our tests. Loading a `ptr` is also one of
 the possible fixes for 1.A item 6.
+
+## 5.R `ptrmask` that aligns a local pointer more strictly than its block loses memory accesses
+
+False alarms and, in asm mode, false approvals. When a `ptrmask` rounds a
+pointer into an alloca down to a larger alignment than the alloca has, stores
+through the result are lost, and loads through it don't see what's in the
+alloca. This isn't 5.Q: no pointers are loaded or stored here.
+
+`Memory::mayalias` in `ir/memory.cpp` rules out a local block that is less
+aligned than the access, unless the block's address has been observed.
+`PtrMask::toSMT` uses the block's address but doesn't mark it as observed.
+Alive2 also infers the access's alignment from the mask, so this happens
+even if the load and store are only `align 1`. A likely fix (not tried) is
+for `ptrmask` to mark the address as observed, as `ptrtoint` does.
+
+This target returns `%x` and not 0, but
+`build/alive-tv --tgt-is-asm ptrmask-false-approval.ll` says it's correct:
+
+```llvm
+define i8 @src(i8 %x) {
+  ret i8 0
+}
+
+define i8 @tgt(i8 %x) {
+  %s = alloca [64 x i8], align 16
+  %p = getelementptr i8, ptr %s, i64 32
+  %m = call ptr @llvm.ptrmask.p0.i64(ptr %p, i64 -32)
+  store i8 %x, ptr %m
+  %r = load i8, ptr %m
+  ret i8 %r
+}
+```
+
+If the source returns `%x` instead (`ptrmask-false-alarm.ll`), the target is
+correct but is rejected with "Value mismatch". Without `--tgt-is-asm`, both
+are rejected with "Target is more poisonous than source", which is a false
+alarm for the second one. The correct version verifies if the alloca is
+`align 32`, if the mask is -16, or if the masking is done with
+`ptrtoint`/`and`/`inttoptr`.
+
+backend-tv has been affected since `RoundTripRewriter` started turning
+`and x, -(2^k)` into `ptrmask`, since lifted code that realigns SP masks a
+pointer into the 16-byte aligned stack. In the 2026-12-25 RV64 sweep,
+`buildvec_v8f64` and `buildvec_v16f64` in `rvv/fixed-vectors-fp-buildvec.ll`
+and `extract_any_extend_vector_inreg_v16i64` in
+`rvv/fixed-vectors-shuffle-exact-vlen.ll` went from correct to incorrect. The
+tests that verify with a `ptrmask` in the lifted code, such as the `caller*`
+tests in `stack-realignment.ll`, need to be rerun once this is fixed.
