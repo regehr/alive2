@@ -751,9 +751,9 @@ Value *riscv2llvm::createVIntOp(VIntOp op, Value *a, Value *b) {
   // quotient of division by zero is all ones and the remainder is the
   // dividend; on signed overflow (INT_MIN / -1) the quotient is INT_MIN
   // and the remainder is 0. LLVM's divides are UB in exactly these lanes,
-  // so their divisor is replaced by 1 there. dividing by 1 already gives
-  // the right overflow results, and the divide-by-zero lanes are fixed up
-  // afterwards
+  // so their divisor is replaced by a safe one there. for the signed ops
+  // that is 1, which already gives the right overflow results. the
+  // divide-by-zero lanes are fixed up afterwards
   case VIntOp::DivU:
   case VIntOp::Div:
   case VIntOp::RemU:
@@ -771,7 +771,12 @@ Value *riscv2llvm::createVIntOp(VIntOp op, Value *a, Value *b) {
           createICmp(ICmpInst::ICMP_EQ, b, getAllOnesConst(vecTy));
       unsafe = createOr(byZero, createAnd(isMin, isMinusOne));
     }
-    auto safeB = createSelect(unsafe, ConstantInt::get(vecTy, 1), b);
+    // any nonzero divisor works for the unsigned ops. don't use 1:
+    // InstCombine turns that select into umax(b, 1), and then the solver
+    // times out when elements are wider than 8 bits
+    Value *safe = isSigned ? static_cast<Value *>(ConstantInt::get(vecTy, 1))
+                           : getAllOnesConst(vecTy);
+    auto safeB = createSelect(unsafe, safe, b);
     Value *res;
     if (op == VIntOp::DivU)
       res = createUDiv(a, safeB);

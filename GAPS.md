@@ -821,8 +821,9 @@ Alive2 treats these as unknown calls, so the loop vectorizer's EVL
 tail-folded loops, the usual shape of RVV loops, end in "failed-to-prove":
 
 - `experimental.get.vector.length`
-- the `vp.*` and `experimental.vp.*` intrinsics, except `vp.merge`; 5.H ranks
-  the most common. Reductions such as `vp.reduce.fadd` are also affected
+- the `vp.*` and `experimental.vp.*` intrinsics, except `vp.merge` and
+  `vp.{s,u}{div,rem}`; 5.H ranks the most common. Reductions such as
+  `vp.reduce.fadd` are also affected
 
 `get.vector.length` is the tricky one. LangRef makes it nondeterministic:
 - 0 when `%cnt` is 0, otherwise at least
@@ -891,38 +892,36 @@ and so are RVV masked and unmasked forms.
 | 7 | `llvm.riscv.vsuxei` | 222 | 222 | 4 |
 | 8 | `llvm.type.test` (rejected, see 5.P) | 201 | 201 | 105 |
 | 9 | `llvm.masked.load` | 169 | 155 | 27 |
-| 10 | `llvm.vp.udiv` | 161 | 161 | 3 |
-| 11 | `llvm.riscv.vle` | 160 | 143 | 15 |
-| 12 | `llvm.vp.sdiv` | 159 | 159 | 3 |
-| 13 | `llvm.vp.srem` | 159 | 159 | 3 |
-| 14 | `llvm.vp.urem` | 159 | 159 | 3 |
-| 15 | `llvm.riscv.vsub` | 158 | 155 | 8 |
-| 16 | `llvm.riscv.vsetvli` | 157 | 121 | 10 |
-| 17 | `llvm.ldexp` | 156 | 138 | 15 |
-| 18 | `llvm.riscv.vrgather.vx` | 152 | 150 | 4 |
-| 19 | `llvm.vector.insert` | 145 | 136 | 12 |
-| 20 | `llvm.vector.extract` | 143 | 129 | 15 |
-| 21 | `llvm.riscv.vmerge` | 142 | 100 | 11 |
-| 22 | `llvm.experimental.vp.reverse` | 140 | 125 | 11 |
-| 23 | `llvm.riscv.vsll` | 139 | 136 | 7 |
-| 24 | `llvm.riscv.vlse` | 138 | 137 | 8 |
-| 25 | `llvm.riscv.vand` | 138 | 135 | 8 |
-| 26 | `llvm.riscv.vsadd` | 138 | 135 | 8 |
-| 27 | `llvm.riscv.vor` | 134 | 131 | 4 |
-| 28 | `llvm.riscv.vsaddu` | 134 | 131 | 4 |
-| 29 | `llvm.riscv.vxor` | 134 | 131 | 4 |
-| 30 | `llvm.riscv.vmsge` | 133 | 133 | 2 |
-| 31 | `llvm.riscv.vsra` | 132 | 129 | 3 |
-| 32 | `llvm.riscv.vsrl` | 132 | 129 | 3 |
-| 33 | `llvm.riscv.vmsgeu` | 131 | 131 | 1 |
-| 34 | `llvm.riscv.vror` | 131 | 128 | 2 |
-| 35 | `llvm.pow` | 131 | 82 | 21 |
-| 36 | `llvm.riscv.vrol` | 130 | 128 | 2 |
-| 37 | `llvm.riscv.vslideup` | 130 | 126 | 10 |
-| 38 | `llvm.riscv.vslidedown` | 127 | 123 | 7 |
-| 39 | `llvm.vp.store` | 125 | 118 | 12 |
+| 10 | `llvm.riscv.vle` | 160 | 143 | 15 |
+| 11 | `llvm.riscv.vsub` | 158 | 155 | 8 |
+| 12 | `llvm.riscv.vsetvli` | 157 | 121 | 10 |
+| 13 | `llvm.ldexp` | 156 | 138 | 15 |
+| 14 | `llvm.riscv.vrgather.vx` | 152 | 150 | 4 |
+| 15 | `llvm.vector.insert` | 145 | 136 | 12 |
+| 16 | `llvm.vector.extract` | 143 | 129 | 15 |
+| 17 | `llvm.riscv.vmerge` | 142 | 100 | 11 |
+| 18 | `llvm.experimental.vp.reverse` | 140 | 125 | 11 |
+| 19 | `llvm.riscv.vsll` | 139 | 136 | 7 |
+| 20 | `llvm.riscv.vlse` | 138 | 137 | 8 |
+| 21 | `llvm.riscv.vand` | 138 | 135 | 8 |
+| 22 | `llvm.riscv.vsadd` | 138 | 135 | 8 |
+| 23 | `llvm.riscv.vor` | 134 | 131 | 4 |
+| 24 | `llvm.riscv.vsaddu` | 134 | 131 | 4 |
+| 25 | `llvm.riscv.vxor` | 134 | 131 | 4 |
+| 26 | `llvm.riscv.vmsge` | 133 | 133 | 2 |
+| 27 | `llvm.riscv.vsra` | 132 | 129 | 3 |
+| 28 | `llvm.riscv.vsrl` | 132 | 129 | 3 |
+| 29 | `llvm.riscv.vmsgeu` | 131 | 131 | 1 |
+| 30 | `llvm.riscv.vror` | 131 | 128 | 2 |
+| 31 | `llvm.pow` | 131 | 82 | 21 |
+| 32 | `llvm.riscv.vrol` | 130 | 128 | 2 |
+| 33 | `llvm.riscv.vslideup` | 130 | 126 | 10 |
+| 34 | `llvm.riscv.vslidedown` | 127 | 123 | 7 |
+| 35 | `llvm.vp.store` | 125 | 118 | 12 |
 
-- 1,990 functions are blocked only by VP intrinsics (5.E).
+- 1,352 functions are blocked only by VP intrinsics (5.E). This and the table
+  leave out the 638 blocked only by `vp.{s,u}{div,rem}`, which are now modeled.
+  Those with elements wider than `i8` tend to time out instead.
 - `llvm.riscv.*` accounts for 12,182 functions, spread over 208 intrinsics.
 - Not in the table: 2,513 functions, almost all RVV segment loads, that are
   rejected on calls using `riscv.vector.tuple` (2.B). They need that type as
