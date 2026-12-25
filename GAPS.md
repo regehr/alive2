@@ -1096,3 +1096,89 @@ Seen in the 2026-12-15 AArch64 run:
   `malloc`/`free`/`aligned_alloc`/`operator new`/`allocsize`, mostly in
   `InstCombine/malloc-free.ll`, `allocsize.ll`, `dead-alloc-elim.ll`, and
   GlobalDCE's `make_*` tests. Not examined yet.
+
+## 5.Q Asm mode: loading a pointer from mismatched pointer bytes gives the wrong address
+
+False alarms and false approvals. When every byte loaded by a `ptr` load is
+a pointer byte, the load returns the pointer that the first byte came from,
+even if the bytes come from different pointers or are in the wrong order.
+In asm mode the result should be the address that the bytes spell out, which
+is what an integer load of the same bytes gives.
+
+The cause is the pointer case of the code in `ir/memory.cpp` that turns
+loaded bytes into a value. It checks that the bytes line up
+(`byte_offset_np`), but only uses that to make the result poison. That's
+right for LLVM IR, but asm mode then sets `non_poison = true`, which discards
+the check and keeps the first byte's pointer. A likely fix (not tried) is to
+use the address assembled from the bytes (`int_cast_offset`) in asm mode when
+they don't line up, as already happens when some byte isn't a pointer byte.
+
+The smallest test, `ld_split_min.ll`. The bad bytes are in the caller's
+memory:
+
+```llvm
+define i64 @src(ptr %s) {
+  %r = load i64, ptr %s, align 1
+  ret i64 %r
+}
+
+define i64 @tgt(ptr %s) {
+  %q = load ptr, ptr %s, align 1
+  %r = ptrtoint ptr %q to i64
+  ret i64 %r
+}
+```
+
+`ld_split.ll` doesn't depend on the initial memory. It stores two pointers
+side by side and loads across the boundary between them (pointers are 16 bits
+to keep the counterexample small):
+
+```llvm
+target datalayout = "e-p:16:16:16"
+define ptr @src(ptr %p, ptr %p2) {
+  %s = alloca [4 x i8], align 2
+  %s1 = getelementptr i8, ptr %s, i16 1
+  %s2 = getelementptr i8, ptr %s, i16 2
+  store ptr %p, ptr %s
+  store ptr %p2, ptr %s2
+  %a = load i16, ptr %s1, align 1
+  %q = inttoptr i16 %a to ptr
+  ret ptr %q
+}
+define ptr @tgt(ptr %p, ptr %p2) {
+  %s = alloca [4 x i8], align 2
+  %s1 = getelementptr i8, ptr %s, i16 1
+  %s2 = getelementptr i8, ptr %s, i16 2
+  store ptr %p, ptr %s
+  store ptr %p2, ptr %s2
+  %q = load ptr, ptr %s1, align 1
+  ret ptr %q
+}
+```
+
+Both should verify with `build/alive-tv --tgt-is-asm <file>`, but give
+"Value mismatch". Without `--tgt-is-asm` they are correctly rejected, since
+the target's load is poison.
+
+It also approves wrong code. This target verifies against a source that does
+the same stores and returns `%s`, although it returns half of one copy of
+`%s` followed by half of the other:
+
+```llvm
+define ptr @tgt(ptr %s) {
+  %s4 = getelementptr i8, ptr %s, i64 4
+  %s8 = getelementptr i8, ptr %s, i64 8
+  store ptr %s, ptr %s, align 1
+  store ptr %s, ptr %s8, align 1
+  %q = load ptr, ptr %s4, align 1
+  ret ptr %q
+}
+```
+
+With the last load done as `load i64` and `inttoptr`, it is rejected.
+
+Until this is fixed, backend-tv can't replace an `i64` load that feeds an
+`inttoptr` with a `ptr` load. `inttoptr` makes Alive2 slow, and loads feed
+nearly all of the `inttoptr` instructions (not counting constant expressions)
+still left in the lifted code for our tests. Loading a `ptr` is also one of
+the possible fixes for 1.A item 6.
