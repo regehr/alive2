@@ -1417,12 +1417,17 @@ public:
 };
 
 
+// Combines the mask and evl arguments of a VP intrinsic into a single mask
 class VPMask final : public Instr {
   Value *mask, *evl;
+  // whether all lanes are poison if evl is larger than the vector
+  bool oob_poison;
 
 public:
-  VPMask(Type &type, std::string &&name, Value &mask, Value &evl)
-    : Instr(type, std::move(name)), mask(&mask), evl(&evl) {}
+  VPMask(Type &type, std::string &&name, Value &mask, Value &evl,
+         bool oob_poison = true)
+    : Instr(type, std::move(name)), mask(&mask), evl(&evl),
+      oob_poison(oob_poison) {}
 
   std::vector<Value*> operands() const override;
   bool propagatesPoison() const override;
@@ -1436,22 +1441,21 @@ public:
 };
 
 
-// VP integer division and remainder. This isn't a VPMask + BinOp because the
-// lanes that divide (and so may trigger UB) aren't those with a non-poison
-// result
-class VPDivRem final : public Instr {
+// Integer division and remainder of the lanes whose mask is true or poison.
+// The result is poison in lanes whose mask is false or poison.
+class MaskedDivRem final : public Instr {
 public:
   enum Op { SDiv, UDiv, SRem, URem };
 
 private:
-  Value *lhs, *rhs, *mask, *evl;
+  Value *lhs, *rhs, *mask;
   Op op;
 
 public:
-  VPDivRem(Type &type, std::string &&name, Value &lhs, Value &rhs, Value &mask,
-           Value &evl, Op op)
+  MaskedDivRem(Type &type, std::string &&name, Value &lhs, Value &rhs,
+               Value &mask, Op op)
     : Instr(type, std::move(name)), lhs(&lhs), rhs(&rhs), mask(&mask),
-      evl(&evl), op(op) {}
+      op(op) {}
 
   std::vector<Value*> operands() const override;
   bool propagatesPoison() const override;

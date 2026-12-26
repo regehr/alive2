@@ -5506,6 +5506,8 @@ void VPMask::rauw(const Value &what, Value &with) {
 
 void VPMask::print(ostream &os) const {
   os << getName() << " = vp.mask " << *mask << ", " << *evl;
+  if (!oob_poison)
+    os << ", no_oob_poison";
 }
 
 StateValue VPMask::toSMT(State &s) const {
@@ -5514,8 +5516,9 @@ StateValue VPMask::toSMT(State &s) const {
   auto vty = getType().getAsAggregateType();
   unsigned n = vty->numElementsConst();
 
-  // evl > n yields poison
-  expr len_np = len.non_poison && len.value.ule(n);
+  expr len_np = len.non_poison;
+  if (oob_poison)
+    len_np &= len.value.ule(n);
 
   vector<StateValue> vals;
   for (unsigned i = 0; i != n; ++i) {
@@ -5536,73 +5539,64 @@ expr VPMask::getTypeConstraints(const Function &f) const {
 }
 
 unique_ptr<Instr> VPMask::dup(Function &f, const string &suffix) const {
-  return make_unique<VPMask>(getType(), getName() + suffix, *mask, *evl);
+  return make_unique<VPMask>(getType(), getName() + suffix, *mask, *evl,
+                             oob_poison);
 }
 
 
-vector<Value*> VPDivRem::operands() const {
-  return { lhs, rhs, mask, evl };
+vector<Value*> MaskedDivRem::operands() const {
+  return { lhs, rhs, mask };
 }
 
-bool VPDivRem::propagatesPoison() const {
-  // false because poison in the rhs or mask is ignored in lanes past evl
+bool MaskedDivRem::propagatesPoison() const {
+  // false because poison in the rhs is ignored in disabled lanes
   return false;
 }
 
-bool VPDivRem::hasSideEffects() const {
+bool MaskedDivRem::hasSideEffects() const {
   return true;
 }
 
-void VPDivRem::rauw(const Value &what, Value &with) {
+void MaskedDivRem::rauw(const Value &what, Value &with) {
   RAUW(lhs);
   RAUW(rhs);
   RAUW(mask);
-  RAUW(evl);
 }
 
-void VPDivRem::print(ostream &os) const {
+void MaskedDivRem::print(ostream &os) const {
   const char *str = nullptr;
   switch (op) {
-  case SDiv: str = "vp.sdiv "; break;
-  case UDiv: str = "vp.udiv "; break;
-  case SRem: str = "vp.srem "; break;
-  case URem: str = "vp.urem "; break;
+  case SDiv: str = "masked.sdiv "; break;
+  case UDiv: str = "masked.udiv "; break;
+  case SRem: str = "masked.srem "; break;
+  case URem: str = "masked.urem "; break;
   }
   os << getName() << " = " << str << *lhs << ", " << rhs->getName() << ", "
-     << *mask << ", " << *evl;
+     << *mask;
 }
 
-StateValue VPDivRem::toSMT(State &s) const {
+StateValue MaskedDivRem::toSMT(State &s) const {
   auto &a = s[*lhs];
   auto &b = s[*rhs];
   auto &m = s[*mask];
-  auto &len = s[*evl];
   auto vty = getType().getAsAggregateType();
   auto mty = mask->getType().getAsAggregateType();
-  unsigned n = vty->numElementsConst();
   bool is_signed = op == SDiv || op == SRem;
 
-  // evl > n yields poison, but the enabled lanes are still divided
-  expr len_np = len.non_poison && len.value.ule(n);
-
   vector<StateValue> vals;
-  for (unsigned i = 0; i != n; ++i) {
+  for (unsigned i = 0, e = vty->numElementsConst(); i != e; ++i) {
     auto ai = vty->extract(a, i);
     auto bi = vty->extract(b, i);
     auto mi = mty->extract(m, i);
-    expr below = len.value.ugt(i);
     expr enabled = mi.value == 1;
 
-    // Lanes that are enabled or poison in select(i < evl, mask, false) are
-    // divided. A poison evl makes all of them poison.
-    expr divided = !len.non_poison ||
-                   (below && (!mi.non_poison || enabled));
+    // lanes with a poison mask are divided as well
     expr no_ub = bi.non_poison && bi.value != 0;
     if (is_signed)
       no_ub &= (ai.non_poison &&
                 ai.value != expr::IntSMin(ai.value.bits())) ||
                bi.value != expr::mkInt(-1, bi.value);
-    s.addGuardableUB(divided.implies(no_ub));
+    s.addGuardableUB((!mi.non_poison || enabled).implies(no_ub));
 
     expr val;
     switch (op) {
@@ -5611,27 +5605,25 @@ StateValue VPDivRem::toSMT(State &s) const {
     case SRem: val = ai.value.srem(bi.value); break;
     case URem: val = ai.value.urem(bi.value); break;
     }
-    vals.emplace_back(std::move(val),
-                      len_np && below && mi.non_poison && enabled &&
-                        ai.non_poison && bi.non_poison);
+    vals.emplace_back(std::move(val), mi.non_poison && enabled &&
+                                        ai.non_poison && bi.non_poison);
   }
   return vty->aggregateVals(vals);
 }
 
-expr VPDivRem::getTypeConstraints(const Function &f) const {
+expr MaskedDivRem::getTypeConstraints(const Function &f) const {
   return Value::getTypeConstraints() &&
          getType().enforceVectorType() &&
          getType().enforceIntOrVectorType() &&
          getType() == lhs->getType() &&
          getType() == rhs->getType() &&
          mask->getType().enforceIntOrVectorType(1) &&
-         mask->getType().enforceVectorTypeEquiv(getType()) &&
-         evl->getType().enforceIntType(32);
+         mask->getType().enforceVectorTypeEquiv(getType());
 }
 
-unique_ptr<Instr> VPDivRem::dup(Function &f, const string &suffix) const {
-  return make_unique<VPDivRem>(getType(), getName() + suffix, *lhs, *rhs, *mask,
-                               *evl, op);
+unique_ptr<Instr> MaskedDivRem::dup(Function &f, const string &suffix) const {
+  return make_unique<MaskedDivRem>(getType(), getName() + suffix, *lhs, *rhs,
+                                   *mask, op);
 }
 
 

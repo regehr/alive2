@@ -1331,15 +1331,27 @@ public:
     case llvm::Intrinsic::vp_urem: {
       PARSE_QUADOP();
       addNoundefAssumes(i, {a, b, c, d});
-      VPDivRem::Op op;
+      MaskedDivRem::Op op;
       switch (i.getIntrinsicID()) {
-      case llvm::Intrinsic::vp_sdiv: op = VPDivRem::SDiv; break;
-      case llvm::Intrinsic::vp_udiv: op = VPDivRem::UDiv; break;
-      case llvm::Intrinsic::vp_srem: op = VPDivRem::SRem; break;
-      case llvm::Intrinsic::vp_urem: op = VPDivRem::URem; break;
+      case llvm::Intrinsic::vp_sdiv: op = MaskedDivRem::SDiv; break;
+      case llvm::Intrinsic::vp_udiv: op = MaskedDivRem::UDiv; break;
+      case llvm::Intrinsic::vp_srem: op = MaskedDivRem::SRem; break;
+      case llvm::Intrinsic::vp_urem: op = MaskedDivRem::URem; break;
       default: UNREACHABLE();
       }
-      ret = make_unique<VPDivRem>(*ty, value_name(i), *a, *b, *c, *d, op);
+      // if evl is too large, the result is poison but the enabled lanes are
+      // still divided, hence the two masks
+      auto div_mask = make_unique<VPMask>(c->getType(),
+                                          value_name(i) + "#div_mask", *c, *d,
+                                          /*oob_poison=*/false);
+      auto div = make_unique<MaskedDivRem>(*ty, value_name(i) + "#div", *a, *b,
+                                           *div_mask, op);
+      auto mask = make_unique<VPMask>(c->getType(), value_name(i) + "#mask",
+                                      *c, *d);
+      ret = make_unique<Select>(*ty, value_name(i), *mask, *div, *div);
+      BB->addInstr(std::move(div_mask));
+      BB->addInstr(std::move(div));
+      BB->addInstr(std::move(mask));
       break;
     }
 
