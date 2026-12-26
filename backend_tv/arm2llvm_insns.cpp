@@ -765,6 +765,11 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::LDPXi:
   case AArch64::LDPDi:
   case AArch64::LDPQi:
+  case AArch64::LDNPWi:
+  case AArch64::LDNPSi:
+  case AArch64::LDNPXi:
+  case AArch64::LDNPDi:
+  case AArch64::LDNPQi:
     lift_ldp_1(opcode);
     break;
 
@@ -773,6 +778,11 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::STPXi:
   case AArch64::STPDi:
   case AArch64::STPQi:
+  case AArch64::STNPWi:
+  case AArch64::STNPSi:
+  case AArch64::STNPXi:
+  case AArch64::STNPDi:
+  case AArch64::STNPQi:
     lift_stp_1(opcode);
     break;
 
@@ -1271,6 +1281,9 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FADDDrr:
   case AArch64::FSUBSrr:
   case AArch64::FSUBDrr:
+  case AArch64::FABD16:
+  case AArch64::FABD32:
+  case AArch64::FABD64:
     lift_fpbinop(opcode);
     break;
 

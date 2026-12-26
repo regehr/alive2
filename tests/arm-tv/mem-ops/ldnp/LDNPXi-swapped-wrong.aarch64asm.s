@@ -1,0 +1,8 @@
+	.text
+	.globl	f
+	.type	f,@function
+f:
+	ldnp	x1, x0, [x0]
+	ret
+.Lfunc_end0:
+	.size	f, .Lfunc_end0-f

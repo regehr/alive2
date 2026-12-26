@@ -108,19 +108,26 @@ void arm2llvm::lift_ldp_1(unsigned opcode) {
   auto baseAddr = readBaseFromReg(baseReg);
 
   int size = 0;
+  // the non-temporal forms (LDNP) differ from LDP only in a hint about caching
+  // and in how other observers may see the accesses ordered
   switch (opcode) {
   case AArch64::LDPSWi:
   case AArch64::LDPWi:
-  case AArch64::LDPSi: {
+  case AArch64::LDPSi:
+  case AArch64::LDNPWi:
+  case AArch64::LDNPSi: {
     size = 4;
     break;
   }
   case AArch64::LDPXi:
-  case AArch64::LDPDi: {
+  case AArch64::LDPDi:
+  case AArch64::LDNPXi:
+  case AArch64::LDNPDi: {
     size = 8;
     break;
   }
-  case AArch64::LDPQi: {
+  case AArch64::LDPQi:
+  case AArch64::LDNPQi: {
     size = 16;
     break;
   }
@@ -136,6 +143,14 @@ void arm2llvm::lift_ldp_1(unsigned opcode) {
   auto imm = op3.getImm();
   auto out1 = op0.getReg();
   auto out2 = op1.getReg();
+
+  // CONSTRAINED UNPREDICTABLE. LLVM's assembly parser rejects this for LDP,
+  // but not for LDNP
+  if (out1 == out2) {
+    *out << "\nERROR: a load pair with two identical destination registers "
+            "is not supported\n\n";
+    exit(-1);
+  }
 
   updateReg(makeLoadWithOffset(baseAddr, imm * size, size), out1, SExt);
   updateReg(makeLoadWithOffset(baseAddr, (imm + 1) * size, size), out2, SExt);

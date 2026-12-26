@@ -210,7 +210,8 @@ void arm2llvm::lift_fpbinop(unsigned opcode) {
              opcode == AArch64::FDIVDrr) {
     op = Instruction::FDiv;
   } else if (opcode == AArch64::FSUBHrr || opcode == AArch64::FSUBSrr ||
-             opcode == AArch64::FSUBDrr) {
+             opcode == AArch64::FSUBDrr || opcode == AArch64::FABD16 ||
+             opcode == AArch64::FABD32 || opcode == AArch64::FABD64) {
     op = Instruction::FSub;
   } else {
     assert(false && "missed a case");
@@ -219,11 +220,15 @@ void arm2llvm::lift_fpbinop(unsigned opcode) {
   auto a = readFromFPOperand(1);
   auto b = readFromFPOperand(2);
 
-  // FPAdd, FPSub, FPMul, FPDiv; FNMUL negates FPMul's result, NaN or not
+  // FPAdd, FPSub, FPMul, FPDiv; FNMUL negates FPMul's result, NaN or not, and
+  // FABD likewise clears the sign of FPSub's
   Value *res = armBinopNaNs(a, b, createBinop(a, b, op));
   if (opcode == AArch64::FNMULHrr || opcode == AArch64::FNMULSrr ||
       opcode == AArch64::FNMULDrr) {
     res = createFNeg(res);
+  } else if (opcode == AArch64::FABD16 || opcode == AArch64::FABD32 ||
+             opcode == AArch64::FABD64) {
+    res = createFAbs(res);
   }
   updateOutputReg(res);
 }

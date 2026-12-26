@@ -98,21 +98,27 @@ void arm2llvm::lift_stp_1(unsigned opcode) {
   auto imm = op3.getImm();
 
   uint64_t size = 0;
+  // STNP is STP with a non-temporal hint; see lift_ldp_1()
   switch (opcode) {
   case AArch64::STPWi:
-  case AArch64::STPSi: {
+  case AArch64::STPSi:
+  case AArch64::STNPWi:
+  case AArch64::STNPSi: {
     size = 4;
     break;
   }
-  case AArch64::STPXi: {
+  case AArch64::STPXi:
+  case AArch64::STNPXi: {
     size = 8;
     break;
   }
-  case AArch64::STPDi: {
+  case AArch64::STPDi:
+  case AArch64::STNPDi: {
     size = 8;
     break;
   }
-  case AArch64::STPQi: {
+  case AArch64::STPQi:
+  case AArch64::STNPQi: {
     size = 16;
     break;
   }

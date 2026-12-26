@@ -441,11 +441,8 @@ No soundness holes known. False alarms:
 - `FRECPE/FRECPS/FRSQRTE/FRSQRTS/FRECPX` (`neon.frecpe` etc.), scalar and
   vector. `FRECPE`/`FRSQRTE` also come from `fdiv fast` with the
   `"reciprocal-estimates"` function attribute
-- `LDNP`/`STNP` (non-temporal accesses, `!nontemporal`)
 - `XPACLRI` (`llvm.returnaddress`, and the `mcount` calls that
   EntryExitInstrumenter inserts)
-- scalar `FABD32`/`FABD64`, from `fabs(fsub a, b)` or
-  `llvm.aarch64.sisd.fabd`
 - return-address signing from function attributes (no target feature); see
   PAC below
 - `ADRP`/`ADD :lo12:` of a code label ("global symbol not found"). PAuth-LR
@@ -504,10 +501,6 @@ is a lower bound: only the first unsupported instruction of a function is
 reported, and functions rejected before lifting (unsupported types, ABI)
 never get here.
 
-- Scalar FABD, 19 functions:
-  `FABD32` (15), `FABD64` (4)
-- Non-temporal stores, 67 functions:
-  `STNPDi` (25), `STNPQi` (7), `STNPSi` (11), `STNPWi` (24)
 - Return-address stripping, 50 functions:
   `XPACLRI` (50)
 - Pointer authentication (function attributes, `+v8.3a`,
