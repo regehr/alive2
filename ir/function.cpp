@@ -722,6 +722,22 @@ void Function::unroll(unsigned k) {
     topSort();
     DomTree dom_tree(*this, CFG(*this));
 
+    // Exit blocks whose predecessors are all in the loop, ignoring backedges.
+    // A phi placed in one of these blocks sees all the exiting values.
+    set<const BasicBlock*> dedicated_exits;
+    for (auto &[exit, dst] : exit_edges) {
+      dedicated_exits.emplace(dst);
+    }
+    {
+      unordered_set<const BasicBlock*> in_loop(unrolled_bbs.begin(),
+                                               unrolled_bbs.end());
+      for (auto [src, dst, instr] : CFG(*this)) {
+        if (dedicated_exits.count(&dst) && !in_loop.count(&src) &&
+            !dom_tree.dominates(&dst, &src))
+          dedicated_exits.erase(&dst);
+      }
+    }
+
     auto bb_of = [&](const Value *val) {
       for (auto *bb : loop_bbs) {
         for (auto &instr : bb->instrs()) {
@@ -739,137 +755,158 @@ void Function::unroll(unsigned k) {
         continue;
 
       BasicBlock *bb_val = bb_of(val);
+      auto *orig_val = const_cast<Value*>(val);
+      auto &val_copies = copies;
+
+      // Can the original value flow through this exit edge to a user outside
+      // the loop?
+      // If dst dominates the definition (e.g., dst is the header of an outer
+      // loop), it's reached before val is computed in the current iteration,
+      // so it can't merge the values of val.
+      auto is_merge_edge = [&](BasicBlock *exit, BasicBlock *dst) {
+        return dom_tree.dominates(bb_val, exit) &&
+               !dom_tree.dominates(dst, bb_val);
+      };
+
+      // phi in dst that merges all the copies of the value
+      auto get_merge_phi = [&](BasicBlock *dst) -> Phi* {
+        auto &newphi = new_phis[make_pair(dst, orig_val)];
+        if (newphi)
+          return newphi;
+
+        auto name = orig_val->getName() + "#phi#" + to_string(phi_counter++);
+        auto phi = make_unique<Phi>(orig_val->getType(), std::move(name));
+        newphi = phi.get();
+        dst->addInstr(std::move(phi), true);
+
+        // we may have multiple edges from the loop into this BB
+        // we need to duplicate the predecessor list for each of the
+        // original incoming BB
+        for (auto &[exit, exit_dst] : exit_edges) {
+          if (exit_dst != dst || !is_merge_edge(exit, dst))
+            continue;
+
+          newphi->addValue(*orig_val, string(exit->getName()));
+          auto &bb_dups = bbmap.at(exit);
+          auto bb_I = bb_dups.begin(), bb_E = bb_dups.end();
+          for (auto &[_, copy] : val_copies) {
+            if (++bb_I == bb_E)
+              break;
+            newphi->addValue(*copy, string((*bb_I)->getName()));
+          }
+        }
+        return newphi;
+      };
+
+      // Load the last computed copy of the value right before 'before'.
+      // Used when a single phi isn't sufficient, to avoid complex SSA building
+      // algorithms. All users of the value share the same stack slot.
+      Alloc *slot = nullptr;
+      auto load_value = [&](BasicBlock *bb, const Instr *before) -> Value* {
+        auto &type = orig_val->getType();
+        unsigned align = 16;
+
+        if (!slot) {
+          static PtrType ptr_type(0);
+          static IntType i32(string("i32"), 32);
+          auto size_alloc
+            = make_unique<IntConst>(i32, Memory::getStoreByteSize(type));
+          auto *size = size_alloc.get();
+          addConstant(std::move(size_alloc));
+
+          auto name = orig_val->getName() + "#ptr#" + to_string(phi_counter++);
+          auto alloca = make_unique<Alloc>(ptr_type, std::move(name), *size,
+                                           nullptr, align);
+          slot = alloca.get();
+
+          auto store = [&](BasicBlock *bb, Value *v) {
+            bb->addInstrAt(make_unique<Store>(*slot, *v, align),
+                           static_cast<const Instr*>(v), false);
+          };
+
+          store(bb_val, orig_val);
+          for (auto &[copy_bb, copy] : val_copies) {
+            store(copy_bb, copy);
+          }
+          getFirstBB().addInstr(std::move(alloca), true);
+        }
+
+        auto name = slot->getName() + "#load#" + to_string(phi_counter++);
+        auto load = make_unique<Load>(type, std::move(name), *slot, align);
+        auto *ret = load.get();
+        bb->addInstrAt(std::move(load), before, true);
+        return ret;
+      };
 
       for (auto &[user, user_bb] : I->second) {
         // users inside the loop have been patched already
         if (bbmap.count(user_bb))
           continue;
 
-        // insert a new phi on each dominator exit
-        set<pair<BasicBlock*, Phi*>> added_phis;
-        Phi *first_added_phi = nullptr;
+        if (auto phi = dynamic_cast<Phi*>(user)) {
+          // Duplicate the entries that come directly from the loop
+          for (auto &[exit, dst] : exit_edges) {
+            if (user_bb != dst || !dom_tree.dominates(bb_val, exit))
+              continue;
 
-        for (auto &[exit, dst] : exit_edges) {
-          if (!dom_tree.dominates(bb_val, exit))
-            continue;
-
-          if (auto phi = dynamic_cast<Phi*>(user);
-              phi && user_bb == dst) {
             // Check if the phi uses this value through this predecessor
             auto &vals = phi->getValues();
-            auto *used_val = val;
             auto *ex = exit;
-            if (any_of(vals.begin(), vals.end(),
-                       [&](const auto &p) {
-                         return p.first == used_val && &getBB(p.second) == ex;
-                       })) {
-              auto &exit_copies = bbmap.at(exit);
-              auto exit_I = exit_copies.begin(), exit_E = exit_copies.end();
-              for (auto &[bb, val] : copies) {
-                if (++exit_I == exit_E)
-                  break;
-                phi->addValue(*val, string((*exit_I)->getName()));
-              }
-            }
-
-            // Entries coming from blocks dominated by dst (e.g., a backedge
-            // of a later loop headed by dst) must see the merged value.
-            // If the loop has multiple exits into dst, these entries may have
-            // been replaced already when visiting a previous exit. We still
-            // need to add the values coming from this exit to the merge phi.
-            auto phi_I = new_phis.find(make_pair(dst, val));
-            const Value *merged
-              = phi_I != new_phis.end() ? phi_I->second : nullptr;
             if (none_of(vals.begin(), vals.end(),
                         [&](const auto &p) {
-                          auto &pred = getBB(p.second);
-                          return (p.first == used_val || p.first == merged) &&
-                                 !bbmap.count(&pred) &&
-                                 dom_tree.dominates(dst, &pred);
+                          return p.first == orig_val && &getBB(p.second) == ex;
                         }))
               continue;
-          }
 
-          // If dst dominates the definition (e.g., dst is the header of an outer
-          // loop), it's reached before val is computed in the current iteration,
-          // so it can't merge the values of val.
-          if (dom_tree.dominates(dst, bb_val))
-            continue;
-
-          auto &newphi = new_phis[make_pair(dst, val)];
-          if (!newphi) {
-            auto name = val->getName() + "#phi#" + to_string(phi_counter++);
-            auto phi = make_unique<Phi>(val->getType(), std::move(name));
-            newphi = phi.get();
-            dst->addInstr(std::move(phi), true);
-          }
-
-          // we may have multiple edges from the loop into this BB
-          // we need to duplicate the predecessor list for each of the
-          // original incoming BB
-          auto all_preds = newphi->sources();
-          if (find(all_preds.begin(), all_preds.end(), exit->getName()) ==
-                all_preds.end()) {
-            newphi->addValue(*const_cast<Value*>(val), string(exit->getName()));
-            auto &bb_dups = bbmap.at(exit);
-            auto bb_I = bb_dups.begin(), bb_E = bb_dups.end();
-            for (auto &[_, val] : copies) {
-              if (++bb_I == bb_E)
+            auto &exit_copies = bbmap.at(exit);
+            auto exit_I = exit_copies.begin(), exit_E = exit_copies.end();
+            for (auto &[_, copy] : copies) {
+              if (++exit_I == exit_E)
                 break;
-              newphi->addValue(*val, string((*bb_I)->getName()));
+              phi->addValue(*copy, string((*exit_I)->getName()));
             }
           }
 
-          if (auto phi = dynamic_cast<Phi*>(user)) {
-            for (auto &[pv, pred] : phi->getValues()) {
-              auto &pred_bb = getBB(pred);
-              if (pv == val && !bbmap.count(&pred_bb) &&
+          // The remaining entries are uses at the end of the predecessor, and
+          // must see the value of the last iteration.
+          for (size_t i = 0; i < phi->getValues().size(); ++i) {
+            auto &[pv, pred] = phi->getValues()[i];
+            auto &pred_bb = getBB(pred);
+            if (pv != val || bbmap.count(&pred_bb))
+              continue;
+
+            // A single phi is sufficient iff all paths to the predecessor go
+            // through an exit block that sees all the exiting values.
+            BasicBlock *merge_bb = nullptr;
+            for (auto &[exit, dst] : exit_edges) {
+              if (is_merge_edge(exit, dst) && dedicated_exits.count(dst) &&
                   dom_tree.dominates(dst, &pred_bb)) {
-                phi->replace(pred, *newphi);
+                merge_bb = dst;
+                break;
               }
             }
-          } else if (dynamic_cast<Instr*>(user)) {
-            user->rauw(*val, *newphi);
-            added_phis.emplace(dst, newphi);
-            if (!first_added_phi)
-              first_added_phi = newphi;
+
+            Value *newval = merge_bb ? get_merge_phi(merge_bb)
+                                     : load_value(&pred_bb, &pred_bb.back());
+            phi->setValue(i, *newval);
           }
+          continue;
         }
 
-        // We have more than 1 dominating exit
-        // add load/stores to avoid complex SSA building algorithms
-        if (added_phis.size() > 1) {
-          static PtrType ptr_type(0);
-          static IntType i32(string("i32"), 32);
-          auto &type = val->getType();
-          auto size_alloc
-            = make_unique<IntConst>(i32, Memory::getStoreByteSize(type));
-          auto *size = size_alloc.get();
-          addConstant(std::move(size_alloc));
+        auto *user_i = dynamic_cast<Instr*>(user);
+        if (!user_i)
+          continue;
 
-          unsigned align = 16;
-          auto name = val->getName() + "#ptr#" + to_string(phi_counter++);
-          auto alloca = make_unique<Alloc>(ptr_type, string(name), *size,
-                                           nullptr, align);
+        set<BasicBlock*> merge_bbs;
+        for (auto &[exit, dst] : exit_edges) {
+          if (is_merge_edge(exit, dst))
+            merge_bbs.emplace(dst);
+        }
 
-          auto store = [&](auto *bb, const auto *val) {
-            bb->addInstrAt(make_unique<Store>(*alloca.get(),
-                                              *const_cast<Value*>(val), align),
-                           static_cast<const Instr*>(val), false);
-          };
-
-          store(bb_val, val);
-          for (auto &[bb, val] : copies) {
-            store(bb, val);
-          }
-
-          auto load
-            = make_unique<Load>(type, name + "#load", *alloca.get(), align);
-          auto *i = static_cast<Instr*>(user);
-          i->rauw(*first_added_phi, *load.get());
-          user_bb->addInstrAt(std::move(load), i, true);
-
-          getFirstBB().addInstr(std::move(alloca), true);
+        if (merge_bbs.size() == 1) {
+          user_i->rauw(*val, *get_merge_phi(*merge_bbs.begin()));
+        } else if (merge_bbs.size() > 1) {
+          user_i->rauw(*val, *load_value(user_bb, user_i));
         }
       }
     }

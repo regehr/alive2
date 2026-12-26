@@ -3326,15 +3326,6 @@ void Phi::rauw(const Value &what, Value &with) {
   }
 }
 
-void Phi::replace(const string &predecessor, Value &newval) {
-  for (auto &[val, bb] : values) {
-    if (bb == predecessor) {
-      val = &newval;
-      break;
-    }
-  }
-}
-
 void Phi::print(ostream &os) const {
   os << getName() << " = phi " << fmath << print_type(getType());
 
