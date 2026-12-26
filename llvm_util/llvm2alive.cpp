@@ -1325,6 +1325,23 @@ public:
       BB->addInstr(std::move(mask));
       break;
     }
+    case llvm::Intrinsic::vp_sdiv:
+    case llvm::Intrinsic::vp_udiv:
+    case llvm::Intrinsic::vp_srem:
+    case llvm::Intrinsic::vp_urem: {
+      PARSE_QUADOP();
+      addNoundefAssumes(i, {a, b, c, d});
+      VPDivRem::Op op;
+      switch (i.getIntrinsicID()) {
+      case llvm::Intrinsic::vp_sdiv: op = VPDivRem::SDiv; break;
+      case llvm::Intrinsic::vp_udiv: op = VPDivRem::UDiv; break;
+      case llvm::Intrinsic::vp_srem: op = VPDivRem::SRem; break;
+      case llvm::Intrinsic::vp_urem: op = VPDivRem::URem; break;
+      default: UNREACHABLE();
+      }
+      ret = make_unique<VPDivRem>(*ty, value_name(i), *a, *b, *c, *d, op);
+      break;
+    }
 
     // do nothing intrinsics
     case llvm::Intrinsic::dbg_declare:

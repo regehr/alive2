@@ -5540,6 +5540,101 @@ unique_ptr<Instr> VPMask::dup(Function &f, const string &suffix) const {
 }
 
 
+vector<Value*> VPDivRem::operands() const {
+  return { lhs, rhs, mask, evl };
+}
+
+bool VPDivRem::propagatesPoison() const {
+  // false because poison in the rhs or mask is ignored in lanes past evl
+  return false;
+}
+
+bool VPDivRem::hasSideEffects() const {
+  return true;
+}
+
+void VPDivRem::rauw(const Value &what, Value &with) {
+  RAUW(lhs);
+  RAUW(rhs);
+  RAUW(mask);
+  RAUW(evl);
+}
+
+void VPDivRem::print(ostream &os) const {
+  const char *str = nullptr;
+  switch (op) {
+  case SDiv: str = "vp.sdiv "; break;
+  case UDiv: str = "vp.udiv "; break;
+  case SRem: str = "vp.srem "; break;
+  case URem: str = "vp.urem "; break;
+  }
+  os << getName() << " = " << str << *lhs << ", " << rhs->getName() << ", "
+     << *mask << ", " << *evl;
+}
+
+StateValue VPDivRem::toSMT(State &s) const {
+  auto &a = s[*lhs];
+  auto &b = s[*rhs];
+  auto &m = s[*mask];
+  auto &len = s[*evl];
+  auto vty = getType().getAsAggregateType();
+  auto mty = mask->getType().getAsAggregateType();
+  unsigned n = vty->numElementsConst();
+  bool is_signed = op == SDiv || op == SRem;
+
+  // evl > n yields poison, but the enabled lanes are still divided
+  expr len_np = len.non_poison && len.value.ule(n);
+
+  vector<StateValue> vals;
+  for (unsigned i = 0; i != n; ++i) {
+    auto ai = vty->extract(a, i);
+    auto bi = vty->extract(b, i);
+    auto mi = mty->extract(m, i);
+    expr below = len.value.ugt(i);
+    expr enabled = mi.value == 1;
+
+    // Lanes that are enabled or poison in select(i < evl, mask, false) are
+    // divided. A poison evl makes all of them poison.
+    expr divided = !len.non_poison ||
+                   (below && (!mi.non_poison || enabled));
+    expr no_ub = bi.non_poison && bi.value != 0;
+    if (is_signed)
+      no_ub &= (ai.non_poison &&
+                ai.value != expr::IntSMin(ai.value.bits())) ||
+               bi.value != expr::mkInt(-1, bi.value);
+    s.addGuardableUB(divided.implies(no_ub));
+
+    expr val;
+    switch (op) {
+    case SDiv: val = ai.value.sdiv(bi.value); break;
+    case UDiv: val = ai.value.udiv(bi.value); break;
+    case SRem: val = ai.value.srem(bi.value); break;
+    case URem: val = ai.value.urem(bi.value); break;
+    }
+    vals.emplace_back(std::move(val),
+                      len_np && below && mi.non_poison && enabled &&
+                        ai.non_poison && bi.non_poison);
+  }
+  return vty->aggregateVals(vals);
+}
+
+expr VPDivRem::getTypeConstraints(const Function &f) const {
+  return Value::getTypeConstraints() &&
+         getType().enforceVectorType() &&
+         getType().enforceIntOrVectorType() &&
+         getType() == lhs->getType() &&
+         getType() == rhs->getType() &&
+         mask->getType().enforceIntOrVectorType(1) &&
+         mask->getType().enforceVectorTypeEquiv(getType()) &&
+         evl->getType().enforceIntType(32);
+}
+
+unique_ptr<Instr> VPDivRem::dup(Function &f, const string &suffix) const {
+  return make_unique<VPDivRem>(getType(), getName() + suffix, *lhs, *rhs, *mask,
+                               *evl, op);
+}
+
+
 const ConversionOp* isCast(ConversionOp::Op op, const Value &v) {
   auto c = dynamic_cast<const ConversionOp*>(&v);
   return (c && c->getOp() == op) ? c : nullptr;

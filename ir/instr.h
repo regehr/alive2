@@ -1436,6 +1436,35 @@ public:
 };
 
 
+// VP integer division and remainder. This isn't a VPMask + BinOp because the
+// lanes that divide (and so may trigger UB) aren't those with a non-poison
+// result
+class VPDivRem final : public Instr {
+public:
+  enum Op { SDiv, UDiv, SRem, URem };
+
+private:
+  Value *lhs, *rhs, *mask, *evl;
+  Op op;
+
+public:
+  VPDivRem(Type &type, std::string &&name, Value &lhs, Value &rhs, Value &mask,
+           Value &evl, Op op)
+    : Instr(type, std::move(name)), lhs(&lhs), rhs(&rhs), mask(&mask),
+      evl(&evl), op(op) {}
+
+  std::vector<Value*> operands() const override;
+  bool propagatesPoison() const override;
+  bool hasSideEffects() const override;
+  void rauw(const Value &what, Value &with) override;
+  void print(std::ostream &os) const override;
+  StateValue toSMT(State &s) const override;
+  smt::expr getTypeConstraints(const Function &f) const override;
+  std::unique_ptr<Instr>
+    dup(Function &f, const std::string &suffix) const override;
+};
+
+
 const ConversionOp *isCast(ConversionOp::Op op, const Value &v);
 Value *isNoOp(const Value &v);
 }
