@@ -774,14 +774,27 @@ void Function::unroll(unsigned k) {
 
             // Entries coming from blocks dominated by dst (e.g., a backedge
             // of a later loop headed by dst) must see the merged value.
+            // If the loop has multiple exits into dst, these entries may have
+            // been replaced already when visiting a previous exit. We still
+            // need to add the values coming from this exit to the merge phi.
+            auto phi_I = new_phis.find(make_pair(dst, val));
+            const Value *merged
+              = phi_I != new_phis.end() ? phi_I->second : nullptr;
             if (none_of(vals.begin(), vals.end(),
                         [&](const auto &p) {
                           auto &pred = getBB(p.second);
-                          return p.first == used_val && !bbmap.count(&pred) &&
+                          return (p.first == used_val || p.first == merged) &&
+                                 !bbmap.count(&pred) &&
                                  dom_tree.dominates(dst, &pred);
                         }))
               continue;
           }
+
+          // If dst dominates the definition (e.g., dst is the header of an outer
+          // loop), it's reached before val is computed in the current iteration,
+          // so it can't merge the values of val.
+          if (dom_tree.dominates(dst, bb_val))
+            continue;
 
           auto &newphi = new_phis[make_pair(dst, val)];
           if (!newphi) {
