@@ -581,13 +581,6 @@ bool Memory::isInitialMemoryOrLoad(const expr &e, bool match_any_init) {
 }
 }
 
-// Within one bits_byte-wide byte, the index of the first non-poison bit
-// covering the 8-bit slice that contains bit `leftover_bits` (i.e., the
-// slice holding the padding).
-static unsigned padding_byte_np_offset(unsigned leftover_bits) {
-  return (leftover_bits & ~7u) * bits_poison_per_byte / bits_byte;
-}
-
 static vector<Byte> valueToBytes(const StateValue &val, const Type &fromType,
                                  const Memory &mem, State &s) {
   vector<Byte> bytes;
@@ -616,23 +609,16 @@ static vector<Byte> valueToBytes(const StateValue &val, const Type &fromType,
 
     unsigned np_mul = bits_poison_per_byte;
 
-    // Non-byte-sized LLVM values get extended to the next whole
-    // number of bytes. Padding bits are zero unless every non-padding
-    // bit in the byte containing padding bits is poison, in which
-    // case they are poison.
+    // Zero-extend non-byte-sized values. The padding is poison if all value
+    // bits in the last byte are poison.
     if (unsigned pad_bits = bytesize * bits_byte - bitsize) {
-      assert(pad_bits < 8);
-      bvval.value = expr::mkUInt(0, pad_bits).concat(bvval.value);
+      bvval.value = bvval.value.zext(pad_bits);
 
       unsigned np_bits = bvval.non_poison.bits();
-      unsigned leftover_bits = bitsize % bits_byte;
-      unsigned padding_byte_np_lo = (bytesize - 1) * np_mul +
-                                    padding_byte_np_offset(leftover_bits);
-      assert(np_bits > padding_byte_np_lo && np_bits <= bytesize * np_mul);
       if (unsigned np_pad = bytesize * np_mul - np_bits) {
-        expr last_np = bvval.non_poison.extract(np_bits - 1, padding_byte_np_lo);
-        bvval.non_poison = expr::mkIf(last_np == 0, expr::mkUInt(0, np_pad),
-                                      expr::mkInt(-1, np_pad))
+        expr last_np
+          = bvval.non_poison.extract(np_bits - 1, (bytesize - 1) * np_mul);
+        bvval.non_poison = (last_np != 0).toBVBool().sext(np_pad - 1)
                              .concat(bvval.non_poison);
       }
     }
@@ -710,36 +696,29 @@ static StateValue bytesToValue(const Memory &m, const vector<TypedByte> &bytes,
     assert(divide_up(bitsize, bits_byte) == bytes.size());
 
     StateValue val;
-    unsigned leftover_bits = bitsize % bits_byte;
+    bool first = true;
+    IntType ibyteTy("", bits_byte);
 
-    for (unsigned i = 0, e = bytes.size(); i < e; ++i) {
-      auto &b = bytes[i];
+    for (auto &b: bytes) {
+      expr value = b.forceCastToInt();
       expr np = b.nonPoison();
       if (np.isBool())
         np = np.toBVBool().sext(bits_poison_per_byte - 1);
-      expr value = b.forceCastToInt();
 
-      // Loading a value whose size is not a whole number of bytes
-      // reads padding bits too. If any padding bit is one or poison,
-      // every value bit in the 8-bit byte containing the padding
-      // becomes poison.
-      if (leftover_bits && !is_asm && i == e - 1) {
-        unsigned ppb = bits_poison_per_byte;
-        unsigned pad_np_lo = leftover_bits * ppb / bits_byte;
-        expr pad_np = np.extract(ppb - 1, pad_np_lo);
-        expr pad_ok = value.extract(bits_byte - 1, leftover_bits) == 0 &&
-                      pad_np == expr::mkInt(-1, pad_np);
-
-        unsigned padding_byte_np_lo = padding_byte_np_offset(leftover_bits);
-        expr mask = expr::mkIf(pad_ok, expr::mkInt(-1, ppb - padding_byte_np_lo),
-                               expr::mkUInt(0, ppb - padding_byte_np_lo));
-        if (padding_byte_np_lo)
-          mask = mask.concat(expr::mkInt(-1, padding_byte_np_lo));
-        np = np & mask;
+      // the value bits of the last byte are poison if the padding is not zero
+      unsigned leftover_bits = bitsize % bits_byte;
+      if (leftover_bits && !is_asm && &b == &bytes.back()) {
+        expr pad    = value.extract(bits_byte - 1, leftover_bits);
+        expr pad_np = np.extract(bits_poison_per_byte - 1,
+                                 leftover_bits * bits_poison_per_byte /
+                                   bits_byte);
+        np = ibyteTy.combine_poison(pad == 0 &&
+                                      pad_np == expr::mkInt(-1, pad_np), np);
       }
 
       StateValue v(std::move(value), std::move(np));
-      val = i == 0 ? std::move(v) : v.concat(val);
+      val = first ? std::move(v) : v.concat(val);
+      first = false;
     }
     return toType.fromInt(val.trunc(bitsize, toType.np_bits(true)));
   }

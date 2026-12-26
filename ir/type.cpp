@@ -264,6 +264,11 @@ StateValue Type::fromInt(StateValue v) const {
              : v.non_poison == expr::mkInt(-1, v.non_poison) };
 }
 
+expr Type::combine_poison(const expr &boolean, const expr &orig) const {
+  return
+    expr::mkIf(boolean, expr::mkInt(-1, orig), expr::mkInt(0, orig)) & orig;
+}
+
 StateValue Type::mkUndef(State &s) const {
   auto val = getDummyValue(true);
   expr var = expr::mkFreshVar("undef", val.value);
@@ -1529,8 +1534,12 @@ uint64_t getCommonAccessSize(const IR::Type &ty) {
     // non-pointer vectors are stored/loaded all at once
     if (agg->isVectorType()) {
       auto &elemTy = agg->getChild(0);
-      if (!elemTy.isPtrType())
-        return divide_up(agg->numElementsConst() * elemTy.bits(), 8);
+      if (!elemTy.isPtrType()) {
+        uint64_t bits = agg->numElementsConst() * elemTy.bits();
+        // Non-zero padding only poisons the elements in the last 8-bit byte,
+        // so memory bytes can't be wider than that.
+        return bits % 8 ? 1 : bits / 8;
+      }
     }
 
     uint64_t sz = 1;
