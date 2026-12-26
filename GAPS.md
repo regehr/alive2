@@ -17,7 +17,7 @@ A 2026-12-15 AArch64 run over `CodeGen/Generic`, `CodeGen/AArch64`, and
 26,682 failed-to-prove (15,239 of them SMT timeouts, 5,559 "source is
 always UB", see 4.A), 64,653 unsupported, 7,046 llc aborts, 457 wall-clock
 timeouts, 397 incorrect, 6 segfaults (5 in llc's `WinCFGuard`), and 1
-Alive2 error. Most incorrect results are false alarms (1.A items 5–7, 3.A,
+Alive2 error. Most incorrect results are false alarms (1.A items 4–6, 3.A,
 5.D); four looked like real LLVM bugs. The most common reasons for
 rejecting a function were scalable vectors (10,965), vector arguments or
 returns that aren't 8 or 16 bytes (7,094), non-zero address spaces
@@ -66,17 +66,7 @@ backend-introduced libcalls (1,471, see 1.E).
    functions in `CodeGen/RISCV/stack-realignment.ll` and for
    `stack-reorder.ll`.
 
-3. **Writes into the caller's frame are invisible.** The lifter's stack
-   block puts entry SP 256 bytes below the end of the block
-   (`numStackSlots` 8-byte slots for stack-passed arguments). The block is
-   target-local, so Alive2 never compares its contents, and the target can
-   clobber its caller's frame even when the function has no stack
-   arguments. Against `define void @f() { ret void }`, the RV64 asm
-   `sd zero, 200(sp); ret` verifies, both at the default O3 and with
-   `--optimize-tgt=sroa`. A store at `300(sp)`, past the end of the block,
-   is reported as UB.
-
-4. **Alive2 core soundness holes** that backend-tv exposes: a returned
+3. **Alive2 core soundness holes** that backend-tv exposes: a returned
    stack pointer's offset is unconstrained in asm mode (5.A), and local
    memory passed to a callee is neither compared nor havocked (5.B).
 
@@ -90,10 +80,10 @@ backend-introduced libcalls (1,471, see 1.E).
    SP statically (`backend_tv/mc2llvm_stack.cpp`). Functions that realign SP
    or have a variable-sized frame can still rely on it surviving.
 
-Items 5–7 were found in the 2026-12-15 AArch64 run over the LLVM test
+Items 4–6 were found in the 2026-12-15 AArch64 run over the LLVM test
 suite; only AArch64 was tested.
 
-5. **An indirect call through a function pointer loaded from memory gives a
+4. **An indirect call through a function pointer loaded from memory gives a
    false alarm** (82 of the run's 397 "incorrect" results). The lifter loads
    the pointer as `i64` and calls through `inttoptr`, and the call is UB in
    the target: "Source is more defined than target". Calling a pointer that
@@ -107,7 +97,7 @@ suite; only AArch64 was tested.
    ```
    It isn't yet known whether the fix belongs in the lifter (load a `ptr`)
    or in Alive2's handling of calls through `inttoptr` pointers.
-6. **Loads widened past the end of an object give false alarms** (47
+5. **Loads widened past the end of an object give false alarms** (47
    results). For `load <3 x i8>, ptr %p, align 4` llc emits `ldr s0, [x0]`,
    which reads 4 bytes from a 3-byte object. That can't fault, since the
    access stays inside one aligned 4-byte granule, but the lifted load is
@@ -125,7 +115,7 @@ suite; only AArch64 was tested.
      ret i8 %r
    }
    ```
-7. **The target uses the initializer of a constant global that the source
+6. **The target uses the initializer of a constant global that the source
    can't rely on** (12 results). For `weak constant` and
    `externally_initialized constant` globals, the source treats the
    contents as unknown, but the lifted target's copy has the initializer,
@@ -144,8 +134,6 @@ suite; only AArch64 was tested.
   rejected on RV64 unless the function has Zvfbfmin (through
   `"target-features"`): without it llc splits them into scalars.
 - **Vectors of pointers** are rejected on both targets (4.D).
-- **Stack arguments:** incoming stack arguments capped at 32 slots (256 bytes,
-  `numStackSlots`).
 - **Target configuration:** only ELF psABI targets with 64-bit pointers are
   accepted (not Darwin or Windows), except with `--asm-input`. The test suite
   always passes `-mtriple` (and `-mattr=+rva23u64` on RV64), so PIC code and
@@ -408,7 +396,7 @@ No soundness holes known. False alarms:
     ret void
   }
   ```
-- See also 1.A items 5–7, found by the 2026-12-15 AArch64 run.
+- See also 1.A items 4–6, found by the 2026-12-15 AArch64 run.
 
 ## 3.B ABI / calling convention
 
@@ -1143,7 +1131,7 @@ Until this is fixed, backend-tv can't replace an `i64` load that feeds an
 `inttoptr` with a `ptr` load. `inttoptr` makes Alive2 slow, and loads feed
 nearly all of the `inttoptr` instructions (not counting constant expressions)
 still left in the lifted code for our tests. Loading a `ptr` is also one of
-the possible fixes for 1.A item 5.
+the possible fixes for 1.A item 4.
 
 ## 5.R `ptrmask` that aligns a local pointer more strictly than its block loses memory accesses
 

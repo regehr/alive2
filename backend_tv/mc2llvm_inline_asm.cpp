@@ -642,7 +642,7 @@ void mc2llvm::sizeInlineAsmStack() {
     return;
   uint64_t grow = alignTo((uint64_t)-lowest, 16);
   stackBytes += grow;
-  stackSize = getUnsignedIntConst(stackBytes + 8 * numStackSlots, 64);
+  stackSize = getUnsignedIntConst(stackBytes + incomingArgBytes, 64);
   auto *alloc = cast<CallInst>(stackMem);
   alloc->setArgOperand(0, stackSize);
   // Move all existing addresses up by grow, including entry SP. Leave

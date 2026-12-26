@@ -1671,9 +1671,9 @@ pair<BasicBlock *, BasicBlock *> mc2llvm::getBranchTargetsOperand(int op) {
   return {taken, not_taken};
 }
 
-// allocate stackBytes of stack, plus the stack slots, in LLVMBB. the
-// memory comes from a custom allocator, which fixupOptimizedTgt() turns
-// into an alloca once optimization is done
+// allocate stackBytes of stack, plus the incoming stack argument area, in
+// LLVMBB. the memory comes from a custom allocator, which
+// fixupOptimizedTgt() turns into an alloca once optimization is done
 void mc2llvm::createStackMem() {
   auto i64 = getIntTy(64);
   auto *allocTy =
@@ -1691,7 +1691,7 @@ void mc2llvm::createStackMem() {
   myAlloc->addFnAttrs(B1);
   myAlloc->addParamAttr(1, Attribute::AllocAlign);
   myAlloc->addFnAttr("alloc-family", "backend-tv-alloc");
-  stackSize = getUnsignedIntConst(stackBytes + (8 * numStackSlots), 64);
+  stackSize = getUnsignedIntConst(stackBytes + incomingArgBytes, 64);
 
   stackMem = CallInst::Create(myAlloc, {stackSize, getUnsignedIntConst(16, 64)},
                               "stack", LLVMBB);
@@ -2116,6 +2116,7 @@ void mc2llvm::checkSupport(Function *srcFn) {
       exit(-1);
     }
   }
+  incomingArgBytes = CC.stackArgBytes();
 
   // a non-vector return is checked against the calling convention model
   // below, once everything else has been

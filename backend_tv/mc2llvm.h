@@ -134,8 +134,11 @@ public:
   // Maximum scratch requirement of any source-side inline asm block.
   uint64_t inlineAsmStackBytes{0};
 
-  // number of 8-byte stack slots for parameters
-  const unsigned numStackSlots = 32;
+  // size of the function's incoming stack argument area, which starts at the
+  // entry SP. the stack block ends right after it: what's above belongs to
+  // the caller, and accessing it is UB. set by checkSupport(); a source-side
+  // inline asm block has no such area
+  uint64_t incomingArgBytes{0};
 
   mc2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
           std::unordered_map<unsigned, llvm::Instruction *> &lineMap,

@@ -1458,11 +1458,6 @@ void arm2llvm::platformInit() {
             (loc.kind == ArgLoc::Vector ? AArch64::Q0 : AArch64::X0) + limb.reg;
         createStore(limbVals[i], RegFile[Reg]);
       } else {
-        if (limb.stackOffset / 8 >= numStackSlots) {
-          *out << "\nERROR: maximum stack slots for parameter values "
-                  "exceeded\n\n";
-          exit(-1);
-        }
         auto addr = createGEP(getIntTy(8), paramBase,
                               {getUnsignedIntConst(limb.stackOffset, 64)}, "");
         createStore(limbVals[i], addr);

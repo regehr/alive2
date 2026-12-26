@@ -1155,11 +1155,6 @@ void riscv2llvm::platformInit() {
         if (limb.inReg) {
           createStore(limbVals[i], RegFile[RISCV::X10 + limb.reg]);
         } else {
-          if (limb.stackOffset / 8 >= numStackSlots) {
-            *out << "\nERROR: maximum stack slots for parameter values "
-                    "exceeded\n\n";
-            exit(-1);
-          }
           auto addr = createGEP(
               i8ty, paramBase, {getUnsignedIntConst(limb.stackOffset, 64)}, "");
           createStore(limbVals[i], addr);
