@@ -76,11 +76,6 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
     return createBFloatTrunc(newGlobal, ty);
 
   // is the global the address of a function?
-  if (newGlobal == liftedFn->getName()) {
-    // pointer to the function we're lifting into is a special case
-    debug() << "  yay it's me!\n";
-    return liftedFn;
-  }
   if (auto *f = srcFn->getParent()->getFunction(newGlobal)) {
     debug() << "  creating function '" << newGlobal << "'\n";
     return copyFunctionToTarget(f, newGlobal);
@@ -1767,10 +1762,17 @@ pair<Function *, Function *> mc2llvm::run() {
   assertDecl = Function::Create(assertTy, Function::ExternalLinkage,
                                 "llvm.assert", LiftedModule);
 
-  // create a fresh function
+  // create a fresh function. it doesn't get the source function's name,
+  // because that name stands for the callee of a recursive call, which
+  // Alive2 treats like any other unknown function. if the lifted code were
+  // the definition of its own callee, LLVM could use facts about the callee
+  // (say, that it never returns) that Alive2 has no way to justify
+  auto liftedName = srcFn->getName().str() + ".lifted";
+  while (srcFn->getParent()->getNamedValue(liftedName))
+    liftedName += "_";
   liftedFn =
       Function::Create(srcFn->getFunctionType(), GlobalValue::ExternalLinkage,
-                       0, srcFn->getName(), LiftedModule);
+                       0, liftedName, LiftedModule);
   liftedFn->copyAttributesFrom(srcFn);
   // A nofpclass violation makes an argument poison, lane by lane for a
   // vector. The machine code sees concrete bits, but the lifted code

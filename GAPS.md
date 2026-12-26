@@ -17,7 +17,7 @@ A 2026-12-15 AArch64 run over `CodeGen/Generic`, `CodeGen/AArch64`, and
 26,682 failed-to-prove (15,239 of them SMT timeouts, 5,559 "source is
 always UB", see 4.A), 64,653 unsupported, 7,046 llc aborts, 457 wall-clock
 timeouts, 397 incorrect, 6 segfaults (5 in llc's `WinCFGuard`), and 1
-Alive2 error. Most incorrect results are false alarms (1.A items 6–9, 3.A,
+Alive2 error. Most incorrect results are false alarms (1.A items 6–8, 3.A,
 5.D); four looked like real LLVM bugs. The most common reasons for
 rejecting a function were scalable vectors (10,965), vector arguments or
 returns that aren't 8 or 16 bytes (7,094), non-zero address spaces
@@ -99,7 +99,7 @@ backend-introduced libcalls (1,471, see 1.E).
    SP statically (`backend_tv/mc2llvm_stack.cpp`). Functions that realign SP
    or have a variable-sized frame can still rely on it surviving.
 
-Items 6–9 were found in the 2026-12-15 AArch64 run over the LLVM test
+Items 6–8 were found in the 2026-12-15 AArch64 run over the LLVM test
 suite; only AArch64 was tested.
 
 6. **An indirect call through a function pointer loaded from memory gives a
@@ -140,25 +140,6 @@ suite; only AArch64 was tested.
    contents as unknown, but the lifted target's copy has the initializer,
    so loads give "Value mismatch". For example,
    `@c = weak constant i32 42` with `load i32, ptr @c` fails.
-9. **Self-recursive functions: the target optimizer treats the lifted body
-   as the callee's body.** The lifted target is a definition of the very
-   function it calls, so the O3 run on the target draws conclusions about
-   the callee from the lifted code. For
-   ```llvm
-   define i32 @f(i32 %x) {
-     %r = call i32 @f(i32 %x)
-     ret i32 %r
-   }
-   ```
-   the target becomes `call i32 @f(i32 %#0)` followed by `ret i32 undef`
-   ("Target's return value is more undefined"). In other cases it adds
-   `noalias` to the return value and replaces arguments of recursive calls
-   with `undef`. In the run this accounts for about 35 false alarms
-   (TailCallElim, MergeFunc, SCCP and Inline tests) and for one of the
-   Alive2 crashes in 5.O. Facts inferred this way could in principle also
-   hide a bug. The fix is to keep the target optimizer from seeing the
-   lifted function as a definition of the callee, for example by renaming
-   it before optimizing.
 
 ## 1.B ABI / calling convention
 
@@ -436,7 +417,7 @@ No soundness holes known. False alarms:
     ret void
   }
   ```
-- See also 1.A items 6–9, found by the 2026-12-15 AArch64 run.
+- See also 1.A items 6–8, found by the 2026-12-15 AArch64 run.
 
 ## 3.B ABI / calling convention
 
@@ -1053,10 +1034,7 @@ plain `build/alive-tv <file>`.
   (`alive2-crash-call-noalias-mismatch.ll`). With two calls,
   `FunctionExpr::add` fails its assertion (`smt/exprs.cpp:249`) in
   `mkLocalDisjAddrAxioms`, from `mkFnRet`. With one call the result is
-  "ERROR: Invalid expr", probably the same bug, and probably the cause of
-  the "Invalid expr" results in recursive Attributor and TailCallElim
-  tests (e.g. `Transforms/Attributor/memory_locations.ll:internal_only_rec`).
-  backend-tv reaches it through 1.A item 9 (`Attributor/nocapture-2.ll:srec16`).
+  "ERROR: Invalid expr", probably the same bug.
 - Not yet reduced: "SMT Error: unclassified exception" (5 AArch64
   functions, in SLPVectorizer tests and `InstCombine/fmul-sqrt.ll`).
 

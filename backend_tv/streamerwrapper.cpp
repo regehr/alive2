@@ -356,6 +356,12 @@ void MCStreamerWrapper::generateSuccessors() {
     } else if (IA.isUnconditionalBranch(last_mc_instr)) {
       std::string target = findTargetLabel(last_mc_instr);
       auto target_bb = MF.findBlockByName(target);
+      // the function's own symbol also labels its first block, but a jump
+      // to it is a recursive tail call, not a loop: LLVM's entry block has
+      // no predecessors, so llc never branches back to it. the exception is
+      // the jump that checkEntryBlock() made, in block 0
+      if (liftingFunction && i != 0 && target == funcSym)
+        target_bb = nullptr;
       if (target_bb) {
         cur_bb.addSucc(target_bb);
       } else {

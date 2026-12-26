@@ -308,8 +308,8 @@ public:
     return it == S.end() ? nullptr : &it->second;
   }
 
-  // the block a jump operand names, or null if it's not a label in this
-  // function
+  // the block that the current block's unconditional jump goes to, or null
+  // if the jump is a tail call; generateSuccessors() decides which it is
   llvm::BasicBlock *getBB(llvm::MCOperand &jmp_tgt) {
     assert(jmp_tgt.isExpr() && "[getBB] expected expression operand");
     assert(
@@ -317,7 +317,11 @@ public:
         "[getBB] expected symbol ref as jump operand");
     const llvm::MCSymbolRefExpr &SRE =
         cast<llvm::MCSymbolRefExpr>(*jmp_tgt.getExpr());
-    return BBsByName.lookup(SRE.getSymbol().getName());
+    auto name = SRE.getSymbol().getName();
+    for (auto *succ : MCBB->getSuccs())
+      if (succ->getName() == name)
+        return getBBByName(name);
+    return nullptr;
   }
 
   llvm::BasicBlock *getBBByName(llvm::StringRef name) {

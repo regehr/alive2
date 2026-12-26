@@ -232,6 +232,8 @@ private:
   // laid out after the code before it, so it can't be modeled as a
   // continuation of it
   std::string funcSym;
+  // false for inline asm, where funcSym is just the first label
+  const bool liftingFunction;
   llvm::MCSectionSubPair codeSec{nullptr, 0};
   bool FunctionEnded = false;
 
@@ -448,6 +450,7 @@ public:
                     std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
                     std::ostream *out, std::string funcSym)
       : MCStreamer{Context}, IA{IA}, MCII{MCII}, funcSym{std::move(funcSym)},
+        liftingFunction{!this->funcSym.empty()},
         lineMap{lineMap}, out{out} {}
 
   // finish the global being collected, if there is one. this happens at
