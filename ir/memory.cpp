@@ -2791,6 +2791,23 @@ expr Memory::blockValRefined(const Pointer &src, const Memory &tgt,
   }
 }
 
+expr Memory::bytesRefined(const Pointer &src, Memory &other,
+                          const Pointer &tgt, unsigned bytes,
+                          set<expr> &undef) {
+  auto bytes_src = [&] {
+    TmpValueChange tmp(next_local_bid, numLocals());
+    return load(src, bytes, undef, 1);
+  }();
+
+  set<expr> undef_tgt;
+  auto bytes_tgt = other.load(tgt, bytes, undef_tgt, 1);
+
+  AndExpr refines;
+  for (unsigned i = 0, e = bytes_src.size(); i != e; ++i)
+    refines.add(bytes_src[i].refined(bytes_tgt[i]));
+  return refines();
+}
+
 tuple<expr, Pointer, set<expr>>
 Memory::refined(const Memory &other, bool fncall,
                 const vector<PtrInput> *set_ptrs,

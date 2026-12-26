@@ -863,15 +863,9 @@ expr Pointer::fninputRefined(const Pointer &other, set<expr> &undef,
         other.isLogical().isFalse())
       return true;
 
-    set<expr> undef_tgt;
-    auto bytes1 = const_cast<Memory&>(m).load(*this, n, undef, 1);
-    auto bytes2 = const_cast<Memory&>(other.m).load(other, n, undef_tgt, 1);
-
-    expr refines = true;
-    for (unsigned i = 0, e = bytes1.size(); i != e; ++i) {
-      refines &= bytes1[i].refined(bytes2[i]);
-    }
-    return refines;
+    return const_cast<Memory&>(m)
+             .bytesRefined(*this, const_cast<Memory&>(other.m), other, n,
+                           undef);
   }
 
   expr local = d2 && (p2l.isLocal() || p2l.isByval()) &&
