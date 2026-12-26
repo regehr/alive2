@@ -86,6 +86,87 @@ void mc2llvm::markCallStack(uint64_t argBytes) {
   callStackMarkers.push_back({marker, argBytes});
 }
 
+/*
+ * The optimizer deletes a load whose result isn't used, sinks a load into the
+ * branch that uses it, deletes a store that is overwritten, and so on. All of
+ * these hide a fault that the machine code can take, so that Alive2 never gets
+ * to see it. Volatile keeps such an access as it is and where it is;
+ * fixupOptimizedTgt() makes it an ordinary access again.
+ *
+ * An access that can't fault doesn't need this, and is much easier to verify
+ * once it is optimized: the lifter's own register file, the function's stack
+ * frame, and global variables, at offsets that are known and in bounds.
+ */
+void mc2llvm::protectMemoryAccesses() {
+  // loads and stores of registers are direct uses of an alloca
+  auto accessesRegister = [](Instruction &i) {
+    return isa<AllocaInst>(getLoadStorePointerOperand(&i)->stripPointerCasts());
+  };
+  SmallVector<Instruction *, 32> accesses;
+  for (auto &i : instructions(*liftedFn))
+    if (isa<LoadInst, StoreInst>(i) && !accessesRegister(i))
+      accesses.push_back(&i);
+  if (accesses.empty())
+    return;
+
+  // as in clobberStackAtCalls(), promote the register file in a copy
+  ValueToValueMapTy VMap;
+  auto copy = CloneModule(*LiftedModule, VMap);
+  auto err = llvm_util::optimize_module(*copy, "function(sroa)");
+  if (!err.empty()) {
+    *out << "\nERROR: promoting the register file failed: " << err << "\n\n";
+    exit(-1);
+  }
+  auto &fn = *cast<Function>(VMap[liftedFn]);
+  DominatorTree DT(fn);
+  LoopInfo LI(DT);
+  AssumptionCache AC(fn);
+  TargetLibraryInfoImpl TLII(copy->getTargetTriple());
+  TargetLibraryInfo TLI(TLII);
+  ScalarEvolution SE(fn, TLI, AC, DT, LI);
+  StackAddresses addresses(SE);
+  auto *stack = cast<Instruction>(VMap[stackMem]);
+  auto stackBlockSize = cast<ConstantInt>(stackSize)->getZExtValue();
+
+  // is the access within size bytes of base, on every execution?
+  auto inBounds = [&](const SCEV *addr, Value *base, uint64_t size,
+                      uint64_t accessSize) {
+    auto baseAddr = SE.getPtrToAddrExpr(SE.getSCEV(base));
+    auto range = SE.getSignedRange(SE.getMinusSCEV(addr, baseAddr));
+    auto *offset = range.getSingleElement();
+    return offset && accessSize <= size && !offset->isNegative() &&
+           offset->ule(size - accessSize);
+  };
+
+  auto cannotFault = [&](Instruction *access) {
+    auto accessSize = DL.getTypeStoreSize(getLoadStoreType(access));
+    if (accessSize.isScalable())
+      return false;
+    auto *ptr = getLoadStorePointerOperand(access);
+    auto addr =
+        addresses.visit(SE.getPtrToAddrExpr(SE.getSCEV(ptr)));
+    if (inBounds(addr, stack, stackBlockSize, accessSize))
+      return true;
+    auto *gv = dyn_cast<GlobalVariable>(getUnderlyingObject(ptr));
+    if (!gv || (isa<StoreInst>(access) && gv->isConstant()))
+      return false;
+    return inBounds(addr, gv, DL.getTypeAllocSize(gv->getValueType()),
+                    accessSize);
+  };
+
+  for (auto *i : accesses) {
+    // SROA doesn't touch these accesses, but if it ever does, be safe
+    auto *copied = dyn_cast_or_null<Instruction>(VMap.lookup(i));
+    if (copied && copied->getOpcode() == i->getOpcode() &&
+        cannotFault(copied))
+      continue;
+    if (auto *load = dyn_cast<LoadInst>(i))
+      load->setVolatile(true);
+    else
+      cast<StoreInst>(i)->setVolatile(true);
+  }
+}
+
 void mc2llvm::clobberStackAtCalls() {
   if (callStackMarkers.empty())
     return;

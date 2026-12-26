@@ -1206,6 +1206,8 @@ public:
   std::vector<std::pair<llvm::CallInst *, uint64_t>> callStackMarkers;
   void markCallStack(uint64_t argBytes);
   void clobberStackAtCalls();
+  // keep the optimizer from hiding memory accesses that can fault
+  void protectMemoryAccesses();
   // set by marshallArgs(): the size of the call's stack argument area
   uint64_t callStackArgBytes{0};
 

@@ -2202,6 +2202,15 @@ void mc2llvm::splitSinCos(Function *fn) {
 }
 
 void mc2llvm::fixupOptimizedTgt(Function *tgt) {
+  // undo protectMemoryAccesses(). the source has no volatile accesses, so
+  // every one that's here is ours
+  for (auto &i : instructions(*tgt)) {
+    if (auto *load = dyn_cast<LoadInst>(&i))
+      load->setVolatile(false);
+    else if (auto *store = dyn_cast<StoreInst>(&i))
+      store->setVolatile(false);
+  }
+
   // InstCombine fuses llvm.sin and llvm.cos of the same value into
   // llvm.sincos, which src -- not optimized -- may not do; see splitSinCos()
   splitSinCos(tgt);

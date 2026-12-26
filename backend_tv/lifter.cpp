@@ -115,6 +115,7 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
   auto [adjustedSrc, tgtFn] = lifter->run();
 
   lifter->clobberStackAtCalls();
+  lifter->protectMemoryAccesses();
 
   auto tgtModule = tgtFn->getParent();
 
