@@ -18,7 +18,7 @@ A 2026-12-15 AArch64 run over `CodeGen/Generic`, `CodeGen/AArch64`, and
 always UB", see 4.A), 64,653 unsupported, 7,046 llc aborts, 457 wall-clock
 timeouts, 397 incorrect, 6 segfaults (5 in llc's `WinCFGuard`), and 1
 Alive2 error. Most incorrect results are false alarms (1.A items 4–6, 3.A,
-5.D); four looked like real LLVM bugs. The most common reasons for
+5.C); four looked like real LLVM bugs. The most common reasons for
 rejecting a function were scalable vectors (10,965), vector arguments or
 returns that aren't 8 or 16 bytes (7,094), non-zero address spaces
 (4,237), unsupported vector element types (3,696), unsupported
@@ -55,7 +55,8 @@ backend-introduced libcalls (1,471, see 1.E).
    address to a callee is a false alarm: "Source is more defined than target".
    Seen in `caller_no_realign2048` and `caller_no_realign4096` in
    `CodeGen/RISCV/stack-realignment.ll`, where `"no-realign-stack"` makes llc
-   allocate the over-aligned alloca dynamically. Only RV64 was tested.
+   allocate the over-aligned alloca dynamically. On AArch64, passing an
+   `align 2048` alloca to a callee fails the same way.
 
 3. **Alive2 core soundness holes** that backend-tv exposes: a returned
    stack pointer's offset is unconstrained in asm mode (5.A), and local
@@ -72,7 +73,8 @@ backend-introduced libcalls (1,471, see 1.E).
    or have a variable-sized frame can still rely on it surviving.
 
 Items 4–6 were found in the 2026-12-15 AArch64 run over the LLVM test
-suite; only AArch64 was tested.
+suite. The examples for items 4 and 6 fail on RV64 too; the one for item 5
+verifies there.
 
 4. **An indirect call through a function pointer loaded from memory gives a
    false alarm** (82 of the run's 397 "incorrect" results). The lifter loads
@@ -119,7 +121,7 @@ suite; only AArch64 was tested.
   the function being verified and at call sites. That covers Clang's
   `[2 x i64]` small structs and HFA `[4 x float]`.
 - **Pass-by-reference:** `byval` is rejected; `sret` on the source function is
-  rejected by Alive2's own IR translation (5.K).
+  rejected by Alive2's own IR translation (5.J).
 - **Varargs:** definitions and calls are rejected, as is `va_arg`.
 - **FP types:** `fp128` is rejected on both targets. Vectors of `bfloat` are
   rejected on RV64 unless the function has Zvfbfmin (through
@@ -149,15 +151,15 @@ functions), `llvm.objc.*` intrinsics (253), the `swifterror`,
 `swiftasync` and `swiftself` attributes (94), and functions with
 `available_externally` linkage (32), which llc doesn't emit. Some
 rejections come from Alive2's IR translation rather than from backend-tv:
-byte types, some metadata kinds, and metadata-typed arguments (5.P).
+byte types, some metadata kinds, and metadata-typed arguments (5.O).
 
 backend-tv strips `noalias` parameters, `!tbaa`, `!tbaa.struct`, `!noalias`
 and `!alias.scope` from the source, with a warning, so the facts they carry
-are never checked (4.B, 5.F).
+are never checked (4.B, 5.E).
 
 ## 1.D Source intrinsics Alive2 doesn't model
 
-See 5.H. On the backend-tv side, the target module's optimizer adds libcall
+See 5.G. On the backend-tv side, the target module's optimizer adds libcall
 attributes the source doesn't have (`pow` gets `memory(errnomem: write)`).
 
 ## 1.E Backend-introduced libcalls
@@ -169,15 +171,15 @@ symbol not found":
 - i128↔FP conversions (`__floattidf`, `__fixunssfti`, `__fixsfti`,
   `__floatuntidf`)
 - `frem` (`fmodf`)
-- `ldexp`
+- `ldexp` on `double`
 - `llvm.clear_cache` (`__clear_cache` on AArch64, `__riscv_flush_icache` on
   RV64)
 
 The AArch64 run had 1,471 of these. Most are libm calls that llc emits
 for FP intrinsics with no instruction: `frexpf` (181), `fmodf`/`fmod`
 (221), `exp2f`/`exp2` (130), `logf`, `log2f`, `log10f` and their double
-versions, `sinf`, `cosf`, `tanf`, `atan2f`, the hyperbolic and inverse
-trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
+versions, `sinf`, `cos`, `tanf`, `atan2f`, the hyperbolic (except `coshf`)
+and inverse trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
 
 - `__safestack_unsafe_stack_ptr` (58, SafeStack)
 - `__arm_get_current_vg` (39, SME)
@@ -196,7 +198,7 @@ trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
   `frm`/`fflags`/`fcsr`, constrained intrinsics with a rounding mode other
   than `round.tonearest`, a `denormal_fpenv` other than IEEE (including
   `dynamic`, and a non-IEEE mode for `float` only), and, since FP exceptions
-  aren't modeled (5.J), constrained intrinsics with `fpexcept.strict` or
+  aren't modeled (5.I), constrained intrinsics with `fpexcept.strict` or
   `fpexcept.maytrap`.
 - **Jump tables** are lifted only for the default code model and
   relocation model: RV64's absolute `.word .LBB…` entries, and AArch64's
@@ -222,13 +224,13 @@ trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
   llc.
 - **Huge read-only globals:** a constant global that the target reads is
   rejected ("Unsupported constant") when any array in its lifted
-  initializer is over Alive2's size limit (5.N). Writable globals of any
+  initializer is over Alive2's size limit (5.M). Writable globals of any
   size are fine: their initializers aren't translated.
 - **`.set`, `.equ`, and `sym = value`**: using a symbol that one of these
   assigns is rejected.
 - **`.uleb128`, `.sleb128`, and `.org`** in a section that's loaded are
   rejected rather than modeled.
-- **Solver scalability:** see 5.G (and the loop slowdown, 5.C).
+- **Solver scalability:** see 5.F.
 - **Pseudo-probes** (`.pseudoprobe` directives and the `.pseudo_probe`
   section, from SampleProfile's pseudo-probe instrumentation) are rejected
   with a confusing "the label '' clashes with a name the lifter uses" (20
@@ -280,7 +282,7 @@ None known.
 ## 2.C RVV modeling
 
 - **One VLEN per run:** VLEN = 64 × vscale (`--single-vscale`, default 2, so
-  VLEN=128). Checking several VLENs waits on the multi-vscale work (5.L).
+  VLEN=128). Checking several VLENs waits on the multi-vscale work (5.K).
   A function whose `"target-features"` require a larger VLEN (`+zvl256b`
   and up) is rejected (854 functions in the 2026-12-15 run, 753 of them
   LoopVectorize tests). backend-tv should raise vscale to match.
@@ -328,12 +330,9 @@ None known.
 
 Reachable with per-function `"target-features"` or `.option arch`.
 
-- Zvbc tests use only small constant multipliers: Alive2's encoding of
-  `llvm.clmul` is slow for the solver, and symbolic x symbolic, and even
-  `clmul(x, 5)`, time out.
-- `vaesdm` (both forms) runs Alive2's SMT out of memory, and `vghsh`/`vgmul`
-  time out even on concrete inputs. The GCM multiply is unrolled as 128
-  bit-serial steps; a clmul-and-reduce formulation might be cheaper.
+- `vghsh`/`vgmul` time out even on concrete inputs. The GCM multiply is
+  unrolled as 128 bit-serial steps; a clmul-and-reduce formulation might be
+  cheaper.
 - SEW = 64 for `vsha2*` is accepted even when only Zvknha is enabled.
 
 Unsupported:
@@ -360,7 +359,7 @@ No soundness holes known. False alarms:
   than target". A pointer that arrived as an argument verifies in the same
   position, and so does a pointer to a local passed in a register. Seen in
   `CodeGen/Generic/2003-05-28-ManyArgs.ll`. Loading the slot as a `ptr` might
-  fix it, but see 5.Q. Only AArch64 was tested.
+  fix it, but see 5.P. The example fails on RV64 too.
   ```llvm
   declare void @g(i64, i64, i64, i64, i64, i64, i64, i64, ptr)
   define void @f() {
@@ -379,7 +378,7 @@ No soundness holes known. False alarms:
 - **Vector arguments:** only 8- and 16-byte vectors. `<3 x i32>`, `<2 x i8>`
   and any `<N x i1>` are rejected, so `masked.load` with a mask argument fails.
 - **FP types:** vector arithmetic on `half` and `bfloat` is promoted to f32
-  lanes, which is slow for the solver (5.G).
+  lanes, which is slow for the solver (5.F).
 - **Calling conventions:** only C and fast. No `aarch64_vector_pcs` (different
   callee-saved registers), `preserve_most/all`, `swiftcc`, `tailcc`, `ghccc`.
 - **Other platforms:** Darwin's ABI (packed stack args, caller-extended
@@ -404,7 +403,7 @@ No soundness holes known. False alarms:
   in the AArch64 run, e.g. `Inline/inline-sign-return-address.ll`)
 
 Untested: `SQDMULH`/`SQRDMULH` and `SQDMULL/SQDMLAL/SQDMLSL` are lifted but
-have no tests, because `smul.fix.sat` times out (5.G). The saturating and
+have no tests, because `smul.fix.sat` times out (5.F). The saturating and
 rounding register shifts are only tested with a constant shift amount.
 
 ### Mostly reached via inline asm or target intrinsics
@@ -540,9 +539,10 @@ The sections are in the order that unblocks the most.
 
 ## 4.A Loops time out (both targets; fix this first)
 
-- **Asm mode is very slow when a source memory access sits in a block whose
-  UB can't be copied into the target**, which is always the case once a
-  loop is involved. This needs a change to the Alive2 core: see 5.C.
+- **Vectorized loops with an unknown trip count time out on AArch64.** For
+  example, `for (int i = 0; i < n; i++) a[i] += b[i];` with `restrict`
+  pointers times out at 40 s, both without unrolling and with source and
+  target unrolled by 5. The cause isn't known.
 - **Loops are never unrolled by default** (`--src-unroll`/`--tgt-unroll`
   default to 0). A loop that must run 4 times is reported as "Source function
   is always UB". Vectorized loops have a vector body, a remainder loop and
@@ -553,13 +553,13 @@ The sections are in the order that unblocks the most.
 ## 4.B Aliasing facts are stripped (both targets)
 
 Codegen that relies on the facts backend-tv strips (1.C) isn't exercised. The
-fix belongs in the Alive2 core (5.F).
+fix belongs in the Alive2 core (5.E).
 
 ## 4.C RV64: Alive2 semantics for VP/EVL intrinsics
 
 The loop vectorizer's RISC-V output uses EVL tail folding. 26 of the 29 RV64
 kernels that vectorized are blocked by this. The fix belongs in the Alive2
-core (5.E).
+core (5.D).
 
 ## 4.D Vectors of pointers (both targets)
 
@@ -573,11 +573,11 @@ blocks them.
 `vector.reduce.fadd` with `reassoc` is rejected on purpose on RV64 ("unordered
 floating-point reductions are not supported"), because the rounded result
 depends on the order of evaluation. AArch64 has the same problem with
-`FADDP`. Supporting this needs Alive2 semantics (5.I).
+`FADDP`. Supporting this needs Alive2 semantics (5.H).
 
 ## 4.F Longer term
 
-- Vector FP is expensive for the solver even outside loops (5.G).
+- Vector FP is expensive for the solver even outside loops (5.F).
 
 # Part 5: Changes to Alive2 Core
 
@@ -585,11 +585,11 @@ These items can't be fixed in `backend_tv/` or `tools/backend-tv.cpp`; they
 need changes to Alive2 itself (`ir/`, `smt/`, `llvm_util/`, `tools/transform.cpp`,
 and so on). Per AGENTS.md, check with the user before starting any of
 them. Soundness holes come first, then the rest ordered by how much they
-unblock; for the FP16 work, 5.G and 5.I matter most.
+unblock; for the FP16 work, 5.F and 5.H matter most.
 
 Asm mode is the target-side memory and value semantics that backend-tv turns
 on with `config::tgt_is_asm`: `Transform::preprocess` sets `FnAttrs::Asm` on
-the target, and `isAsmMode()` checks it. 5.A–5.D and 5.M come from an
+the target, and `isAsmMode()` checks it. 5.A–5.C and 5.L come from an
 asm-mode audit (2026-12-08; reproducers re-run 2026-12-15). In its
 reproducers the `.ll` file is the source and the `.s` file is handwritten
 target assembly:
@@ -670,47 +670,7 @@ passes stack slots to callees.
   `i64 0` and `tgt` storing `i64 1` to a `malloc(8)` block that each
   returns verifies. There is no backend-tv reproducer yet.
 
-## 5.C Asm mode is slow when source UB isn't copied to the target (4.A, 1.F)
-
-Any function with a loop is slow or times out. Plain alive-tv reproduces it:
-```llvm
-; src                              ; tgt
-define void @f(ptr %a) {           define void @f(ptr %a) {
-  br label %l                        store i32 0, ptr %a, align 4
-l:                                   ret void
-  store i32 0, ptr %a              }
-  ret void
-}
-```
-- `alive-tv --tgt-is-asm` spends 5–8 s in vcgen on this pair and then times
-  out in the solver. With `store; br label %l; l: ret` as the source (still
-  two blocks, but the store in the entry block) it takes 0.04 s, and a flat
-  source against a two-block target is just as fast. So the problem isn't
-  that the CFGs differ: it's which source block holds the access. Alignment
-  isn't a factor either (`align 1` and `align 4` in the target behave the
-  same).
-- Cause: `State::copyUBFromBB` (`ir/state.cpp`) copies a source block's UB
-  into the target block with the same path condition, but only when every
-  incoming edge of the source block matches an incoming edge of the target
-  block. The target's entry block has no incoming edges, so it can import
-  UB only from the source's entry block. Here the fact "%a is
-  dereferenceable for 4 bytes" sits in source block `l` and is never
-  imported, although `l`'s path is also `true`.
-- In asm mode, `Pointer::isDereferenceable` (`ir/pointer.cpp`) and
-  `Memory::computeAliasing` (`ir/memory.cpp`) call
-  `State::isImplied(p.isInbounds(true), ...)`. With the imported fact, this
-  is a syntactic hit. Without it, the only fact available is the target's
-  own physical-address constraint (`blk_addr(1) <= addr`,
-  `addr + 4 <= blk_addr(1) + blk_size(1)`, ...), and Z3 takes 3–4 s to
-  prove that small "UB inference" query unsat (89% of vcgen time in perf).
-  The target's access then stays in the physical-pointer form, which makes
-  the final refinement query hard as well.
-- An unrolled source loop puts its accesses in non-entry blocks whose
-  incoming edges never match a straight-line target, which would explain
-  the loop timeouts: a 2-iteration loop against straight-line asm times
-  out at 120 s in backend-tv but takes 0.1 s in normal alive-tv mode.
-
-## 5.D Asm mode rejects correct code
+## 5.C Asm mode rejects correct code
 
 - **Alignment inference makes correct unaligned target accesses UB.**
   `Transform::preprocess` walks the source and target CFGs in lockstep.
@@ -742,14 +702,14 @@ l:                                   ret void
   Without the call it verifies. A handwritten target that adds
   `andi a0, a0, 1` after the `lbu` verifies too.
 
-## 5.E VP/EVL intrinsics (4.C, 1.D)
+## 5.D VP/EVL intrinsics (4.C, 1.D)
 
 Alive2 treats these as unknown calls, so the loop vectorizer's EVL
 tail-folded loops, the usual shape of RVV loops, end in "failed-to-prove":
 
 - `experimental.get.vector.length`
 - the `vp.*` and `experimental.vp.*` intrinsics, except `vp.merge` and
-  `vp.{s,u}{div,rem}`; 5.H ranks the most common. Reductions such as
+  `vp.{s,u}{div,rem}`; 5.G ranks the most common. Reductions such as
   `vp.reduce.fadd` are also affected
 
 `get.vector.length` is the tricky one. LangRef makes it nondeterministic:
@@ -761,22 +721,22 @@ tail-folded loops, the usual shape of RVV loops, end in "failed-to-prove":
 Dropping the non-increasing rule would make the source too permissive, and
 so would approve too much.
 
-## 5.F `noalias` parameters and `!tbaa.struct` (4.B, 1.C)
+## 5.E `noalias` parameters and `!tbaa.struct` (4.B, 1.C)
 
 Alive2's IR translation rejects both, which is why backend-tv strips them
 from the source (1.C). The `ParamAttrs::NoAlias`
 flag exists but has no semantics for parameters. Giving it a meaning would
 let backend-tv keep the facts and check codegen that relies on them.
 
-## 5.G Solver scalability (1.F, 3.B, 3.C, 4.F)
+## 5.F Solver scalability (1.F, 3.B, 3.C, 4.F)
 
 - These time out on both targets: `mul i128`, `smul.with.overflow.i64`,
   and a 16-byte align-1 `memcpy` (on RV64 it ran out of memory at 300 s).
   So does a struct-copy `memcpy`.
-- On RV64, scalar `sqrt`, `half` arithmetic, and `lround` need more than
+- On RV64, `double` `sqrt`, `half` arithmetic, and `lround` need more than
   30 s but finish within 300 s. `<2 x i64>` `sdiv`, `fptosi`/`sqrt`/`fma` on
   small FP vectors, and several scalable FP operations time out at 30 s.
-- AArch64 `sqrt` times out at 60 s. 8-lane `half` arithmetic and vector
+- AArch64 `double` `sqrt` times out at 60 s. 8-lane `half` arithmetic and vector
   FMA/FDIV/FSQRT time out at 300 s, 4-lane `half` arithmetic is usually too
   slow, and even 4-lane `float` FADD/FMUL take minutes.
 - `smul.fix.sat`, even on one `i16`, times out in plain alive-tv against
@@ -784,13 +744,13 @@ let backend-tv keep the facts and check codegen that relies on them.
 
 A cheaper encoding of FP operations, or of NaN propagation, would help most.
 
-## 5.H Other intrinsics and library calls Alive2 doesn't model (1.D)
+## 5.G Other intrinsics and library calls Alive2 doesn't model (1.D)
 
 These are lifted fine, but Alive2 treats them as unknown calls in the source,
 so the answer is always "failed-to-prove":
 
 - generic vector intrinsics: `stepvector`, and those in the table below
-- FP reductions (5.I)
+- FP reductions (5.H)
 - target intrinsics (`llvm.riscv.*` except `orc.b`, `llvm.aarch64.*`)
 - `returnaddress`, `frameaddress`, `stacksave`/`stackrestore`
 - libm calls
@@ -817,7 +777,7 @@ and so are RVV masked and unmasked forms.
 | 5 | `llvm.experimental.vp.strided.load` | 253 | 253 | 7 |
 | 6 | `llvm.riscv.vsoxei` | 224 | 224 | 4 |
 | 7 | `llvm.riscv.vsuxei` | 222 | 222 | 4 |
-| 8 | `llvm.type.test` (rejected, see 5.P) | 201 | 201 | 105 |
+| 8 | `llvm.type.test` (rejected, see 5.O) | 201 | 201 | 105 |
 | 9 | `llvm.masked.load` | 169 | 155 | 27 |
 | 10 | `llvm.riscv.vle` | 160 | 143 | 15 |
 | 11 | `llvm.riscv.vsub` | 158 | 155 | 8 |
@@ -846,7 +806,7 @@ and so are RVV masked and unmasked forms.
 | 34 | `llvm.riscv.vslidedown` | 127 | 123 | 7 |
 | 35 | `llvm.vp.store` | 125 | 118 | 12 |
 
-- 1,352 functions are blocked only by VP intrinsics (5.E). This and the table
+- 1,352 functions are blocked only by VP intrinsics (5.D). This and the table
   leave out the 638 blocked only by `vp.{s,u}{div,rem}`, which are now modeled.
   Those with elements wider than `i8` tend to time out instead.
 - `llvm.riscv.*` accounts for 12,182 functions, spread over 208 intrinsics.
@@ -916,7 +876,7 @@ call. Another 750 were rejected on an unsupported intrinsic. These are the top
   intrinsics they need aren't counted.
 - As for RV64, the counts are upper bounds.
 
-## 5.I FP reductions (4.E, 1.D)
+## 5.H FP reductions (4.E, 1.D)
 
 Alive2 treats `vector.reduce.fadd` and `vector.reduce.fmul` as unknown
 calls, ordered or not, even with `fast` and on `<4 x half>`. So reductions
@@ -925,26 +885,26 @@ that llc lowers to `faddp` always end in "failed-to-prove".
 - Ordered reductions need only the sequential semantics.
 - With `reassoc`, they need semantics that allow any order of association.
 
-## 5.J FP exceptions (1.F)
+## 5.I FP exceptions (1.F)
 
 Neither side models FP exception flags or traps. Modeling them would let
 backend-tv accept the constrained intrinsics it now rejects for this reason
 (1.F), and would catch miscompiles that change only which exceptions are
 raised.
 
-## 5.K `sret` on the source function (1.B)
+## 5.J `sret` on the source function (1.B)
 
 Rejected by Alive2's IR translation: plain `alive-tv` reports an Alive2
 error on `define void @f(ptr sret([4 x i64]) %p)`.
 
-## 5.L Checking several VLENs (2.C)
+## 5.K Checking several VLENs (2.C)
 
 Alive2 checks scalable vectors at one concrete vscale
 (`config::vscale_value`, set by `--single-vscale`). Checking several VLENs
 in one run needs a symbolic vscale in the core; the alternative is for
 backend-tv to run once per VLEN.
 
-## 5.M Asm-mode audit: unresolved cases
+## 5.L Asm-mode audit: unresolved cases
 
 These timed out (once even with a 10-minute SMT limit), so it is unknown
 whether asm mode handles them correctly:
@@ -953,7 +913,7 @@ whether asm mode handles them correctly:
 - the source returns `ptrtoint` of an alloca, and the target returns an
   SP-derived integer
 
-## 5.N Large arrays (1.F)
+## 5.M Large arrays (1.F)
 
 `llvm_type2alive` rejects array types with more than 100 × 1024 elements
 (`llvm_util/utils.cpp`), and constant aggregates are translated element by
@@ -961,9 +921,9 @@ element, so a large read-only global can't be used. backend-tv lifts
 `.zero`/`.space`/`.fill` runs as `[N x i8]` arrays, so for zero-filled runs
 a cheaper encoding of `zeroinitializer` would be enough.
 
-## 5.O Crashes and SMT errors on valid input
+## 5.N Crashes and SMT errors on valid input
 
-The crash reproducers are `ready_to_report/alive2-crash-*.ll`; each crashes
+The crash reproducers are `queue_of_bugs/alive2-crash-*.ll`; each crashes
 plain `build/alive-tv <file>`.
 
 - **`allockind("alloc")` without `allocsize`**
@@ -984,7 +944,7 @@ plain `build/alive-tv <file>`.
 - Not yet reduced: "SMT Error: unclassified exception" (5 AArch64
   functions, in SLPVectorizer tests and `InstCombine/fmul-sqrt.ll`).
 
-## 5.P IR that Alive2's translation rejects or loses
+## 5.O IR that Alive2's translation rejects or loses
 
 Seen in the 2026-12-15 AArch64 run:
 
@@ -1021,7 +981,7 @@ Seen in the 2026-12-15 AArch64 run:
   `InstCombine/malloc-free.ll`, `allocsize.ll`, `dead-alloc-elim.ll`, and
   GlobalDCE's `make_*` tests. Not examined yet.
 
-## 5.Q Asm mode: loading a pointer from mismatched pointer bytes gives the wrong address
+## 5.P Asm mode: loading a pointer from mismatched pointer bytes gives the wrong address
 
 False alarms and false approvals. When every byte loaded by a `ptr` load is
 a pointer byte, the load returns the pointer that the first byte came from,
@@ -1107,12 +1067,12 @@ nearly all of the `inttoptr` instructions (not counting constant expressions)
 still left in the lifted code for our tests. Loading a `ptr` is also one of
 the possible fixes for 1.A item 4.
 
-## 5.R `ptrmask` that aligns a local pointer more strictly than its block loses memory accesses
+## 5.Q `ptrmask` that aligns a local pointer more strictly than its block loses memory accesses
 
 False alarms and, in asm mode, false approvals. When a `ptrmask` rounds a
 pointer into an alloca down to a larger alignment than the alloca has, stores
 through the result are lost, and loads through it don't see what's in the
-alloca. This isn't 5.Q: no pointers are loaded or stored here.
+alloca. This isn't 5.P: no pointers are loaded or stored here.
 
 `Memory::mayalias` in `ir/memory.cpp` rules out a local block that is less
 aligned than the access, unless the block's address has been observed.
