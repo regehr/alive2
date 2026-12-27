@@ -65,6 +65,12 @@ generateAsm(llvm::Module &, llvm::TargetMachine &TM,
             std::map<std::string, uint64_t> *FrameSizes = nullptr);
 
 /*
+ * marks the placeholders that mc2llvm::createSharedInt() makes; the value
+ * of the attribute is the key
+ */
+constexpr const char *sharedIntAttr = "backend-tv-shared-int";
+
+/*
  * lift textual assembly to LLVM IR. TM should be the target machine
  * used to generate the assembly, and lineMap should
  * come from addDebugInfo(). it's fine to pass an empty

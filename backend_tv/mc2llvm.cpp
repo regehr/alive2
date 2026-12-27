@@ -1456,6 +1456,49 @@ CallInst *mc2llvm::createUnknownInt(unsigned Width) {
   return CallInst::Create(cast<Function>(decl), {}, nextName(), LLVMBB);
 }
 
+// an arbitrary integer that is the same everywhere it's used, in the source
+// (by lifted inline asm) and in the target: a choice that the architecture
+// leaves to the implementation, but that an implementation makes only once.
+// a freeze would instead be a new choice each time. uses with the same key
+// get the same value.
+//
+// this makes a call to a placeholder, which liftFunc() replaces with an extra
+// argument of both functions. unlike createUnknownInt()'s, these calls can be
+// merged, moved, and deleted
+CallInst *mc2llvm::createSharedInt(const string &key, unsigned width) {
+  auto isOurs = [&](GlobalValue *gv) {
+    auto *f = dyn_cast<Function>(gv);
+    return f && f->hasFnAttribute(sharedIntAttr);
+  };
+  // lifted inline asm leaves its placeholders in the source module, and
+  // sharing a name with those is fine
+  string baseName = "__backend_tv_shared_" + key;
+  string name = baseName;
+  for (unsigned suffix = 0;; ++suffix) {
+    auto *inSrc = srcFn->getParent()->getNamedValue(name);
+    auto *inTgt = LiftedModule->getNamedValue(name);
+    if ((!inSrc || isOurs(inSrc)) && (!inTgt || isOurs(inTgt)))
+      break;
+    name = baseName + "." + to_string(suffix);
+  }
+  auto *F = LiftedModule->getFunction(name);
+  if (!F) {
+    F = Function::Create(FunctionType::get(getIntTy(width), false),
+                         GlobalValue::ExternalLinkage, name, LiftedModule);
+    F->addRetAttr(Attribute::NoUndef);
+    F->addFnAttr(Attribute::NoCallback);
+    F->addFnAttr(Attribute::NoFree);
+    F->addFnAttr(Attribute::NoSync);
+    F->addFnAttr(Attribute::NoUnwind);
+    F->addFnAttr(Attribute::WillReturn);
+    F->addFnAttr(Attribute::Speculatable);
+    F->setMemoryEffects(MemoryEffects::none());
+    F->addFnAttr(sharedIntAttr, key);
+  }
+  assert(F->getReturnType() == getIntTy(width));
+  return CallInst::Create(F, {}, nextName(), LLVMBB);
+}
+
 void mc2llvm::invalidateReg(unsigned Reg, unsigned Width) {
   auto F = createUnknownInt(Width);
   createStore(F, RegFile[Reg]);

@@ -1008,6 +1008,7 @@ public:
   }
 
   llvm::CallInst *createUnknownInt(unsigned Width);
+  llvm::CallInst *createSharedInt(const std::string &key, unsigned width);
 
   llvm::Value *createTrunc(llvm::Value *v, llvm::Type *t) {
     if (v->getType() == t)

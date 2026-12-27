@@ -254,17 +254,7 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 
 ## 2.A Bugs and soundness holes
 
-1. **`vset{i}vli` picks `vl` independently each time.** With AVL between
-   VLMAX and 2×VLMAX, the spec lets the implementation choose `vl`, but the
-   same AVL and VLMAX always give the same `vl`. The lifter lets each
-   `vsetivli` choose on its own. In the target this is a false alarm
-   (`tests/riscv-tv/extensions/v/vsetvli-deterministic`); in source-side
-   inline asm it is a false approval
-   (`tests/riscv-tv/inline-asm/vsetvli-deterministic-wrong`). Both tests are
-   XFAIL. The choice should be a `memory(none)` function of AVL and VLMAX,
-   but Alive2 makes a target call with no matching source call UB, so this
-   waits for shared uninterpreted functions for `speculatable` calls in the
-   Alive2 core.
+None known.
 
 ## 2.B ABI / calling convention
 

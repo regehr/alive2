@@ -186,24 +186,46 @@ Value *riscv2llvm::readVL() {
  * - otherwise any value in [ceil(AVL / 2), VLMAX]
  *
  * the spec also requires the choice in the last case to be deterministic
- * for a given AVL and VLMAX on a given implementation. that isn't modeled:
- * each vset{i}vli picks independently, which allows more behaviors than
- * real hardware and so cannot hide a bug
+ * for a given AVL and VLMAX on a given implementation. so the choices for
+ * all AVLs are packed into one arbitrary integer per VLMAX, which every
+ * vset{i}vli in the source and the target shares. it has a field for each
+ * AVL in [VLMAX, 2 * VLMAX), giving VLMAX - vl. that is at most
+ * VLMAX / 2 - 1, for AVL = VLMAX + 1, so log2(VLMAX) - 1 bits are enough;
+ * a field that's too big for its AVL means VLMAX
  */
 Value *riscv2llvm::computeVL(Value *avl, unsigned vlmax) {
   auto i64ty = getIntTy(64);
   auto VLMAX = getUnsignedIntConst(vlmax, 64);
   auto atMost = createICmp(ICmpInst::ICMP_ULE, avl, VLMAX);
+  assert(isPowerOf2_32(vlmax));
+  // the only AVL in between is 3, for VLMAX = 2, and ceil(3 / 2) = VLMAX
+  if (vlmax <= 2)
+    return createSelect(atMost, avl, VLMAX);
+
   auto atLeastTwice = createICmp(ICmpInst::ICMP_UGE, avl,
                                  getUnsignedIntConst(2 * uint64_t(vlmax), 64));
   // ceil(AVL / 2); this wraps for AVL = 2^64 - 1, but that case is
   // covered by atLeastTwice and the value is not used
   auto half = createRawLShr(createAdd(avl, getUnsignedIntConst(1, 64)),
                             getUnsignedIntConst(1, 64));
-  Value *pick = createUnknownInt(64);
-  auto inRange = createAnd(createICmp(ICmpInst::ICMP_UGE, pick, half),
-                           createICmp(ICmpInst::ICMP_ULE, pick, VLMAX));
-  Value *between = createSelect(inRange, pick, VLMAX);
+
+  unsigned fieldBits = Log2_32(vlmax) - 1;
+  unsigned width = vlmax * fieldBits;
+  auto widthTy = getIntTy(width);
+  auto resize = [&](Value *v, Type *ty) -> Value * {
+    if (v->getType()->getIntegerBitWidth() < ty->getIntegerBitWidth())
+      return createZExt(v, ty);
+    return createTrunc(v, ty);
+  };
+  auto choices = createSharedInt("vl_choices_vlmax" + to_string(vlmax), width);
+  auto field = createAnd(avl, getUnsignedIntConst(vlmax - 1, 64));
+  auto shift = createMul(field, getUnsignedIntConst(fieldBits, 64));
+  auto shifted = createRawLShr(choices, resize(shift, widthTy));
+  auto below = createAnd(resize(shifted, i64ty),
+                         getUnsignedIntConst(vlmax / 2 - 1, 64));
+  auto pick = createSub(VLMAX, below);
+  Value *between = createSelect(createICmp(ICmpInst::ICMP_UGE, pick, half),
+                                pick, VLMAX);
   Value *res = createSelect(atLeastTwice, VLMAX, between);
   res = createSelect(atMost, avl, res);
   assert(res->getType() == i64ty);

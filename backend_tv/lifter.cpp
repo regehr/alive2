@@ -1,5 +1,6 @@
 #include "llvm/IR/DIBuilder.h"
 #include "llvm/IR/DebugInfo.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/MCTargetOptionsCommandFlags.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -93,6 +94,78 @@ void addDebugInfo(Function *srcFn,
   verifyModule(M);
 }
 
+// the calls in fn to the placeholders made by mc2llvm::createSharedInt()
+static vector<pair<string, CallInst *>> sharedIntCalls(Function &fn) {
+  vector<pair<string, CallInst *>> calls;
+  for (auto &i : instructions(fn))
+    if (auto *ci = dyn_cast<CallInst>(&i))
+      if (auto *callee = ci->getCalledFunction();
+          callee && callee->hasFnAttribute(sharedIntAttr))
+        calls.emplace_back(
+            callee->getFnAttribute(sharedIntAttr).getValueAsString().str(), ci);
+  return calls;
+}
+
+// replace fn with a function that has an extra noundef argument for each
+// shared integer, and that uses it in place of the calls to the placeholder
+static Function *addSharedIntArgs(Function *fn,
+                                  const map<string, Type *> &shared) {
+  auto calls = sharedIntCalls(*fn);
+
+  auto *oldTy = fn->getFunctionType();
+  SmallVector<Type *, 8> params(oldTy->params());
+  for (auto &[key, ty] : shared)
+    params.push_back(ty);
+  auto *newFn = Function::Create(
+      FunctionType::get(oldTy->getReturnType(), params, oldTy->isVarArg()),
+      fn->getLinkage(), fn->getAddressSpace(), "", fn->getParent());
+  newFn->copyAttributesFrom(fn);
+  newFn->copyMetadata(fn, 0);
+  newFn->splice(newFn->begin(), fn);
+
+  auto *newArg = newFn->arg_begin();
+  for (auto &arg : fn->args()) {
+    arg.replaceAllUsesWith(newArg);
+    newArg->takeName(&arg);
+    ++newArg;
+  }
+  map<string, Argument *> argFor;
+  for (auto &[key, ty] : shared) {
+    newArg->setName("shared_" + key);
+    newArg->addAttr(Attribute::NoUndef);
+    argFor[key] = newArg++;
+  }
+  for (auto &[key, ci] : calls) {
+    ci->replaceAllUsesWith(argFor.at(key));
+    ci->eraseFromParent();
+  }
+
+  // a function that calls itself, or takes its own address, still refers to
+  // the original, which Alive2 treats as an unknown function either way
+  if (fn->use_empty()) {
+    newFn->takeName(fn);
+    fn->eraseFromParent();
+  } else {
+    newFn->setName(fn->getName() + ".shared");
+    fn->deleteBody();
+    fn->setComdat(nullptr);
+    fn->clearMetadata();
+  }
+  return newFn;
+}
+
+// turn the integers that src and tgt share into arguments. this comes last,
+// so that neither code generation nor lifting sees the extra arguments
+static pair<Function *, Function *> shareInts(Function *src, Function *tgt) {
+  map<string, Type *> shared;
+  for (auto *fn : {src, tgt})
+    for (auto &[key, ci] : sharedIntCalls(*fn))
+      shared[key] = ci->getType();
+  if (shared.empty())
+    return {src, tgt};
+  return {addSharedIntArgs(src, shared), addSharedIntArgs(tgt, shared)};
+}
+
 pair<Function *, Function *>
 liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
@@ -132,6 +205,7 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
   // Keep general LLVM optimization before this fixup: it restores unknown
   // machine values as freeze poison, which LLVM could otherwise refine to zero.
   lifter->fixupOptimizedTgt(tgtFn);
+  tie(adjustedSrc, tgtFn) = shareInts(adjustedSrc, tgtFn);
 
   debug() << "\n\noptimized lifted code:\n\n";
   debug() << moduleToString(tgtModule) << std::endl;
