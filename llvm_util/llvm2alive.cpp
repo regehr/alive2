@@ -44,9 +44,6 @@ FpRoundingMode parse_rounding(llvm::Instruction &i) {
     rm = fp->getRoundingMode();
   } else if (auto *ii = dyn_cast<llvm::IntrinsicInst>(&i);
              ii && ii->getIntrinsicID() == llvm::Intrinsic::fptrunc_round) {
-    // not a constrained intrinsic: its second operand is a rounding mode
-    // spelled like theirs, but it is the mode to round with, whatever the
-    // dynamic one is ("round.dynamic" is not allowed)
     auto *md = cast<llvm::MetadataAsValue>(ii->getArgOperand(1))->getMetadata();
     rm = llvm::convertStrToRoundingMode(cast<llvm::MDString>(md)->getString());
     overriding = true;
@@ -63,8 +60,11 @@ FpRoundingMode parse_rounding(llvm::Instruction &i) {
   case llvm::RoundingMode::TowardZero:        mode = FpRoundingMode::RTZ; break;
   default: UNREACHABLE();
   }
-  assert(!(overriding && mode == FpRoundingMode::Dynamic));
-  return {mode, overriding};
+  return FpRoundingMode(mode, overriding);
+}
+
+bool is_constrained(llvm::Instruction &i) {
+  return isa<llvm::ConstrainedFPIntrinsic>(&i);
 }
 
 FpExceptionMode parse_exceptions(llvm::Instruction &i) {
@@ -493,6 +493,7 @@ public:
       if (fn && argidx < fn->arg_size())
         approx |= !handleParamAttrs(attrs_fndef.getAttributes(attr_argidx),
                                     pattr, &arg, true);
+      setDefaultByValAlign(pattr, i.getParamByValType(argidx));
 
       if (i.paramHasAttr(argidx, llvm::Attribute::NoUndef)) {
         if (i.getArgOperand(argidx)->getType()->isAggregateType())
@@ -1034,7 +1035,7 @@ public:
       }
       ret = make_unique<FpTernaryOp>(*ty, value_name(i), *a, *b, *c, op,
                                      parse_fmath(i), parse_rounding(i),
-                                     parse_exceptions(i));
+                                     parse_exceptions(i), is_constrained(i));
       break;
     }
     case llvm::Intrinsic::copysign:
@@ -1075,7 +1076,8 @@ public:
       default: UNREACHABLE();
       }
       ret = make_unique<FpBinOp>(*ty, value_name(i), *a, *b, op, parse_fmath(i),
-                                 parse_rounding(i), parse_exceptions(i));
+                                 parse_rounding(i), parse_exceptions(i),
+                                 is_constrained(i));
       break;
     }
     case llvm::Intrinsic::canonicalize:
@@ -1122,7 +1124,8 @@ public:
       default: UNREACHABLE();
       }
       ret = make_unique<FpUnaryOp>(*ty, value_name(i), *val, op, parse_fmath(i),
-                                   parse_rounding(i), parse_exceptions(i));
+                                   parse_rounding(i), parse_exceptions(i),
+                                   is_constrained(i));
       break;
     }
     case llvm::Intrinsic::frexp:
@@ -1180,7 +1183,8 @@ public:
       }
       ret = make_unique<FpConversionOp>(*ty, value_name(i), *val, op,
                                         parse_rounding(i), parse_exceptions(i),
-                                        FpConversionOp::None, parse_fmath(i));
+                                        FpConversionOp::None, parse_fmath(i),
+                                        is_constrained(i));
       break;
     }
     case llvm::Intrinsic::experimental_constrained_fcmp:
@@ -1191,7 +1195,8 @@ public:
       auto *fcmp = cast<llvm::ConstrainedFPCmpIntrinsic>(&i);
       auto cond = parse_fcmp_cond(fcmp->getPredicate());
       ret = make_unique<FCmp>(*ty, value_name(i), cond, *a, *b, FastMathFlags(),
-                              parse_exceptions(i), fcmp->isSignaling());
+                              parse_exceptions(i), fcmp->isSignaling(),
+                              is_constrained(i));
       break;
     }
     case llvm::Intrinsic::is_fpclass:
@@ -1706,6 +1711,16 @@ public:
     return ret;
   }
 
+  // The alignment of a byval argument is that of its type, unless there's an
+  // explicit align attribute. Must be called after handling all the attributes
+  // of the parameter (from both the call site & the function declaration).
+  void setDefaultByValAlign(ParamAttrs &attrs, llvm::Type *byval_ty) {
+    if (!byval_ty || attrs.has(ParamAttrs::Align))
+      return;
+    attrs.set(ParamAttrs::Align);
+    attrs.align = DL().getABITypeAlign(byval_ty).value();
+  }
+
   // If is_callsite is true, encode attributes at call sites' params
   // Otherwise, encode attributes at function definition's arguments
   // TODO: Once attributes at a call site are fully supported, we should
@@ -1738,9 +1753,7 @@ public:
         auto ty = aset.getByValType();
         auto asz = DL().getTypeAllocSize(ty);
         attrs.blockSize = max(attrs.blockSize, asz.getFixedValue());
-
-        attrs.set(ParamAttrs::Align);
-        attrs.align = max(attrs.align, DL().getABITypeAlign(ty).value());
+        // the alignment is set by setDefaultByValAlign() if not explicit
         break;
       }
 
@@ -2076,6 +2089,7 @@ public:
       ParamAttrs pattr;
       handleParamAttrs(attrs_fndef.getAttributes(attr_argidx), pattr, arg,
                        true);
+      setDefaultByValAlign(pattr, fn->getParamByValType(idx));
       decl.inputs.emplace_back(ty, std::move(pattr));
     }
     alive_fn->addFnDecl(std::move(decl));
@@ -2128,6 +2142,7 @@ public:
 
       if (!handleParamAttrs(argattr, attrs, &newval, false))
         return {};
+      setDefaultByValAlign(attrs, argattr.getByValType());
       val->setAttributes(std::move(attrs));
       add_identifier(arg, *newval);
 
