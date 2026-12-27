@@ -48,6 +48,9 @@ UNSUPPORTED = ResultCode("UNSUPPORTED", "Unsupported", False)
 PASS = ResultCode("PASS", "Passed", False)
 FLAKYPASS = ResultCode("FLAKYPASS", "Passed With Retry", False)
 XFAIL = ResultCode("XFAIL", "Expectedly Failed", False)
+# Alive2: the solver timed out, so the test says nothing either way. This is
+# not TIMEOUT, which is a failure: lit's own limit on a test's running time.
+SMTTIMEOUT = ResultCode("SMTTIMEOUT", "Solver Timed Out", False)
 # Failures
 UNRESOLVED = ResultCode("UNRESOLVED", "Unresolved", True)
 TIMEOUT = ResultCode("TIMEOUT", "Timed Out", True)

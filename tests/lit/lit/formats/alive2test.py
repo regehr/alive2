@@ -246,7 +246,10 @@ class Alive2Test(TestFormat):
     output = out + err
 
     # An inconclusive run says nothing about whether an XFAIL is stale.
-    if is_timeout(output) or is_incomplete(output):
+    # Neither case is a failure, but timeouts are counted separately.
+    if is_timeout(output):
+      return lit.Test.SMTTIMEOUT, ''
+    if is_incomplete(output):
       return lit.Test.PASS, ''
 
     result, msg = self.check_output(input, output, exitCode, clang_tv)
