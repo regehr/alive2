@@ -1429,7 +1429,7 @@ expr Memory::mkAsmUninitBlockVal(bool single_byte) const {
   assert(isAsmMode());
   expr byte_ty = expr::mkUInt(0, bits_byte);
   auto mk_byte = [&](expr &&v) {
-    return Byte(*this, StateValue(std::move(v), true), 0, 0)();
+    return Byte(*this, StateValue(std::move(v), true))();
   };
 
   if (single_byte)
