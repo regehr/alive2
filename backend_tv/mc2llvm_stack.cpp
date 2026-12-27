@@ -147,7 +147,15 @@ void mc2llvm::protectMemoryAccesses() {
         addresses.visit(SE.getPtrToAddrExpr(SE.getSCEV(ptr)));
     if (inBounds(addr, stack, stackBlockSize, accessSize))
       return true;
+    // the address may have been through an integer register, so look for
+    // the global in the address computation, not just behind the pointer
     auto *gv = dyn_cast<GlobalVariable>(getUnderlyingObject(ptr));
+    if (!gv)
+      SCEVExprContains(addr, [&](const SCEV *s) {
+        if (auto *u = dyn_cast<SCEVUnknown>(s))
+          gv = dyn_cast<GlobalVariable>(u->getValue());
+        return gv != nullptr;
+      });
     if (!gv || (isa<StoreInst>(access) && gv->isConstant()))
       return false;
     return inBounds(addr, gv, DL.getTypeAllocSize(gv->getValueType()),

@@ -4,6 +4,7 @@
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/Operator.h"
 
 namespace lifter {
 
@@ -25,7 +26,7 @@ public:
   }
 
   llvm::SCEVUse visitUnknown(llvm::SCEVUseT<const llvm::SCEVUnknown *> s) {
-    if (auto *cast = llvm::dyn_cast<llvm::PtrToIntInst>(s->getValue());
+    if (auto *cast = llvm::dyn_cast<llvm::PtrToIntOperator>(s->getValue());
         cast && cast->getType()->isIntegerTy(64))
       return visit(SE.getPtrToAddrExpr(SE.getSCEV(cast->getOperand(0))));
     return s;
