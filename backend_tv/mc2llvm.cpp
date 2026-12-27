@@ -229,10 +229,10 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
      */
     auto got = implicit_intrinsics.find(newGlobal);
     if (got != implicit_intrinsics.end()) {
-      auto newF = Function::Create(got->second,
-                                   GlobalValue::LinkageTypes::ExternalLinkage,
-                                   newGlobal, LiftedModule);
-      return newF;
+      auto *decl = Intrinsic::getOrInsertDeclaration(
+          LiftedModule, Intrinsic::lookupIntrinsicID(newGlobal), got->second);
+      assert(decl->getName() == newGlobal);
+      return decl;
     }
   }
 

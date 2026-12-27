@@ -183,14 +183,6 @@ trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
 - `__arm_get_current_vg` (39, SME)
 - `__emupac_autda` (10, emulated pointer authentication)
 - `__llvm_memset_element_unordered_atomic_1` (10)
-- **Intrinsic declarations the source doesn't have** (70): when llc turns
-  an intrinsic into a libcall, the lifter maps the call back to an
-  intrinsic overload of its own choosing, which may not be the one in the
-  source. `call void @llvm.memcpy.p0.p0.i32(...)` becomes `bl memcpy`,
-  which the lifter looks up as `llvm.memcpy.p0.p0.i64`: "global symbol
-  'llvm.memcpy.p0.p0.i64' not found". The same happens for `memmove`, and
-  for vector `llvm.exp`/`llvm.pow`/`llvm.cos` that llc scalarizes into
-  `expf`/`powf`/`cosf` calls (`llvm.exp.f32` not found).
 
 ## 1.F Other modeling gaps
 

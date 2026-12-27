@@ -183,21 +183,32 @@ public:
       {"ldexpf", "llvm.ldexp.f32.i32"},
   };
 
-  // intrinsics get their names mangled by LLVM, we need to reverse
-  // that, and there's no way to do it other than hard-coding this
-  // mapping
-  const std::unordered_map<std::string, llvm::FunctionType *>
-      implicit_intrinsics = {
-          {"llvm.memset.p0.i64",
-           llvm::FunctionType::get(llvm::Type::getVoidTy(Ctx),
-                                   {
-                                       llvm::PointerType::get(Ctx, 0),
-                                       llvm::Type::getInt8Ty(Ctx),
-                                       llvm::Type::getInt64Ty(Ctx),
-                                       llvm::Type::getInt1Ty(Ctx),
-                                   },
-                                   false)},
-  };
+  // the intrinsics that intrinsic_names maps to, with their overload types.
+  // the source may use only a different overload: llvm.memcpy.p0.p0.i32 also
+  // becomes a call to memcpy, and a vector llvm.exp becomes calls to expf. so
+  // when the source doesn't declare the one we need, lazyAddGlobal() does
+  const std::unordered_map<std::string, std::vector<llvm::Type *>>
+      implicit_intrinsics = [this] {
+        auto *ptr = llvm::PointerType::get(Ctx, 0);
+        auto *i32 = llvm::Type::getInt32Ty(Ctx);
+        auto *i64 = llvm::Type::getInt64Ty(Ctx);
+        auto *f32 = llvm::Type::getFloatTy(Ctx);
+        auto *f64 = llvm::Type::getDoubleTy(Ctx);
+        return std::unordered_map<std::string, std::vector<llvm::Type *>>{
+            {"llvm.memcpy.p0.p0.i64", {ptr, ptr, i64}},
+            {"llvm.memmove.p0.p0.i64", {ptr, ptr, i64}},
+            {"llvm.memset.p0.i64", {ptr, i64}},
+            {"llvm.cos.f32", {f32}},
+            {"llvm.cosh.f32", {f32}},
+            {"llvm.pow.f32", {f32}},
+            {"llvm.pow.f64", {f64}},
+            {"llvm.exp.f32", {f32}},
+            {"llvm.exp.f64", {f64}},
+            {"llvm.exp10.f32", {f32}},
+            {"llvm.exp10.f64", {f64}},
+            {"llvm.ldexp.f32.i32", {f32, i32}},
+        };
+      }();
 
   std::map<std::string, unsigned> encodingCounts;
 
