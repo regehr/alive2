@@ -17,6 +17,7 @@
 
 #include "backend_tv/mc2llvm.h"
 
+#include <set>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -52,10 +53,11 @@ class riscv2llvm final : public mc2llvm {
   // vtype is tracked statically: most RVV instructions take their element
   // width and register grouping from vtype rather than from their encoding,
   // and the lifter has to know these to pick LLVM types. a program point's
-  // vtype is the immediate of the vset{i}vli that reaches it on every path,
-  // or unknown (after entry, a call, vsetvl, or a merge of differing
-  // settings). vector instructions at a point with unknown vtype are not
-  // lifted. see riscv2llvm_vector.cpp
+  // possible vtypes are the immediates of the vset{i}vlis that reach it, or
+  // unknown if a path from the entry, a call, or vsetvl does. where there are
+  // several, an instruction that depends on vtype is lifted once for each.
+  // vector instructions at a point with unknown vtype are not lifted. see
+  // riscv2llvm_vector.cpp
   struct VConfig {
     unsigned vtype;
     unsigned SEW;
@@ -64,9 +66,10 @@ class riscv2llvm final : public mc2llvm {
     bool maskAgnostic;
   };
   static constexpr int64_t VTypeUnknown = -1;
-  static constexpr int64_t VTypeUnreached = -2;
-  std::map<const MCBasicBlock *, int64_t> vtypeIn;
-  int64_t curVType{VTypeUnknown};
+  // empty if unreached; if VTypeUnknown is a member, it is the only one
+  using VTypeSet = std::set<int64_t>;
+  std::map<const MCBasicBlock *, VTypeSet> vtypeIn;
+  VTypeSet curVTypes{VTypeUnknown};
   const MCBasicBlock *curVTypeBB{nullptr};
 
   // inactive element accesses are redirected here, so that a vector memory
@@ -314,9 +317,12 @@ class riscv2llvm final : public mc2llvm {
   // static vtype tracking and RVV instruction lifting
   // (riscv2llvm_vector.cpp)
   void computeVTypeDataflow();
-  int64_t vtypeTransfer(const llvm::MCInst &I, int64_t in);
+  VTypeSet vtypeTransfer(const llvm::MCInst &I, const VTypeSet &in);
   std::optional<VConfig> decodeVType(uint64_t vtype);
   void enterVTypeBlock();
+  int64_t curVType() const;
+  bool dependsOnVType(const llvm::MCInst &I) const;
+  void liftForEachVType(llvm::MCInst &I);
   VConfig getVConfig();
   [[noreturn]] void vectorError(const std::string &msg);
   void invalidateVectorState(bool keepCalleeSaved);

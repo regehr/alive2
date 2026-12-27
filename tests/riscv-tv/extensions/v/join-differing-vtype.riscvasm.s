@@ -1,15 +1,16 @@
 .text
-.globl test
-.type test,@function
-test:
+.globl f
+.type f,@function
+f:
 beqz a1, .LBB0_2
-vsetivli zero, 4, e32, m1, ta, ma
+vsetvli a2, zero, e32, m1, ta, ma
 j .LBB0_3
 .LBB0_2:
-vsetivli zero, 4, e16, m1, ta, ma
+vsetvli a2, zero, e16, m1, ta, ma
 .LBB0_3:
-vmv.v.i v8, 0
-vse32.v v8, (a0)
+vmv.v.i v8, 1
+vsetivli zero, 1, e64, m1, ta, ma
+vmv.x.s a0, v8
 ret
 .Lfunc_end0:
-.size test,.-test
+.size f,.-f

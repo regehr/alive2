@@ -51,6 +51,10 @@ void riscv2llvm::lift(MCInst &I) {
   }
 
   enterVTypeBlock();
+  if (curVTypes.size() > 1 && dependsOnVType(I)) {
+    liftForEachVType(I);
+    return;
+  }
 
   auto opcode = I.getOpcode();
 

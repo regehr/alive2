@@ -284,9 +284,10 @@ None known.
   A function whose `"target-features"` require a larger VLEN (`+zvl256b`
   and up) is rejected (854 functions in the 2026-12-15 run, 753 of them
   LoopVectorize tests). backend-tv should raise vscale to match.
-- **vtype is tracked statically.** Vector instructions are not lifted where
-  vtype is unknown: after `vsetvl` (register form), after a call, and where
-  paths with different settings merge.
+- **vtype is tracked statically**, as the set of settings that can reach each
+  point. Vector instructions are not lifted where vtype is unknown: after
+  `vsetvl` (register form), after a call, and where a path from either of
+  these, or from the function's entry, merges with others.
 - `vstart` isn't modeled.
 - **Vector FP rounding hits unsupported CSR writes.** Plain IR such as
   `llvm.floor/ceil/round/roundeven.v4f32` makes llc emit

@@ -1,4 +1,6 @@
-; CHECK: ERROR: the vtype for this vector instruction is not statically known
-define void @test(ptr %dst, i64 %c) {
-  ret void
+; the element width of the vmv.v.i depends on the path taken
+define i64 @f(i64 %d, i64 %c) {
+  %z = icmp eq i64 %c, 0
+  %r = select i1 %z, i64 281479271743489, i64 4294967297
+  ret i64 %r
 }

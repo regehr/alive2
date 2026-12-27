@@ -40,50 +40,40 @@ void riscv2llvm::vectorError(const string &msg) {
  * static vtype tracking
  */
 
-// the effect of one instruction on the statically known vtype. this has to
-// agree with what the instruction handlers do to curVType while lifting:
+// the effect of one instruction on the possible vtypes. this has to agree
+// with what the instruction handlers do to curVTypes while lifting:
 // vset{i}vli set it, and doCall() forgets it
-int64_t riscv2llvm::vtypeTransfer(const MCInst &I, int64_t in) {
+riscv2llvm::VTypeSet riscv2llvm::vtypeTransfer(const MCInst &I,
+                                               const VTypeSet &in) {
   switch (I.getOpcode()) {
   case RISCV::VSETVLI:
   case RISCV::VSETIVLI:
-    return I.getOperand(2).getImm();
+    return {I.getOperand(2).getImm()};
   case RISCV::VSETVL:
     // the new vtype comes from a register
-    return VTypeUnknown;
+    return {VTypeUnknown};
   case RISCV::PseudoCALL:
   case RISCV::C_JALR:
     // calls clobber vtype under the psABI
-    return VTypeUnknown;
+    return {VTypeUnknown};
   case RISCV::JALR:
     // jalr ra, rs is an indirect call; the other forms end the function
-    return I.getOperand(0).getReg() == RISCV::X1 ? VTypeUnknown : in;
+    return I.getOperand(0).getReg() == RISCV::X1 ? VTypeSet{VTypeUnknown} : in;
   default:
     return in;
   }
 }
 
-// a forward dataflow over the assembly CFG, computing the vtype on entry
-// to each block. the lattice is unreached < a particular vtype < unknown,
-// so this terminates quickly
+// a forward dataflow over the assembly CFG, computing the possible vtypes on
+// entry to each block. the sets only grow, and they hold only immediates that
+// appear in the function, so this terminates
 void riscv2llvm::computeVTypeDataflow() {
   auto &BBs = Str->MF.BBs;
   vtypeIn.clear();
   // checkEntryBlock() gave the function an entry block
   assert(!BBs.empty());
-  for (auto &bb : BBs)
-    vtypeIn[&bb] = VTypeUnreached;
   // vtype is unspecified on entry to a function
-  vtypeIn[&BBs[0]] = VTypeUnknown;
-
-  // a is what a block had, b what reaches it from a block on the
-  // worklist, which has been reached
-  auto join = [](int64_t a, int64_t b) {
-    assert(b != VTypeUnreached);
-    if (a == VTypeUnreached)
-      return b;
-    return a == b ? a : VTypeUnknown;
-  };
+  vtypeIn[&BBs[0]] = {VTypeUnknown};
 
   vector<MCBasicBlock *> worklist{&BBs[0]};
   while (!worklist.empty()) {
@@ -93,10 +83,13 @@ void riscv2llvm::computeVTypeDataflow() {
     for (auto &I : bb->getInstrs())
       state = vtypeTransfer(I, state);
     for (auto *succ : bb->getSuccs()) {
-      auto old = vtypeIn[succ];
-      auto merged = join(old, state);
-      if (merged != old) {
-        vtypeIn[succ] = merged;
+      auto &in = vtypeIn[succ];
+      auto merged = in;
+      merged.insert(state.begin(), state.end());
+      if (merged.contains(VTypeUnknown))
+        merged = {VTypeUnknown};
+      if (merged != in) {
+        in = std::move(merged);
         worklist.push_back(succ);
       }
     }
@@ -110,10 +103,63 @@ void riscv2llvm::enterVTypeBlock() {
     return;
   curVTypeBB = MCBB;
   auto it = vtypeIn.find(MCBB);
-  if (it == vtypeIn.end() || it->second == VTypeUnreached)
-    curVType = VTypeUnknown;
+  if (it == vtypeIn.end())
+    curVTypes = {VTypeUnknown};
   else
-    curVType = it->second;
+    curVTypes = it->second;
+}
+
+// the vtype if there is only one possibility, otherwise VTypeUnknown
+int64_t riscv2llvm::curVType() const {
+  return curVTypes.size() == 1 ? *curVTypes.begin() : VTypeUnknown;
+}
+
+bool riscv2llvm::dependsOnVType(const MCInst &I) const {
+  // vsetvli zero, zero keeps vl, which is only allowed if VLMAX stays the
+  // same. the other vset{i}vlis don't look at the old vtype
+  if (I.getOpcode() == RISCV::VSETVLI)
+    return I.getOperand(0).getReg() == RISCV::X0 &&
+           I.getOperand(1).getReg() == RISCV::X0;
+  return MCII->get(I.getOpcode()).hasImplicitUseOfPhysReg(RISCV::VTYPE);
+}
+
+// lift an instruction that several vtypes can reach: once for each of them,
+// choosing between the results using the vtype register. the dataflow has
+// shown that there are no other possibilities, so the last one needs no test
+void riscv2llvm::liftForEachVType(MCInst &I) {
+  const auto vtypes = curVTypes;
+  assert(vtypes.size() > 1);
+  auto newBlock = [&](const string &name) {
+    return BasicBlock::Create(Ctx, "lifter_" + name + nextName(), liftedFn);
+  };
+
+  auto *dispatch = newBlock("vtype_dispatch");
+  // as in lift(), the code after a trap is unreachable
+  if (!LLVMBB->hasTerminator())
+    createBranch(dispatch);
+  LLVMBB = dispatch;
+  auto *vtype = createLoad(getIntTy(64), lookupVCSR(RISCV::VTYPE));
+  auto *join = newBlock("vtype_join");
+
+  VTypeSet after;
+  for (auto v : vtypes) {
+    BasicBlock *next = nullptr;
+    if (v != *vtypes.rbegin()) {
+      auto *match = newBlock("vtype_match");
+      next = newBlock("vtype_next");
+      createBranch(createICmp(ICmpInst::ICMP_EQ, vtype,
+                              getUnsignedIntConst(v, 64)),
+                   match, next);
+      LLVMBB = match;
+    }
+    curVTypes = {v};
+    lift(I);
+    after.insert(curVTypes.begin(), curVTypes.end());
+    createBranch(join);
+    LLVMBB = next;
+  }
+  LLVMBB = join;
+  curVTypes = after;
 }
 
 // decode a vtype value, accepting only the settings that RVA23U64 is
@@ -141,17 +187,18 @@ optional<riscv2llvm::VConfig> riscv2llvm::decodeVType(uint64_t vtype) {
 
 // the vtype in effect for the current instruction, which must be known
 riscv2llvm::VConfig riscv2llvm::getVConfig() {
-  if (curVType < 0 && inlineAsmMode)
+  auto vtype = curVType();
+  if (vtype < 0 && inlineAsmMode)
     vectorError("inline asm: the vtype for this vector instruction is not "
                 "statically known; vtype is unknown when an asm starts, so "
                 "the asm needs a vset{i}vli on every path to it");
-  if (curVType < 0)
+  if (vtype < 0)
     vectorError("the vtype for this vector instruction is not statically "
                 "known; it needs a vset{i}vli on every path to it from the "
                 "function entry or the most recent call");
-  auto cfg = decodeVType(curVType);
+  auto cfg = decodeVType(vtype);
   if (!cfg)
-    vectorError("vtype " + to_string(curVType) +
+    vectorError("vtype " + to_string(vtype) +
                 " is not a setting that RVA23U64 is required to support");
   return *cfg;
 }
@@ -167,7 +214,7 @@ void riscv2llvm::invalidateVectorState(bool keepCalleeSaved) {
   invalidateReg(RISCV::VTYPE, 64);
   invalidateReg(RISCV::VXRM, 2);
   invalidateReg(RISCV::VXSAT, 1);
-  curVType = VTypeUnknown;
+  curVTypes = {VTypeUnknown};
 }
 
 /*
@@ -293,10 +340,10 @@ void riscv2llvm::liftVSet(unsigned opcode) {
       // vsetvli zero, zero keeps the current vl. this form is reserved if
       // it changes VLMAX or if vill was already set, so the previous vtype
       // has to be known and has to have the same SEW/LMUL ratio
-      if (curVType < 0)
+      if (curVType() < 0)
         vectorError("vsetvli zero, zero, ... needs the previous vtype to be "
                     "statically known");
-      auto prev = decodeVType(curVType);
+      auto prev = decodeVType(curVType());
       if (!prev)
         vectorError("vsetvli zero, zero, ... follows an unsupported vtype");
       if (numVElts(prev->SEW, prev->LMULLog2) != vlmax)
@@ -309,7 +356,7 @@ void riscv2llvm::liftVSet(unsigned opcode) {
   createStore(vl, lookupVCSR(RISCV::VL));
   createStore(getUnsignedIntConst(vtypei, 64), lookupVCSR(RISCV::VTYPE));
   updateReg(vl, rd);
-  curVType = vtypei;
+  curVTypes = {vtypei};
 }
 
 /*
