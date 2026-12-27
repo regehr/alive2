@@ -48,23 +48,14 @@ backend-introduced libcalls (1,471, see 1.E).
    - "can't locate corresponding source-side call instruction" ended 159
      functions in the 2026-12-15 AArch64 run.
 
-2. **Realigned frames give false alarms.** An over-aligned alloca makes the
-   prologue realign SP (AArch64 `and sp, x9, #-64`, RV64 `andi sp`). The
-   lifted SP then comes from an integer and has no provenance, so passing a
-   stack address to a callee is UB in the target. Both targets report
-   "Source is more defined than target":
-   ```llvm
-   declare void @g(ptr)
-   define void @f() {
-     %p = alloca i32, align 64
-     call void @g(ptr %p)
-     ret void
-   }
-   ```
-   This looks fixable in the lifter, for example by lifting the realignment
-   as `llvm.ptrmask` on SP. On RV64 it accounts for all 16 `caller*`
-   functions in `CodeGen/RISCV/stack-realignment.ll` and for
-   `stack-reorder.ll`.
+2. **The fallback stack is too small for large alignments.** When neither
+   codegen nor the CFI gives a fixed frame size, the lifter allocates
+   `fallbackStackBytes` (2048) below the entry SP. Rounding SP down to a
+   2048-byte or larger boundary can then land below the block, so passing the
+   address to a callee is a false alarm: "Source is more defined than target".
+   Seen in `caller_no_realign2048` and `caller_no_realign4096` in
+   `CodeGen/RISCV/stack-realignment.ll`, where `"no-realign-stack"` makes llc
+   allocate the over-aligned alloca dynamically. Only RV64 was tested.
 
 3. **Alive2 core soundness holes** that backend-tv exposes: a returned
    stack pointer's offset is unconstrained in asm mode (5.A), and local
@@ -380,19 +371,19 @@ Unsupported:
 
 No soundness holes known. False alarms:
 
-- **`signext`/`zeroext` arguments passed on the stack.** For a call's ninth
-  and later integer arguments, llc stores only the value's own width
-  (`strb`/`strh`) into the 8-byte stack slot. The lifter reads the whole
-  slot and insists that the extension bits are set, so the argument is
-  poison: "Source is more defined than target". AAPCS64 leaves the rest of
-  the slot unspecified. A plain `i8` argument in the same position
-  verifies. Seen in `arm64-abi.ll`, `arm64-fast-isel-call.ll` and
-  `CodeGen/Generic/2003-05-28-ManyArgs.ll`.
+- **A pointer to a local passed on the stack.** For a call's ninth and later
+  integer or pointer arguments, the lifter loads the stack slot as `i64` and
+  uses `inttoptr`, and the call is UB in the target: "Source is more defined
+  than target". A pointer that arrived as an argument verifies in the same
+  position, and so does a pointer to a local passed in a register. Seen in
+  `CodeGen/Generic/2003-05-28-ManyArgs.ll`. Loading the slot as a `ptr` might
+  fix it, but see 5.Q. Only AArch64 was tested.
   ```llvm
-  declare void @g(i64, i64, i64, i64, i64, i64, i64, i64, i8 signext)
+  declare void @g(i64, i64, i64, i64, i64, i64, i64, i64, ptr)
   define void @f() {
+    %p = alloca i64
     call void @g(i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0,
-                 i8 signext -1)
+                 ptr %p)
     ret void
   }
   ```

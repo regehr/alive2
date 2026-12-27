@@ -80,6 +80,20 @@ bool arm2llvm::isSIMDandFPRegOperand(MCOperand &op) {
          (reg >= AArch64::S0 && reg <= AArch64::S31);
 }
 
+// how far signext or zeroext extends an integer of at most 32 bits. in a
+// register, LLVM extends to 32 bits. in a stack slot, AAPCS64 (rule C.16)
+// leaves everything above the argument unspecified, and LLVM accordingly
+// stores an i1, i8, or i16 as just a byte or a halfword, which the callee
+// extends for itself. AAPCS64 has no integers of other widths (such as i5);
+// LLVM extends those to 32 bits in a stack slot too, and its callees rely
+// on that
+unsigned arm2llvm::narrowExtWidth(unsigned width, bool onStack) {
+  assert(width <= 32);
+  if (onStack && (width == 1 || width == 8 || width == 16))
+    return alignTo(width, 8u);
+  return 32;
+}
+
 /*
  * the idea here is that if a parameter to the lifted function, or
  * the return value from the lifted function is, for example, 8
@@ -96,14 +110,14 @@ bool arm2llvm::isSIMDandFPRegOperand(MCOperand &op) {
  * 128 bits, which seemed (as of Nov 2023) to be the only ones with
  * a stable ABI
  */
-Value *arm2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
+Value *arm2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt,
+                                 bool onStack) {
   // a call site and its callee can disagree (e.g. signext at the call,
   // zeroext on the declaration), in which case both flags arrive set.
   // SelectionDAG gives sign extension precedence, so we do the same.
   if (isSExt)
     isZExt = false;
   auto i8 = getIntTy(8);
-  auto i32 = getIntTy(32);
   auto argTy = V->getType();
   unsigned targetWidth;
 
@@ -127,6 +141,10 @@ Value *arm2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
   }
 
   assert(argTy->isIntegerTy());
+  // values wider than 32 bits extend to targetWidth instead
+  auto origWidth = getBitWidth(V);
+  unsigned narrowWidth =
+      origWidth <= 32 ? narrowExtWidth(origWidth, onStack) : 0;
 
   /*
    * i1 has special two ABI rules. first, by default, an i1 is
@@ -136,24 +154,24 @@ Value *arm2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
    */
   if (getBitWidth(V) == 1) {
     if (isSExt)
-      V = createSExt(V, i32);
+      V = createSExt(V, getIntTy(narrowWidth));
     else
       V = createZExt(V, i8);
   }
 
   if (isSExt) {
-    if (getBitWidth(V) < 32)
-      V = createSExt(V, i32);
+    if (getBitWidth(V) < narrowWidth)
+      V = createSExt(V, getIntTy(narrowWidth));
     else if (getBitWidth(V) > 32 && getBitWidth(V) < targetWidth)
       V = createSExt(V, getIntTy(targetWidth));
   }
 
   if (isZExt) {
-    // LLVM extends integers through i32 to a 32-bit ABI location, in both
-    // registers and stack slots. Bits 63:32 remain unspecified. Wider
-    // integers use a 64-bit location, just as for signext above.
-    if (getBitWidth(V) < 32)
-      V = createZExt(V, i32);
+    // Integers through i32 are extended only as far as narrowExtWidth()
+    // says; the bits above that remain unspecified. Wider integers use a
+    // 64-bit location, just as for signext above.
+    if (getBitWidth(V) < narrowWidth)
+      V = createZExt(V, getIntTy(narrowWidth));
     else if (getBitWidth(V) > 32 && getBitWidth(V) < targetWidth)
       V = createZExt(V, getIntTy(targetWidth));
   }
@@ -172,7 +190,8 @@ Value *arm2llvm::enforceSExtZExt(Value *V, bool isSExt, bool isZExt) {
   return V;
 }
 
-Value *arm2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt, bool isZExt) {
+Value *arm2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt, bool isZExt,
+                                 bool onStack) {
   assert(ty->isIntegerTy());
   // a call site and its callee can disagree (e.g. signext at the call,
   // zeroext on the declaration), in which case both flags arrive set.
@@ -185,14 +204,14 @@ Value *arm2llvm::checkIntegerABI(Value *V, Type *ty, bool isSExt, bool isZExt) {
   assert(V->getType()->isIntegerTy(regWidth));
   auto *value = width < regWidth ? createTrunc(V, ty) : V;
 
-  // Match enforceSExtZExt: attributes extend through bit 31 for narrow
-  // integers, or across the whole ABI location for wider ones. Without
-  // attributes, only i1 has an extension requirement: AAPCS64 represents a
-  // Boolean as a byte containing 0 or 1. An explicit signext overrides that
-  // unsigned Boolean representation.
+  // Match enforceSExtZExt: attributes extend narrow integers as far as
+  // narrowExtWidth() says, and wider ones across the whole ABI location.
+  // Without attributes, only i1 has an extension requirement: AAPCS64
+  // represents a Boolean as a byte containing 0 or 1. An explicit signext
+  // overrides that unsigned Boolean representation.
   unsigned abiWidth = width;
   if (isSExt || isZExt)
-    abiWidth = width <= 32 ? 32 : regWidth;
+    abiWidth = width <= 32 ? narrowExtWidth(width, onStack) : regWidth;
   else if (width == 1)
     abiWidth = 8;
   if (abiWidth == width)
@@ -743,7 +762,8 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
         }
         param = checkIntegerABI(param, argTy,
                                 llvmCI.paramHasAttr(argIdx, Attribute::SExt),
-                                llvmCI.paramHasAttr(argIdx, Attribute::ZExt));
+                                llvmCI.paramHasAttr(argIdx, Attribute::ZExt),
+                                !loc.limbs.back().inReg);
       }
     } else {
       assert(false && "unknown arg type\n");
@@ -1441,8 +1461,8 @@ void arm2llvm::platformInit() {
     auto loc = CC.assignArg(arg->getType());
     debug() << "  processing " << getBitWidth(arg) << "-bit arg at "
             << toString(loc);
-    auto *val =
-        enforceSExtZExt(arg, srcArg->hasSExtAttr(), srcArg->hasZExtAttr());
+    auto *val = enforceSExtZExt(arg, srcArg->hasSExtAttr(),
+                                srcArg->hasZExtAttr(), !loc.limbs.back().inReg);
 
     // enforceSExtZExt has widened val to a whole number of register-sized
     // limbs, filling the high bits of the top limb with unknown values

@@ -43,9 +43,12 @@ public:
 
   bool isSIMDandFPRegOperand(llvm::MCOperand &op);
 
-  llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt, bool isZExt);
+  // onStack: the value is an argument in a stack slot, not in a register
+  static unsigned narrowExtWidth(unsigned width, bool onStack);
+  llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt, bool isZExt,
+                               bool onStack = false);
   llvm::Value *checkIntegerABI(llvm::Value *V, llvm::Type *ty, bool isSExt,
-                               bool isZExt);
+                               bool isZExt, bool onStack = false);
 
   std::tuple<llvm::Value *, int, llvm::Value *> getStoreParams();
 
