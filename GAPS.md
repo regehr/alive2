@@ -26,6 +26,42 @@ instructions (2,334; 3.C lists the ones still missing), non-IEEE denormal
 modes (1,816), and
 backend-introduced libcalls (1,471, see 1.E).
 
+A 2026-12-26 run over the same directories (`sweep-20261226-181238/`) gave:
+
+| | RV64 | AArch64 |
+|---|--:|--:|
+| functions | 176,429 | 165,535 |
+| correct | 79,765 | 67,599 |
+| failed-to-prove | 41,351 | 25,261 |
+| of those, SMT timeouts | 17,033 | 13,677 |
+| unsupported | 40,341 | 64,840 |
+| llc aborts | 13,715 | 7,089 |
+| wall-clock timeouts | 1,009 | 444 |
+| incorrect | 218 | 295 |
+| segfaults | 1 | 6 |
+| Alive2 errors | 29 | 1 |
+
+Of the 513 incorrect results, 43 (7 RV64, 36 AArch64) look like real LLVM
+bugs, so don't count these as false alarms:
+
+- `sitofp`/`uitofp` to `bfloat` rounds twice (6, RV64: `fcvt_bf16_*`;
+  `queue_of_bugs/bf16-bug.ll`)
+- `fcmp nsz` + `select` (9, AArch64: `fcsel-zero.ll`, `max_oge`;
+  `queue_of_bugs/aarch64-fcmp-nsz-select-zero.ll`)
+- `copysign` on `half` quiets SNaNs (18, AArch64: `copysign` tests)
+- `maxnum` with one non-NaN operand is assumed not to return NaN, but it can
+  if the other is an SNaN (5, AArch64:
+  `InstSimplify/floating-point-compare.ll`)
+- `freeze i1 undef` read as two different values (2, AArch64:
+  `InstCombine/freeze.ll:or_select_multipleuses*`)
+- `fshr` of vectors by an undef amount (1 on each target:
+  `InstCombine/fsh.ll:fshr_undef_shift_amount_vec`)
+- a load from a constant global hoisted above a call that may not return (1,
+  AArch64: `ConstraintElimination/implied-by-bounded-memory-access.ll:load_global_may_noreturn_dom_bb`)
+
+Most of the rest are false alarms: 1.A items 4-8, 1.B (`byval`), 1.F, 5.C,
+5.O and 5.Q. About 36 haven't been explained (5.O).
+
 # Part 1: Shared by both targets
 
 ## 1.A Bugs and soundness holes
@@ -115,6 +151,41 @@ verifies there.
    so loads give "Value mismatch". For example,
    `@c = weak constant i32 42` with `load i32, ptr @c` fails.
 
+Items 7 and 8 were found in the 2026-12-26 runs, and fail on both targets.
+
+7. **A `private` global whose name doesn't start with a dot is lifted as a
+   different global** (up to 41 results, both targets together). The assembler
+   name of `@A` is `.LA`, but `mc2llvm::demangle` only undoes the `.L` prefix
+   when a dot follows it (`.L.str`). The lifted code then uses a new global
+   `@.LA`, so passing the address to a call gives "Source is more defined than
+   target". With `internal` instead of `private` this verifies. Whether a
+   symbol is a mangled private global should be decided by looking it up in
+   the source module, since `.LA` could also be a name of its own.
+   ```llvm
+   @A = private constant i32 7
+   declare void @g(ptr)
+   define void @f() {
+     call void @g(ptr @A)
+     ret void
+   }
+   ```
+8. **A constant global that only the source reads has unknown contents in the
+   target** (3 results). If llc folds the loads of `@c` away, the
+   target function no longer refers to `@c`, and Alive2 doesn't initialize the
+   block there. A pointer argument that points to `@c` then reads different
+   values on the two sides: "Value mismatch". This is the reverse of item 6.
+   Seen in `InstCombine/memcmp-constant-fold.ll` and
+   `InstCombine/ptr-replace-alloca.ll`.
+   ```llvm
+   @c = private constant i8 7
+   define i1 @f(ptr %p) {
+     %a = load i8, ptr %p
+     %b = load i8, ptr @c
+     %r = icmp eq i8 %a, %b
+     ret i1 %r
+   }
+   ```
+
 ## 1.B ABI / calling convention
 
 - **Aggregates:** struct and array arguments and returns are rejected, both in
@@ -122,6 +193,19 @@ verifies there.
   `[2 x i64]` small structs and HFA `[4 x float]`.
 - **Pass-by-reference:** `byval` is rejected; `sret` on the source function is
   rejected by Alive2's own IR translation (5.J).
+  - **Bug:** at a call, only the callee's declaration is checked for `byval`
+    (`backend_tv/mc2llvm.cpp`), not the call site. If only the call site has
+    it, the call is lifted with the wrong arguments: the lifter doesn't know
+    that the pointer's target was copied to the stack and that no register was
+    used. This gives false alarms (19 results in the 2026-12-26 runs, e.g.
+    `InstCombine/byval.ll:add_byval`). The call should be rejected.
+    ```llvm
+    declare void @g(ptr)
+    define void @f(ptr %p) {
+      call void @g(ptr byval(i64) %p)
+      ret void
+    }
+    ```
 - **Varargs:** definitions and calls are rejected, as is `va_arg`.
 - **FP types:** `fp128` is rejected on both targets. Vectors of `bfloat` are
   rejected on RV64 unless the function has Zvfbfmin (through
@@ -681,6 +765,12 @@ passes stack slots to callees.
   two `align 4` loads at `%p` and `%p+4` is rejected: "Source is more defined
   than target". The lifter emits `align 1`, but Alive2's printed target has
   `align 4`. With the second source load at `align 1`, it verifies.
+  This also happens when llc expands an `align 1` `memcpy`, `memset` or
+  `memcmp` in a function that has another, aligned, access of the same width.
+  Seen in the 2026-12-26 AArch64 run in `MemCpyOpt/form-memset.ll:test3`,
+  `DeadStoreElimination/OverwriteStoreBegin.ll:write0to7_2`,
+  `SROA/vector-promotion.ll:test4`, and
+  `InstCombine/memcmp-constant-fold.ll:memcmp_4bytes_one_unaligned_i8`.
   Successors are also paired by position (`src_bb->targets()` zipped with
   `tgt_bb->targets()`), which can pair unrelated blocks when the CFGs differ.
 - **Memory returned by a call lacks the sub-byte zero-extension axiom.**
@@ -943,6 +1033,24 @@ plain `build/alive-tv <file>`.
   "ERROR: Invalid expr", probably the same bug.
 - Not yet reduced: "SMT Error: unclassified exception" (5 AArch64
   functions, in SLPVectorizer tests and `InstCombine/fmul-sqrt.ll`).
+- **`sitofp` from `i1` and `fptosi` to `i1`**, scalar or vector, give "SMT
+  Error: invalid extract application" (66 RV64 and 6 AArch64 functions in the
+  2026-12-26 runs). `uitofp` from `i1` is fine. Both failing cases use
+  `expr::sint2fp` on a 1-bit value (`fptosi` uses it for its overflow check),
+  so Z3's signed conversion from a 1-bit bitvector is the likely culprit; Z3
+  bug 24 in `BugList.md` is a crash in the same conversion. Converting via a
+  wider integer would probably avoid it (not tried). Plain `build/alive-tv`
+  fails on:
+  ```llvm
+  define float @src(i1 %x) {
+    %r = sitofp i1 %x to float
+    ret float %r
+  }
+  define float @tgt(i1 %x) {
+    %r = sitofp i1 %x to float
+    ret float %r
+  }
+  ```
 
 ## 5.O IR that Alive2's translation rejects or loses
 
@@ -980,6 +1088,17 @@ Seen in the 2026-12-15 AArch64 run:
   `malloc`/`free`/`aligned_alloc`/`operator new`/`allocsize`, mostly in
   `InstCombine/malloc-free.ll`, `allocsize.ll`, `dead-alloc-elim.ll`, and
   GlobalDCE's `make_*` tests. Not examined yet.
+- **Unexplained "incorrect" results** (needs triage), from the 2026-12-26
+  runs. Among them:
+  - `JumpThreading/lvi-load.ll:_Z3fooPN4llvm5ValueE` (AArch64 only), the only
+    "Source and target don't have the same return domain"
+  - `MemCpyOpt/memcpy-to-memset.ll:test_i32x3_memory_read`, "Mismatch in
+    memory"
+  - `InstCombine/store.ll:store_of_nonbyte_undef`: llc drops a `store i7
+    undef`, but Alive2 expects the byte's top bit to be zero afterwards
+  - `test_libcall` in `PlaceSafepoints/libcall.ll` and
+    `RewriteStatepointsForGC/libcall.ll`, "Value mismatch"
+  - `Attributor/value-simplify-pointer-info.ll:may_access_after_return*`
 
 ## 5.P Asm mode: loading a pointer from mismatched pointer bytes gives the wrong address
 
@@ -1111,6 +1230,16 @@ backend-tv has been affected since `RoundTripRewriter` started turning
 pointer into the 16-byte aligned stack. In the 2026-12-25 RV64 sweep,
 `buildvec_v8f64` and `buildvec_v16f64` in `rvv/fixed-vectors-fp-buildvec.ll`
 and `extract_any_extend_vector_inreg_v16i64` in
-`rvv/fixed-vectors-shuffle-exact-vlen.ll` went from correct to incorrect. The
-tests that verify with a `ptrmask` in the lifted code, such as the `caller*`
-tests in `stack-realignment.ll`, need to be rerun once this is fixed.
+`rvv/fixed-vectors-shuffle-exact-vlen.ll` went from correct to incorrect.
+
+In the 2026-12-26 RV64 sweep, six value or memory mismatches have a `ptrmask`
+in the lifted code: `buildvec_v8f64` and `buildvec_v16f32`, `explode_8xi64`
+and `explode_16xi64` in `rvv/fixed-vectors-int-explodevector.ll`,
+`PhaseOrdering/pr62311.ll:allones`, and
+`SROA/widen-load-of-small-alloca.ll:load_1byte_chunk_of_1byte_alloca`.
+`buildvec_v16f64` timed out, and `extract_any_extend_vector_inreg_v16i64`
+ended in "incomplete quantifiers". AArch64 had no such mismatches.
+
+The functions that verify with a `ptrmask` in the lifted code (47 on RV64 and
+29 on AArch64 in that sweep), such as the `caller*` tests in
+`stack-realignment.ll`, need to be rerun once this is fixed.
