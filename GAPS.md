@@ -60,7 +60,8 @@ bugs, so don't count these as false alarms:
   AArch64: `ConstraintElimination/implied-by-bounded-memory-access.ll:load_global_may_noreturn_dom_bb`)
 
 Most of the rest are false alarms: 1.A items 4-8, 1.B (`byval`), 1.F, 5.C,
-5.O and 5.Q. About 36 haven't been explained (5.O).
+5.O, and a `ptrmask` bug in the Alive2 core that has since been fixed. About
+36 haven't been explained (5.O).
 
 # Part 1: Shared by both targets
 
@@ -718,10 +719,11 @@ False approvals. They reproduce in plain alive-tv, with or without
 passes stack slots to callees.
 
 - **The callee's view isn't compared.** `FnCallInput::refinedBy` compares
-  pointer arguments with `Pointer::fninputRefined` (`TODO: check block
-  value`), and memory with `Memory::refined`, which covers non-local blocks
-  only. So a local passed to a callee can hold different contents in source
-  and target. This verifies even though `g` sees 6 instead of 5:
+  pointer arguments with `Pointer::fninputRefined`, which looks at the
+  pointee's contents only for `byval` arguments, and memory with
+  `Memory::refined`, which covers non-local blocks only. So a local passed to
+  a callee can hold different contents in source and target. This verifies
+  even though `g` sees 6 instead of 5:
   ```llvm
   declare i64 @g(ptr)
   define i64 @src() {                     define i64 @tgt() {
@@ -773,24 +775,6 @@ passes stack slots to callees.
   `InstCombine/memcmp-constant-fold.ll:memcmp_4bytes_one_unaligned_i8`.
   Successors are also paired by position (`src_bb->targets()` zipped with
   `tgt_bb->targets()`), which can pair unrelated blocks when the CFGs differ.
-- **Memory returned by a call lacks the sub-byte zero-extension axiom.**
-  Initial memory gets an axiom that bytes holding a sub-byte value are
-  zero-extended (`mkSubByteZExtStoreCond` in `Memory::mkNonlocalValAxioms`),
-  which lets an unmasked `lbu`/`ldrb` verify against `load i1`. Memory after
-  an unknown call doesn't get it, so llc's own output for this fails with
-  "smt tactic failed to show goal to be sat/unsat (incomplete quantifiers)"
-  on both targets:
-  ```llvm
-  declare void @g(ptr)
-  define i64 @f(ptr %p) {
-    call void @g(ptr %p)
-    %v = load i1, ptr %p
-    %z = zext i1 %v to i64
-    ret i64 %z
-  }
-  ```
-  Without the call it verifies. A handwritten target that adds
-  `andi a0, a0, 1` after the `lbu` verifies too.
 
 ## 5.D VP/EVL intrinsics (4.C, 1.D)
 
@@ -831,6 +815,18 @@ let backend-tv keep the facts and check codegen that relies on them.
   slow, and even 4-lane `float` FADD/FMUL take minutes.
 - `smul.fix.sat`, even on one `i16`, times out in plain alive-tv against
   an equivalent expansion, so `SQDMULH`/`SQDMULL` can't be tested.
+- In asm mode, a load from memory that an unknown call may have written times
+  out, even when source and target are identical. This one gets no answer in
+  170 s with `build/alive-tv --tgt-is-asm`, but verifies at once without
+  `--tgt-is-asm`, or without the call:
+  ```llvm
+  declare void @g(ptr)
+  define i8 @src(ptr %p) {                define i8 @tgt(ptr %p) {
+    call void @g(ptr %p)                    call void @g(ptr %p)
+    %v = load i8, ptr %p                    %v = load i8, ptr %p, align 1
+    ret i8 %v                               ret i8 %v
+  }                                       }
+  ```
 
 A cheaper encoding of FP operations, or of NaN propagation, would help most.
 
@@ -1020,7 +1016,7 @@ plain `build/alive-tv <file>`.
   (`alive2-crash-allockind-no-allocsize.ll`). The returned block seems to
   have no valid size expression. When a counterexample is printed,
   `Memory::print` evaluates it and fails
-  `smt/expr.cpp:95 isValid()`; otherwise the result is "ERROR: Invalid
+  `smt/expr.cpp:134 isValid()`; otherwise the result is "ERROR: Invalid
   expr". This is behind most of the ~25 "Invalid expr" results in each run
   (strdup/strndup, custom allocators in DeadStoreElimination, e.g.
   `Transforms/DeadStoreElimination/zeroed-missing.ll`), and the crash in
@@ -1185,61 +1181,3 @@ Until this is fixed, backend-tv can't replace an `i64` load that feeds an
 nearly all of the `inttoptr` instructions (not counting constant expressions)
 still left in the lifted code for our tests. Loading a `ptr` is also one of
 the possible fixes for 1.A item 4.
-
-## 5.Q `ptrmask` that aligns a local pointer more strictly than its block loses memory accesses
-
-False alarms and, in asm mode, false approvals. When a `ptrmask` rounds a
-pointer into an alloca down to a larger alignment than the alloca has, stores
-through the result are lost, and loads through it don't see what's in the
-alloca. This isn't 5.P: no pointers are loaded or stored here.
-
-`Memory::mayalias` in `ir/memory.cpp` rules out a local block that is less
-aligned than the access, unless the block's address has been observed.
-`PtrMask::toSMT` uses the block's address but doesn't mark it as observed.
-Alive2 also infers the access's alignment from the mask, so this happens
-even if the load and store are only `align 1`. A likely fix (not tried) is
-for `ptrmask` to mark the address as observed, as `ptrtoint` does.
-
-This target returns `%x` and not 0, but
-`build/alive-tv --tgt-is-asm ptrmask-false-approval.ll` says it's correct:
-
-```llvm
-define i8 @src(i8 %x) {
-  ret i8 0
-}
-
-define i8 @tgt(i8 %x) {
-  %s = alloca [64 x i8], align 16
-  %p = getelementptr i8, ptr %s, i64 32
-  %m = call ptr @llvm.ptrmask.p0.i64(ptr %p, i64 -32)
-  store i8 %x, ptr %m
-  %r = load i8, ptr %m
-  ret i8 %r
-}
-```
-
-If the source returns `%x` instead (`ptrmask-false-alarm.ll`), the target is
-correct but is rejected with "Value mismatch". Without `--tgt-is-asm`, both
-are rejected with "Target is more poisonous than source", which is a false
-alarm for the second one. The correct version verifies if the alloca is
-`align 32`, if the mask is -16, or if the masking is done with
-`ptrtoint`/`and`/`inttoptr`.
-
-backend-tv has been affected since `RoundTripRewriter` started turning
-`and x, -(2^k)` into `ptrmask`, since lifted code that realigns SP masks a
-pointer into the 16-byte aligned stack. In the 2026-12-25 RV64 sweep,
-`buildvec_v8f64` and `buildvec_v16f64` in `rvv/fixed-vectors-fp-buildvec.ll`
-and `extract_any_extend_vector_inreg_v16i64` in
-`rvv/fixed-vectors-shuffle-exact-vlen.ll` went from correct to incorrect.
-
-In the 2026-12-26 RV64 sweep, six value or memory mismatches have a `ptrmask`
-in the lifted code: `buildvec_v8f64` and `buildvec_v16f32`, `explode_8xi64`
-and `explode_16xi64` in `rvv/fixed-vectors-int-explodevector.ll`,
-`PhaseOrdering/pr62311.ll:allones`, and
-`SROA/widen-load-of-small-alloca.ll:load_1byte_chunk_of_1byte_alloca`.
-`buildvec_v16f64` timed out, and `extract_any_extend_vector_inreg_v16i64`
-ended in "incomplete quantifiers". AArch64 had no such mismatches.
-
-The functions that verify with a `ptrmask` in the lifted code (47 on RV64 and
-29 on AArch64 in that sweep), such as the `caller*` tests in
-`stack-realignment.ll`, need to be rerun once this is fixed.
