@@ -1375,7 +1375,7 @@ public:
     case llvm::Intrinsic::vp_srem:
     case llvm::Intrinsic::vp_urem: {
       PARSE_QUADOP();
-      addNoundefAssumes(i, {a, b, c, d});
+      handleIntrinsicArgAttrs(i, {&a, &b, &c, &d});
       VPDivRem::Op op;
       switch (i.getIntrinsicID()) {
       case llvm::Intrinsic::vp_sdiv: op = VPDivRem::SDiv; break;
