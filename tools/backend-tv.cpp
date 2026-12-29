@@ -43,9 +43,10 @@ using namespace llvm_util;
 
 namespace {
 
+// like llc, read stdin by default
 llvm::cl::opt<string> opt_file(llvm::cl::Positional,
                                llvm::cl::desc("bitcode_file"),
-                               llvm::cl::Required,
+                               llvm::cl::init("-"),
                                llvm::cl::value_desc("filename"),
                                llvm::cl::cat(alive_cmdargs));
 
@@ -148,9 +149,10 @@ llvm::cl::opt<bool> test_replace_ptrtoint(
 
 llvm::cl::opt<string> opt_asm_input(
     "asm-input",
-    llvm::cl::desc("Use the provided file as lifted assembly, instead of "
-                   "lifting the LLVM IR. This is only for testing. "
-                   "(default=no asm input)"),
+    llvm::cl::desc(
+        "Use the provided file as lifted assembly, instead of "
+        "lifting the LLVM IR; - means stdin. This is only for testing. "
+        "(default=no asm input)"),
     llvm::cl::cat(alive_cmdargs));
 
 // prints the assembly code. backend-tv emits debug info which we don't print
@@ -410,6 +412,13 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   // firing
   if (srcFn->isVarArg()) {
     *out << "\nERROR: varargs not supported\n\n";
+    exit(-1);
+  }
+
+  // this is arbitrary assembly that ends up in the backend's output, and it
+  // can define or change symbols that the function uses
+  if (!srcModule->getModuleInlineAsm().empty()) {
+    *out << "\nERROR: module-level inline asm not supported\n\n";
     exit(-1);
   }
 
@@ -709,8 +718,8 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
         it != frameSizes.end())
       frameBytes = it->second;
   } else {
-    AsmBuffer = ExitOnErr(
-        llvm::errorOrToExpected(llvm::MemoryBuffer::getFile(opt_asm_input)));
+    AsmBuffer = ExitOnErr(llvm::errorOrToExpected(
+        llvm::MemoryBuffer::getFileOrSTDIN(opt_asm_input)));
   }
 
   if (opt_asm_output != "") {
@@ -849,7 +858,8 @@ version )EOF";
 see backend-tv --version for LLVM version info.
 
 This program checks LLVM's code generator for one function. It takes
-an LLVM IR file (.bc or .ll) as its command-line argument, compiles
+an LLVM IR file (.bc or .ll) as its command-line argument, or reads
+the IR from stdin if there is no argument or it is "-", compiles
 the function named by -fn (by default, the first function defined in
 the file) to AArch64 or 64-bit RISC-V assembly, lifts that assembly
 back into LLVM IR, and uses Alive2 to check that the lifted code
@@ -900,6 +910,11 @@ rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
 
   if (printTargetHelp())
     return 0;
+
+  if (opt_file == "-" && opt_asm_input == "-") {
+    cerr << "ERROR: the LLVM IR and the assembly can't both come from stdin\n";
+    return -1;
+  }
 
   auto srcModule = readSource(Context);
 
