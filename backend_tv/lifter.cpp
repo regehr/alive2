@@ -10,7 +10,6 @@
 #include "backend_tv/lifter.h"
 #include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
-#include "llvm_util/llvm_optimizer.h"
 
 using namespace std;
 using namespace llvm;
@@ -171,44 +170,27 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
          std::string optimize_tgt, std::ostream *out, TargetMachine &TM,
          optional<uint64_t> frameBytes, bool handwrittenAsm) {
+  LiftOptions opts{.optimizeTgt = std::move(optimize_tgt),
+                   .codegenFrameBytes = frameBytes,
+                   .handwrittenAsm = handwrittenAsm};
   auto arch = TM.getTargetTriple().getArch();
   unique_ptr<mc2llvm> lifter;
   if (arch == Triple::aarch64) {
-    lifter = make_unique<arm2llvm>(srcFn, std::move(MB), lineMap, out, TM);
+    lifter = make_unique<arm2llvm>(srcFn, std::move(MB), lineMap, out, TM,
+                                   std::move(opts));
   } else if (arch == Triple::riscv64) {
-    lifter = make_unique<riscv2llvm>(srcFn, std::move(MB), lineMap, out, TM);
+    lifter = make_unique<riscv2llvm>(srcFn, std::move(MB), lineMap, out, TM,
+                                     std::move(opts));
   } else {
     // backend-tv rejects any other backend before we get here
     llvm_unreachable("nonexistent backend");
   }
 
-  lifter->optimizeTgt = optimize_tgt;
-  lifter->codegenFrameBytes = frameBytes;
-  lifter->handwrittenAsm = handwrittenAsm;
   auto [adjustedSrc, tgtFn] = lifter->run();
-
-  lifter->clobberStackAtCalls();
-  lifter->protectMemoryAccesses();
-
-  auto tgtModule = tgtFn->getParent();
-
-  debug() << "\n\nabout to optimize lifted code:\n\n";
-  debug() << moduleToString(tgtModule) << std::endl;
-
-  auto err = llvm_util::optimize_module(*tgtModule, optimize_tgt);
-  if (!err.empty()) {
-    *out << "\n\nERROR running LLVM optimizations:\n";
-    *out << err << "\n";
-    exit(-1);
-  }
-
-  // Keep general LLVM optimization before this fixup: it restores unknown
-  // machine values as freeze poison, which LLVM could otherwise refine to zero.
-  lifter->fixupOptimizedTgt(tgtFn);
   tie(adjustedSrc, tgtFn) = shareInts(adjustedSrc, tgtFn);
 
   debug() << "\n\noptimized lifted code:\n\n";
-  debug() << moduleToString(tgtModule) << std::endl;
+  debug() << moduleToString(tgtFn->getParent()) << std::endl;
 
   return make_pair(adjustedSrc, tgtFn);
 }

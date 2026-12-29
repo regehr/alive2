@@ -47,7 +47,8 @@ bool isFPRType(Type *ty) {
 unique_ptr<mc2llvm>
 riscv2llvm::createInlineAsmLifter(Function *fn, unique_ptr<MemoryBuffer> MB,
                                   unordered_map<unsigned, Instruction *> &lm) {
-  return make_unique<riscv2llvm>(fn, std::move(MB), lm, out, TM);
+  return make_unique<riscv2llvm>(fn, std::move(MB), lm, out, TM,
+                                 LiftOptions{.optimizeTgt = opts.optimizeTgt});
 }
 
 // an ABI name, xN / fN / vN, or fp. an FPR may also carry the suffix of

@@ -774,7 +774,7 @@ void mc2llvm::rewriteInlineAsm(Function *fn) {
     inlineAsmStackBytes = max(inlineAsmStackBytes, sub->stackBytes);
 
     debug() << "lifted inline asm:\n" << moduleToString(sub->LiftedModule);
-    auto err = llvm_util::optimize_module(*sub->LiftedModule, optimizeTgt);
+    auto err = llvm_util::optimize_module(*sub->LiftedModule, opts.optimizeTgt);
     if (!err.empty())
       asmError("optimizing lifted asm failed: " + err);
     sub->fixupOptimizedTgt(helper);

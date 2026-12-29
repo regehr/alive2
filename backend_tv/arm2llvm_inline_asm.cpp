@@ -54,7 +54,8 @@ unsigned arm2llvm::asmGPR(unsigned idx) {
 unique_ptr<mc2llvm>
 arm2llvm::createInlineAsmLifter(Function *fn, unique_ptr<MemoryBuffer> MB,
                                 unordered_map<unsigned, Instruction *> &lm) {
-  return make_unique<arm2llvm>(fn, std::move(MB), lm, out, TM);
+  return make_unique<arm2llvm>(fn, std::move(MB), lm, out, TM,
+                               LiftOptions{.optimizeTgt = opts.optimizeTgt});
 }
 
 // xN, wN, sp, wsp, xzr, wzr, fp, lr, ip0, and ip1 are GPRs; vN, qN, dN,

@@ -11,6 +11,7 @@
 #include "llvm/Support/ModRef.h"
 
 #include "backend_tv/mc2llvm.h"
+#include "llvm_util/llvm_optimizer.h"
 
 #include <functional>
 
@@ -1414,7 +1415,7 @@ CallInst *mc2llvm::findSourceCall(Value *callee) {
 
   if (auto *CI = dyn_cast_or_null<CallInst>(getCurLLVMInst());
       CI && !CI->isInlineAsm() && matches(*CI)) {
-    if (handwrittenAsm) {
+    if (opts.handwrittenAsm) {
       auto typeOf = [&](const CallInst &c) {
         return indirect ? c.getFunctionType() : directCallType(c, callee);
       };
@@ -1828,6 +1829,29 @@ void mc2llvm::createStackMem() {
 }
 
 pair<Function *, Function *> mc2llvm::run() {
+  auto [adjustedSrc, tgtFn] = liftAssembly();
+
+  // both of these have to see the lifted code before it's optimized
+  clobberStackAtCalls();
+  protectMemoryAccesses();
+
+  debug() << "\n\nabout to optimize lifted code:\n\n";
+  debug() << moduleToString(LiftedModule) << std::endl;
+
+  auto err = llvm_util::optimize_module(*LiftedModule, opts.optimizeTgt);
+  if (!err.empty()) {
+    *out << "\n\nERROR running LLVM optimizations:\n";
+    *out << err << "\n";
+    exit(-1);
+  }
+
+  // Keep general LLVM optimization before this fixup: it restores unknown
+  // machine values as freeze poison, which LLVM could otherwise refine to zero.
+  fixupOptimizedTgt(tgtFn);
+  return {adjustedSrc, tgtFn};
+}
+
+pair<Function *, Function *> mc2llvm::liftAssembly() {
   checkSupport(srcFn);
   lifter::nameGlobals(srcFn->getParent());
   // inline asm in the target can push and pop without emitting CFI, so
@@ -1849,7 +1873,7 @@ pair<Function *, Function *> mc2llvm::run() {
   // based on the frame pointer. when both are known, the CFI should never
   // describe a deeper frame; if it does, trust whichever is larger
   auto cfiDepth = frameDepthFromCFI();
-  optional<uint64_t> depth = codegenFrameBytes;
+  optional<uint64_t> depth = opts.codegenFrameBytes;
   if (depth) {
     debug() << "stack frame size from codegen: " << *depth << " bytes\n";
     if (cfiDepth && *cfiDepth > *depth) {

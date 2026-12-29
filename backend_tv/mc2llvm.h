@@ -37,6 +37,20 @@ class MCBasicBlock;
 // which the width picks among; BFloat is bfloat16
 enum class FPFormat { IEEE, BFloat };
 
+// how to lift a function, apart from the function and its assembly
+struct LiftOptions {
+  // the pass pipeline used to optimize lifted code
+  std::string optimizeTgt{"O3"};
+
+  // the function's stack frame size as computed by the code generator,
+  // or nullopt if it wasn't available (assembly from a file) or isn't a
+  // compile-time constant (scalable or variable-sized stack objects)
+  std::optional<uint64_t> codegenFrameBytes;
+
+  // the assembly came from the user (--asm-input), not from llc
+  bool handwrittenAsm{false};
+};
+
 /*
  * target-independent machinery for lifting machine code to LLVM IR: the
  * MC-layer plumbing, the assembly-to-MCFunction parse, lazy lifting of
@@ -49,26 +63,13 @@ public:
   // lifters are owned and destroyed through mc2llvm pointers
   virtual ~mc2llvm() = default;
 
-  // the assembly came from the user (--asm-input), not from llc
-  bool handwrittenAsm{false};
-
-  // the pass pipeline used to optimize lifted code
-  std::string optimizeTgt{"O3"};
-
-  // the function's stack frame size as computed by the code generator,
-  // or nullopt if it wasn't available (assembly from a file) or isn't a
-  // compile-time constant (scalable or variable-sized stack objects)
-  std::optional<uint64_t> codegenFrameBytes;
-
+  // lift the assembly and optimize the result. returns the source
+  // function, which may have been rewritten, and the lifted one
   std::pair<llvm::Function *, llvm::Function *> run();
-  // overwrite the stack memory that calls don't preserve; see
-  // callStackMarker. this has to happen before optimization
-  void clobberStackAtCalls();
-  // keep the optimizer from hiding memory accesses that can fault
-  void protectMemoryAccesses();
-  void fixupOptimizedTgt(llvm::Function *tgt);
 
 protected:
+  const LiftOptions opts;
+
   // the target machine the source was compiled with, set up the way llc
   // does it (see backend-tv.cpp). it decides the triple, and through
   // getSubtargetImpl(), the CPU and features the assembly is parsed with
@@ -132,10 +133,10 @@ protected:
   bool inlineAsmMode{false};
 
   // amount of stack available for use by the lifted function, in bytes:
-  // the frame size reported by the code generator (codegenFrameBytes)
+  // the frame size reported by the code generator (opts.codegenFrameBytes)
   // when we have it, otherwise the frame depth worked out from the CFA
   // directives (see frameDepthFromCFI()), or else fallbackStackBytes. set
-  // in run(), once the assembly is parsed
+  // in liftAssembly(), once the assembly is parsed
   uint64_t stackBytes{0};
   static constexpr uint64_t fallbackStackBytes = 2048;
   // Maximum scratch requirement of any source-side inline asm block.
@@ -149,8 +150,9 @@ protected:
 
   mc2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
           std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
-          std::ostream *out, llvm::TargetMachine &TM)
-      : TM{TM}, TT{TM.getTargetTriple()}, Targ{&TM.getTarget()},
+          std::ostream *out, llvm::TargetMachine &TM, LiftOptions options)
+      : opts{std::move(options)}, TM{TM}, TT{TM.getTargetTriple()},
+        Targ{&TM.getTarget()},
         LiftedModule{new llvm::Module("LiftedModule", srcFn->getContext())},
         Ctx{srcFn->getContext()}, srcFn{srcFn},
         FnCPU{TM.getSubtargetImpl(*srcFn)->getCPU()},
@@ -1137,7 +1139,15 @@ protected:
   void liftInst(llvm::MCInst &I);
   void invalidateReg(unsigned Reg, unsigned Width);
   void createRegStorage(unsigned Reg, unsigned Width, const std::string &Name);
-  // the pieces of run() that lifting an inline asm block reuses
+  // the steps of run(), in order; it runs the optimizer before the last one
+  std::pair<llvm::Function *, llvm::Function *> liftAssembly();
+  // overwrite the stack memory that calls don't preserve; see
+  // callStackMarker
+  void clobberStackAtCalls();
+  // keep the optimizer from hiding memory accesses that can fault
+  void protectMemoryAccesses();
+  void fixupOptimizedTgt(llvm::Function *tgt);
+  // the pieces of liftAssembly() that lifting an inline asm block reuses
   void parseAssembly();
   std::vector<std::pair<llvm::BasicBlock *, MCBasicBlock *>> createBlocks();
   void createUnmatchableCall();
