@@ -8,6 +8,8 @@ Commands are run from the top of the repo. In the tables, "arm" and "rv64" mean:
     build/backend-tv -mtriple=aarch64-unknown-linux-gnu <file>
     build/backend-tv -mtriple=riscv64-unknown-linux-gnu -mattr=+rva23u64 <file>
 
+and "gisel" means to add `-global-isel`.
+
 ## LLVM bugs
 
 backend-tv is right to reject these. The files with `gisel` in their names need
@@ -19,18 +21,26 @@ backend-tv is right to reject these. The files with `gisel` in their names need
 | `aarch64-copysign-half-snan.ll` | arm | Value mismatch | `copysign` on `half` quiets SNaNs |
 | `aarch64-fcmp-nsz-select-zero.ll` | arm | Value mismatch | `nsz` on an `fcmp` is applied to the `select` that uses it; either LLVM or LangRef needs to change |
 | `aarch64-freeze-two-values.ll` | arm | Source is more defined than target | two uses of one frozen value see different values; known class of bug, see [PR 249369](https://github.com/llvm/llvm-project/pull/249369) |
+<<<<<<< Updated upstream
 | `aarch64-gisel-extractelement-poison-index.ll` | arm | Source is more defined than target | `extractelement` with a poison index loads from outside the stack slot |
 | `aarch64-gisel-returned-fp-arg-clobbers-x0.ll` | arm | Source is more defined than target | x0 is assumed to survive a call whose first argument is a `returned` float |
 | `aarch64-gisel-select-minnum-snan.ll` | arm | Value mismatch | `x < 1.0 ? x : 1.0` becomes `fminnm`, which returns NaN instead of 1.0 for an SNaN |
 | `aarch64-gisel-smax-undef.ll` | arm | Value mismatch | expansion of `smax` on `i81` uses an undef operand twice without freezing it |
 | `aarch64-gisel-urem-undef-lane.ll` | arm | Value mismatch | expansion of vector `urem` by a constant uses an undef lane more than once without freezing it |
+=======
+| `aarch64-gisel-insertelement-poison-index-oob.ll` | arm gisel | Source is more defined than target | `insertelement` with a poison index stores out of bounds; same cause as `gisel-extractelement-poison-index-oob.ll` |
+>>>>>>> Stashed changes
 | `aarch64-maxnum-snan-fcmp.ll` | arm | Value mismatch | `maxnum` wrongly assumed not to return NaN; reported as [issue 238134](https://github.com/llvm/llvm-project/issues/238134) |
 | `bf16-bug.ll` | rv64 | Value mismatch | `sitofp` to `bfloat` rounds twice; verifies with `+zfbfmin`; reported as [issue 234116](https://github.com/llvm/llvm-project/issues/234116) |
 | `funnel-shift-undef-vector-amount.ll` | arm, rv64 | Value mismatch | expansion of a vector funnel shift uses an undef amount twice without freezing it |
+<<<<<<< Updated upstream
 | `gisel-fshl-undef-amount.ll` | arm, rv64 | Value mismatch | expansion of a scalar funnel shift uses an undef amount more than once without freezing it |
 | `gisel-select-minmax-signed-zero.ll` | arm, rv64 | Value mismatch | `x < 0.0 ? 0.0 : x` becomes `fmax`, which returns +0.0 instead of -0.0 for x = -0.0 |
 | `riscv64-gisel-bfloat-nan-box.ll` | rv64 | Source is more defined than target | returned `bfloat` isn't NaN-boxed: `fmv.w.x` is used on a 16-bit value |
 | `riscv64-gisel-usub-sat-undef.ll` | rv64 | Value mismatch | expansion of `usub.sat` uses an undef operand twice without freezing it |
+=======
+| `gisel-extractelement-poison-index-oob.ll` | arm gisel, rv64 gisel | Source is more defined than target | `extractelement` with a poison index loads out of bounds, since the index is masked without freezing it; reported as [issue 257246](https://github.com/llvm/llvm-project/issues/257246) |
+>>>>>>> Stashed changes
 
 ## Alive2 bugs
 
