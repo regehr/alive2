@@ -328,7 +328,7 @@ if (BUILD_LLVM_UTILS OR BUILD_TV)
 
   # -fexceptions matches the other targets here and guards against an LLVM
   # configured with LLVM_ENABLE_EH=OFF.
-  target_compile_options(backend_tv PRIVATE -fexceptions -Wno-overloaded-virtual)
+  target_compile_options(backend_tv PRIVATE -fexceptions)
 
 #  target_link_libraries(alive2 PRIVATE ${llvm_libs})
   target_link_libraries(alive-tv PRIVATE ${ALIVE_LIBS_LLVM} ${Z3_LIBRARIES} ${HIREDIS_LIBRARIES} ${llvm_libs})

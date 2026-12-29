@@ -25,11 +25,6 @@ const T &lookupOpcode(const T (&table)[N], unsigned opcode) {
 }
 
 class arm2llvm final : public mc2llvm {
-public:
-  arm2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
-           std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
-           std::ostream *out, llvm::TargetMachine &TM);
-
   // Implemented library pseudocode for signed satuaration from A64 ISA manual
   std::tuple<llvm::Value *, bool> SignedSatQ(llvm::Value *i, unsigned bitWidth);
 
@@ -77,7 +72,8 @@ public:
 
   void doIndirectCall();
 
-  void doReturn() override;
+  // lift a function return
+  void doReturn();
   void doReturn(llvm::Value *returnAddress);
   CCAssigner::Target ccTarget() const override {
     return CCAssigner::Target::AArch64;
@@ -218,7 +214,10 @@ public:
   llvm::Value *readFromVecOperand(int idx, unsigned eltSize, unsigned numElts,
                                   bool isUpperHalf = false, bool isFP = false);
 
-  void updateOutputReg(llvm::Value *V, bool SExt = false) override;
+  // write a value back to the destination register of the instruction
+  // currently being lifted, sign-extending to the register width if
+  // asked to
+  void updateOutputReg(llvm::Value *V, bool SExt = false);
 
   llvm::Value *splatImm(llvm::Value *v, unsigned numElts, unsigned eltSize,
                         bool shift);
@@ -486,6 +485,11 @@ public:
   void lift_sqdmull(unsigned opcode);
   void lift_sqrdmlah(unsigned opcode);
   void lift_dot(unsigned opcode);
+
+public:
+  arm2llvm(llvm::Function *srcFn, std::unique_ptr<llvm::MemoryBuffer> MB,
+           std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
+           std::ostream *out, llvm::TargetMachine &TM);
 };
 
 } // end namespace lifter

@@ -10,7 +10,6 @@
 #include "llvm/IR/Value.h"
 #include "llvm/IR/ValueHandle.h"
 #include "llvm/MC/MCAsmInfo.h"
-#include "llvm/MC/MCCodeEmitter.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCInst.h"
 #include "llvm/MC/MCInstPrinter.h"
@@ -47,6 +46,29 @@ enum class FPFormat { IEEE, BFloat };
  */
 class mc2llvm {
 public:
+  // lifters are owned and destroyed through mc2llvm pointers
+  virtual ~mc2llvm() = default;
+
+  // the assembly came from the user (--asm-input), not from llc
+  bool handwrittenAsm{false};
+
+  // the pass pipeline used to optimize lifted code
+  std::string optimizeTgt{"O3"};
+
+  // the function's stack frame size as computed by the code generator,
+  // or nullopt if it wasn't available (assembly from a file) or isn't a
+  // compile-time constant (scalable or variable-sized stack objects)
+  std::optional<uint64_t> codegenFrameBytes;
+
+  std::pair<llvm::Function *, llvm::Function *> run();
+  // overwrite the stack memory that calls don't preserve; see
+  // callStackMarker. this has to happen before optimization
+  void clobberStackAtCalls();
+  // keep the optimizer from hiding memory accesses that can fault
+  void protectMemoryAccesses();
+  virtual void fixupOptimizedTgt(llvm::Function *tgt);
+
+protected:
   // the target machine the source was compiled with, set up the way llc
   // does it (see backend-tv.cpp). it decides the triple, and through
   // getSubtargetImpl(), the CPU and features the assembly is parsed with
@@ -89,7 +111,6 @@ public:
   llvm::MCTargetOptions MCOptions;
   std::unique_ptr<llvm::MCAsmInfo> MAI;
   std::unique_ptr<llvm::MCContext> MCCtx;
-  std::unique_ptr<llvm::MCCodeEmitter> MCE;
   std::unique_ptr<MCStreamerWrapper> Str;
   std::unique_ptr<llvm::MemoryBuffer> MB;
   long totalAllocas{0};
@@ -102,12 +123,6 @@ public:
   std::map<unsigned, llvm::WeakTrackingVH> integerABICheckDecls;
 
   const uint16_t NO_SPECIFIER = 0xfff;
-
-  // the assembly came from the user (--asm-input), not from llc
-  bool handwrittenAsm{false};
-
-  // the pass pipeline used to optimize lifted code
-  std::string optimizeTgt{"O3"};
 
   // true when this lifter is turning a source-side inline asm block into
   // a helper function, rather than lifting the whole target function. in
@@ -122,10 +137,6 @@ public:
   // directives (see frameDepthFromCFI()), or else fallbackStackBytes. set
   // in run(), once the assembly is parsed
   uint64_t stackBytes{0};
-  // the function's stack frame size as computed by the code generator,
-  // or nullopt if it wasn't available (assembly from a file) or isn't a
-  // compile-time constant (scalable or variable-sized stack objects)
-  std::optional<uint64_t> codegenFrameBytes;
   static constexpr uint64_t fallbackStackBytes = 2048;
   // Maximum scratch requirement of any source-side inline asm block.
   uint64_t inlineAsmStackBytes{0};
@@ -150,11 +161,7 @@ public:
         MCOptions{lifter::getMCTargetOptions()},
         MAI{Targ->createMCAsmInfo(*MRI, TT, MCOptions)},
         MCCtx{std::make_unique<llvm::MCContext>(TT, *MAI, *MRI, *STI, &SrcMgr)},
-        MCE{Targ->createMCCodeEmitter(*MCII.get(), *MCCtx.get())},
         MB{std::move(MB)}, lineMap{lineMap}, out{out} {}
-
-  // lifters are owned and destroyed through mc2llvm pointers
-  virtual ~mc2llvm() = default;
 
   // these are ones that the backend adds to tgt, even when they don't
   // appear at all in src
@@ -636,11 +643,6 @@ public:
   llvm::ShuffleVectorInst *createShuffleVector(llvm::Value *v, llvm::Value *x,
                                                llvm::ArrayRef<int> mask) {
     return new llvm::ShuffleVectorInst(v, x, mask, nextName(), LLVMBB);
-  }
-
-  llvm::ShuffleVectorInst *createShuffleVector(llvm::Value *v1, llvm::Value *v2,
-                                               llvm::Value *mask) {
-    return new llvm::ShuffleVectorInst(v1, v2, mask, nextName(), LLVMBB);
   }
 
   llvm::ExtractValueInst *createExtractValue(llvm::Value *v,
@@ -1143,11 +1145,9 @@ public:
   void liftBlock(llvm::BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
                  std::set<llvm::BasicBlock *> &fallthroughBlocks);
   void createStackMem();
-  std::pair<llvm::Function *, llvm::Function *> run();
   void avoidArgMD(llvm::CallInst *ci, const std::string &str);
   void checkInstSupport(llvm::Instruction &i, std::set<llvm::Type *> &typeSet);
   void checkSupport(llvm::Function *srcFn);
-  virtual void fixupOptimizedTgt(llvm::Function *tgt);
 
   // a call doesn't preserve the stack below SP, or the argBytes bytes at SP
   // that hold its stack arguments. doCall() marks each call, right after it,
@@ -1155,9 +1155,6 @@ public:
   llvm::Function *callStackMarker{nullptr};
   std::vector<std::pair<llvm::CallInst *, uint64_t>> callStackMarkers;
   void markCallStack(uint64_t argBytes);
-  void clobberStackAtCalls();
-  // keep the optimizer from hiding memory accesses that can fault
-  void protectMemoryAccesses();
   // set by marshallArgs(): the size of the call's stack argument area
   uint64_t callStackArgBytes{0};
 
@@ -1220,10 +1217,6 @@ public:
    */
   virtual void doCall(llvm::FunctionCallee FC, llvm::CallInst *llvmCI,
                       const std::string &calleeName) = 0;
-  /*
-   * lift a function return
-   */
-  virtual void doReturn() = 0;
   /*
    * source-side inline asm (mc2llvm_inline_asm.cpp). each inline asm call
    * in the source is expanded into assembly text using registers of our
@@ -1379,12 +1372,6 @@ public:
    * this isn't applied to callees
    */
   virtual void checkCodegenSupport(llvm::Function *fn) {}
-  /*
-   * write a value back to the destination register of the instruction
-   * currently being lifted, sign-extending to the register width if
-   * asked to
-   */
-  virtual void updateOutputReg(llvm::Value *V, bool SExt = false) = 0;
 };
 
 } // end namespace lifter

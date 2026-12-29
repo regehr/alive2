@@ -76,7 +76,10 @@ class riscv2llvm final : public mc2llvm {
   // instruction touches memory only for its active elements
   llvm::Value *vScratch{nullptr};
 
-  void updateOutputReg(llvm::Value *V, bool SExt = false) override;
+  // write a value back to the destination register of the instruction
+  // currently being lifted, sign-extending to the register width if
+  // asked to
+  void updateOutputReg(llvm::Value *V, bool SExt = false);
 
   void doCall(llvm::FunctionCallee FC, llvm::CallInst *llvmCI,
               const std::string &calleeName) override;
@@ -222,7 +225,8 @@ class riscv2llvm final : public mc2llvm {
   std::optional<std::pair<int64_t, int64_t>>
   decodeCFAExpression(llvm::StringRef expr) override;
 
-  void doReturn() override;
+  // lift a function return
+  void doReturn();
   void doReturn(llvm::Value *returnAddress);
   CCAssigner::Target ccTarget() const override {
     return CCAssigner::Target::RISCV64;
