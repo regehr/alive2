@@ -23,11 +23,11 @@ Do not change the Alive2 core without asking the user first.
 
 When you need to refer to one of these resources, always prefer the
 local copy over doing web requests:
-- the LLVM source tree and LangRef.md, in /Users/regehr/llvm-project-regehr/llvm
-- the 64-bit RISC-V ISA specification, in /Users/regehr/riscv-isa-manual
-- the 64-bit RISC-V ABI specification, in /Users/regehr/riscv-elf-psabi-doc
-- the AArch64 ISA specification, in /Users/regehr/ISA_A64_xml_A_profile-2026-09
-- the AArch64 ABI specification, in /Users/regehr/abi-aa
+- the LLVM source tree and LangRef.md, in ~/llvm-project-regehr/llvm
+- the 64-bit RISC-V ISA specification, in ~/riscv-isa-manual
+- the 64-bit RISC-V ABI specification, in ~/riscv-elf-psabi-doc
+- the AArch64 ISA specification, in ~/ISA_A64_xml_A_profile-2026-09
+- the AArch64 ABI specification, in ~/abi-aa
 
 While working on this tool, we must be super careful to treat these
 documents as the source of authoritative truth. The LLVM source code

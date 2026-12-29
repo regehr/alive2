@@ -61,7 +61,47 @@ bugs, so don't count these as false alarms:
 
 Most of the rest are false alarms: 1.A items 4-8, 1.B (`byval`), 1.F, 5.C,
 5.O, and a `ptrmask` bug in the Alive2 core that has since been fixed. About
-36 haven't been explained (5.O).
+36 weren't explained at the time.
+
+A 2026-12-28 run (`sweep-20261228-213241/`) used `--global-isel`, so most of
+its numbers can't be compared with those above. It gave 599 incorrect results
+(274 RV64, 325 AArch64). 116 of them look like real LLVM bugs, all specific to
+GlobalISel (`queue_of_bugs/*gisel*.ll`):
+
+- `select` + `fcmp` turned into fmin/fmax (23 RV64, 47 AArch64)
+- one undef read as several values (5 RV64, 12 AArch64)
+- returned `bfloat` not NaN-boxed (27 RV64)
+- out-of-bounds stack load for a poison `extractelement` index (1 AArch64)
+- x0 assumed to survive a call whose FP argument is `returned` (1 AArch64)
+
+The other 483 look like false alarms. They were grouped by the pattern of the
+failure rather than one at a time, so the counts are approximate:
+
+| Cause | RV64 | AArch64 | Where |
+|---|--:|--:|---|
+| indirect call through a loaded pointer | 73 | 76 | 1.A.4 |
+| load widened past the end of an object | 0 | 36 | 1.A.5 |
+| weak or externally initialized constant | 4 | 4 | 1.A.6 |
+| private global renamed | 24 | 22 | 1.A.7 |
+| constant that only the source uses | 0 | 1 | 1.A.8 |
+| allocation functions | 57 | 54 | 1.A.9, 1.A.10, 1.A.11 |
+| callee returns a pointer to a local | 4 | 5 | 1.A.10 |
+| pointer turned into an integer, or back | 3 | 6 | 1.A.11, 3.A |
+| out-of-bounds stack pointer passed to a callee | 1 | 1 | 1.A.12 |
+| `byval` only at the call site | 0 | 10 | 1.B |
+| `va_copy` | 1 | 4 | 1.B |
+| library function gains attributes, or is folded | 4 | 5 | 1.D |
+| function named after a libcall | 22 | 12 | 1.F |
+| undef or poison FP value not NaN-boxed | 17 | 0 | 2.A |
+| alignment inference | 3 | 11 | 5.C |
+| `speculatable` or `range` ignored | 0 | 8 | 5.O |
+| `undef` stored to memory | 3 | 3 | 5.O |
+| `memory(...)` on a `memcpy` call ignored | 2 | 2 | 5.O |
+| stack pointer or integer constant returned | 1 | 1 | 5.O |
+| minimum `objectsize` | 0 | 3 | 5.O |
+
+Each of those sections has a reduced example. Unless its text says otherwise,
+an example fails on both targets, with and without `--global-isel`.
 
 # Part 1: Shared by both targets
 
@@ -119,10 +159,24 @@ verifies there.
    the target: "Source is more defined than target". Calling a pointer that
    arrives as an argument verifies.
    ```llvm
-   define i32 @f(ptr %p) {
-     %fp = load ptr, ptr %p
-     %r = call i32 %fp()
-     ret i32 %r
+   @p = external global ptr
+   define void @f() {
+     %fp = load ptr, ptr @p
+     call void %fp()
+     ret void
+   }
+   ```
+   A related false alarm: when the target's optimizer finds out which function
+   is called, the direct call has the callee's attributes, but the source's
+   indirect call doesn't (`LICM/scalar-promote-unwind.ll`):
+   ```llvm
+   declare void @g() willreturn memory(none)
+   define void @f() {
+     %s = alloca ptr
+     store ptr @g, ptr %s
+     %fp = load ptr, ptr %s
+     call void %fp()
+     ret void
    }
    ```
    It isn't yet known whether the fix belongs in the lifter (load a `ptr`)
@@ -149,8 +203,14 @@ verifies there.
    can't rely on** (12 results). For `weak constant` and
    `externally_initialized constant` globals, the source treats the
    contents as unknown, but the lifted target's copy has the initializer,
-   so loads give "Value mismatch". For example,
-   `@c = weak constant i32 42` with `load i32, ptr @c` fails.
+   so loads give "Value mismatch".
+   ```llvm
+   @c = weak constant i32 42
+   define i32 @f() {
+     %r = load i32, ptr @c
+     ret i32 %r
+   }
+   ```
 
 Items 7 and 8 were found in the 2026-12-26 runs, and fail on both targets.
 
@@ -186,6 +246,144 @@ Items 7 and 8 were found in the 2026-12-26 runs, and fail on both targets.
      ret i1 %r
    }
    ```
+   This also explains `JumpThreading/lvi-load.ll:_Z3fooPN4llvm5ValueE` ("Source
+   and target don't have the same return domain"). Its constants are used only
+   in a block that llc removes, and it verifies if they have no initializers.
+
+Items 9-12 were reduced from the 2026-12-28 run.
+
+9. **Attributes are lost when a call is lifted.** The lifted call to an
+   allocation function doesn't have the source call's `allocsize`, so it's UB
+   in the target: "Source is more defined than target". Seen in
+   `InstCombine/allocsize.ll`, `malloc-free.ll`, `objsize.ll` and
+   `Attributor/heap_to_stack_gpu.ll`.
+   ```llvm
+   declare ptr @g(i64) allocsize(0)
+   define void @f() {
+     %r = call ptr @g(i64 8)
+     ret void
+   }
+   ```
+   For `operator new`, it's `nonnull` that is missing, so the target's call can
+   return null: "Value mismatch" here, and "Source is more defined than target"
+   if the pointer is passed to a constructor (`GlobalDCE`'s `make_*` tests).
+   ```llvm
+   declare nonnull ptr @_Znwm(i64)
+   define ptr @f() {
+     %r = call ptr @_Znwm(i64 8)
+     ret ptr %r
+   }
+   ```
+   For `free`, it's `nofree` (`malloc-free.ll:test15`):
+   ```llvm
+   declare void @free(ptr)
+   define void @f(ptr %p) {
+     call void @free(ptr %p) nofree
+     ret void
+   }
+   ```
+10. **A callee that returns a pointer to a local it was given.** An unknown
+    callee can return any escaped local block, but the block it returns in the
+    source isn't mapped to the matching block in the target, whose blocks have
+    other numbers and offsets. Seen in
+    `Attributor/value-simplify-pointer-info.ll:may_access_after_return*` and
+    `InstCombine/compare-alloca.ll:consistent_fold2`. This is "Value mismatch":
+    ```llvm
+    declare ptr @g(ptr)
+    define i1 @f() {
+      %a = alloca i32
+      %p = call ptr @g(ptr %a)
+      %r = icmp eq ptr %p, %a
+      ret i1 %r
+    }
+    ```
+    Passing the returned pointer to another call instead gives "Source is more
+    defined than target". It happens with `malloc` blocks too
+    (`Attributor/noalias.ll`):
+    ```llvm
+    declare noalias ptr @malloc(i64)
+    declare ptr @g(ptr returned)
+    define ptr @f(i64 %n) {
+      %p = call ptr @malloc(i64 %n)
+      %r = call ptr @g(ptr %p)
+      ret ptr %r
+    }
+    ```
+11. **Pointers that pass through integers.** Alive2 doesn't treat a pointer
+    made by `inttoptr` as equal to a pointer to the block at that address.
+    When only one side has the `inttoptr`, that gives a false alarm. Loading
+    registers as `ptr` might fix some of these, but see 5.P.
+
+    - A pointer to a local that is reloaded from a stack slot
+      (`GCOVProfiling/linezero.ll`), "Source is more defined than target". 3.A
+      has the same problem with stack arguments.
+      ```llvm
+      declare ptr @g(ptr)
+      define void @f() {
+        %a = alloca i8
+        %s = alloca ptr
+        store ptr %a, ptr %s
+        %p = load ptr, ptr %s
+        %x = call ptr @g(ptr %p)
+        %q = load ptr, ptr %s
+        %y = call ptr @g(ptr %q)
+        ret void
+      }
+      ```
+    - The reverse, where only the source has the `inttoptr`
+      (`InstCombine/callsite_nonnull_args_through_casts.ll`):
+      ```llvm
+      declare void @g(ptr)
+      define void @f() {
+        %a = alloca i32
+        %i = ptrtoint ptr %a to i64
+        %p = inttoptr i64 %i to ptr
+        call void @g(ptr %p)
+        ret void
+      }
+      ```
+    - A `malloc` pointer reloaded from a global, "Value mismatch"
+      (`Inline/alloc-token.ll`). This fails only on RV64 with
+      `--global-isel`; otherwise llc doesn't emit the reload.
+      ```llvm
+      declare ptr @malloc(i64)
+      @g = global ptr null
+      define ptr @f(i64 %n) {
+        %m = call ptr @malloc(i64 %n)
+        store ptr %m, ptr @g
+        %r = load ptr, ptr @g
+        ret ptr %r
+      }
+      ```
+    - Two stores merged into one, through a loaded pointer
+      (`GlobalOpt/storepointer.ll:store`). In the source, each store can hit a
+      different block if the two blocks are adjacent. The merged store would
+      cross from one into the other, so it's UB. Fails on AArch64, and times
+      out on RV64.
+      ```llvm
+      @G = external global ptr
+      define void @f() {
+        %p = load ptr, ptr @G
+        store i32 1, ptr %p, align 4
+        %q = getelementptr i8, ptr %p, i64 4
+        store i32 2, ptr %q, align 4
+        ret void
+      }
+      ```
+12. **An out-of-bounds pointer to a local, passed to a callee.** The source's
+    alloca and the target's stack frame have different sizes, so an offset that
+    is outside the alloca doesn't compare equal to the corresponding offset in
+    the frame: "Source is more defined than target"
+    (`SimplifyCFG/speculate-with-offset.ll:no1`).
+    ```llvm
+    declare void @g(ptr)
+    define void @f(i64 %n) {
+      %a = alloca [4 x i64]
+      %p = getelementptr i64, ptr %a, i64 %n
+      call void @g(ptr %p)
+      ret void
+    }
+    ```
 
 ## 1.B ABI / calling convention
 
@@ -208,6 +406,16 @@ Items 7 and 8 were found in the 2026-12-26 runs, and fail on both targets.
     }
     ```
 - **Varargs:** definitions and calls are rejected, as is `va_arg`.
+  - `llvm.va_copy` in a function that isn't itself variadic is lifted, but
+    Alive2 doesn't model the source's reads and writes of the two `va_list`s.
+    The target's loads and stores are then UB: "Source is more defined than
+    target" (`arm64-variadic-aapcs.ll:test_va_copy`).
+    ```llvm
+    define void @f(ptr %d, ptr %s) {
+      call void @llvm.va_copy(ptr %d, ptr %s)
+      ret void
+    }
+    ```
 - **FP types:** `fp128` is rejected on both targets. Vectors of `bfloat` are
   rejected on RV64 unless the function has Zvfbfmin (through
   `"target-features"`): without it llc splits them into scalars.
@@ -246,6 +454,43 @@ are never checked (4.B, 5.E).
 
 See 5.G. On the backend-tv side, the target module's optimizer adds libcall
 attributes the source doesn't have (`pow` gets `memory(errnomem: write)`).
+
+That gives a false alarm when Alive2 doesn't know the source's call as a
+library function, for instance because of `"no-builtins"`: "Source is more
+defined than target" (`GlobalOpt/global-constructor-no-builtins.ll:bar`,
+`InstCombine/may-alias-errno.ll:may_alias_errno_nobuiltin`).
+
+```llvm
+declare float @sinf(float)
+define float @f(float %x) "no-builtins" {
+  %r = call float @sinf(float %x)
+  ret float %r
+}
+```
+
+`fgets` fails the same way without `"no-builtins"`
+(`LoopRotate/preserve-mssa.ll:read_line`):
+
+```llvm
+declare ptr @fgets(ptr, i32, ptr)
+define void @f(ptr %b, ptr %s) {
+  %r = call ptr @fgets(ptr %b, i32 8, ptr %s)
+  ret void
+}
+```
+
+The optimizer can also replace the target's call with an equivalent operation.
+Here `ldexp(x, 5)` becomes `x * 32`, while the source's call can return
+anything: "Value mismatch" (`test_libcall` in `PlaceSafepoints/libcall.ll` and
+`RewriteStatepointsForGC/libcall.ll`).
+
+```llvm
+declare double @ldexp(double, i32)
+define double @f(double %x) {
+  %r = call double @ldexp(double %x, i32 5) memory(none)
+  ret double %r
+}
+```
 
 ## 1.E Backend-introduced libcalls
 
@@ -324,6 +569,21 @@ and inverse trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
   `InferAlignment/memintrinsics.ll` the function under test is called
   `memcpy`, so the `bl memcpy` that llc emits for its `llvm.memcpy` is
   lifted as a recursive call, with a poison argument.
+  ```llvm
+  define void @memset(ptr %p, i64 %n) {
+    call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %n, i1 false)
+    ret void
+  }
+  ```
+  A declaration with the wrong signature is enough
+  (`InstCombine/memset-1.ll:malloc_and_memset_intrinsic`):
+  ```llvm
+  declare void @memset(ptr)
+  define void @f(ptr %p, i64 %n) {
+    call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %n, i1 false)
+    ret void
+  }
+  ```
 
 ## 1.G Tooling and code structure
 
@@ -341,7 +601,30 @@ The target is fixed to `riscv64-unknown-linux-gnu`, `+rva23u64`, LP64D.
 
 ## 2.A Bugs and soundness holes
 
-None known.
+No soundness holes known. False alarm:
+
+- **An undef or poison FP value isn't NaN-boxed.** GlobalISel leaves the
+  register alone when it returns or passes undef or poison, and the lifter then
+  asserts that the register's arbitrary contents are NaN-boxed: "Source is more
+  defined than target". This fails only with `--global-isel`. For `double` the
+  check is wrong regardless: the value fills the 64-bit register, but the lifter
+  checks the unused upper half of its 128-bit backing store.
+  ```llvm
+  define double @f() {
+    ret double undef
+  }
+  ```
+  For `float` and narrower types, the psABI requires NaN-boxing and doesn't
+  mention undef or poison (they aren't C values), so whether to exempt them
+  needs a decision. Arguments fail too
+  (`HoistZeroCostConditionalValues/AMDGPU/speculation-attributes.ll`):
+  ```llvm
+  declare void @g(float)
+  define void @f() {
+    call void @g(float poison)
+    ret void
+  }
+  ```
 
 ## 2.B ABI / calling convention
 
@@ -773,6 +1056,26 @@ passes stack slots to callees.
   `DeadStoreElimination/OverwriteStoreBegin.ll:write0to7_2`,
   `SROA/vector-promotion.ll:test4`, and
   `InstCombine/memcmp-constant-fold.ll:memcmp_4bytes_one_unaligned_i8`.
+  This one fails only on AArch64:
+  ```llvm
+  define void @f(ptr %p) {
+    store i32 0, ptr %p, align 4
+    %q = getelementptr i8, ptr %p, i64 4
+    call void @llvm.memset.p0.i64(ptr align 1 %q, i8 0, i64 11, i1 false)
+    ret void
+  }
+  ```
+  An alignment can also come from an access to a local. This fails on AArch64,
+  and on RV64 with `--global-isel` (`SROA/readonlynocapture.ll:memcpyed`):
+  ```llvm
+  define i32 @f(ptr %p) {
+    %a = alloca i32
+    call void @llvm.memcpy.p0.p0.i64(ptr align 4 %a, ptr align 1 %p, i64 4,
+                                     i1 false)
+    %r = load i32, ptr %a, align 4
+    ret i32 %r
+  }
+  ```
   Successors are also paired by position (`src_bb->targets()` zipped with
   `tgt_bb->targets()`), which can pair unrelated blocks when the CFGs differ.
 
@@ -1072,29 +1375,91 @@ Seen in the 2026-12-15 AArch64 run:
   `llvm.read_register`/`write_register`, `llvm.convert.to/from.arbitrary.fp`,
   and `llvm.allow.runtime.check`/`allow.ubsan.check`. The message is
   misleading: it is the intrinsic that isn't supported.
-- **Lost facts** (false alarms, not reduced):
+- **Lost facts** (false alarms, "Source is more defined than target"):
   - a `range(...)` attribute on a call argument seems to be dropped. For
-    `memset(..., i64 range(i64 8, 17) %len)` llc emits two overlapping
-    8-byte stores, which is correct for 8 ≤ len ≤ 16 but reported as
-    "Source is more defined than target"
-    (`PreISelIntrinsicLowering/AArch64/bounded-memset.ll:range_min_8`)
+    8 ≤ len ≤ 16, llc emits two overlapping 8-byte stores, which is correct
+    (`PreISelIntrinsicLowering/AArch64/bounded-memset.ll:range_min_8`). Fails
+    on AArch64, and times out on RV64.
+    ```llvm
+    define void @f(ptr %p, i64 %n) {
+      call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 range(i64 8, 17) %n,
+                                    i1 false)
+      ret void
+    }
+    ```
   - `speculatable` on a callee isn't honored, so llc hoisting the call out
-    of a branch is a false alarm (`SimplifyCFG/speculate-call.ll`)
-- **Allocation functions** (needs triage): 32 "incorrect" results involve
-  `malloc`/`free`/`aligned_alloc`/`operator new`/`allocsize`, mostly in
-  `InstCombine/malloc-free.ll`, `allocsize.ll`, `dead-alloc-elim.ll`, and
-  GlobalDCE's `make_*` tests. Not examined yet.
-- **Unexplained "incorrect" results** (needs triage), from the 2026-12-26
-  runs. Among them:
-  - `JumpThreading/lvi-load.ll:_Z3fooPN4llvm5ValueE` (AArch64 only), the only
-    "Source and target don't have the same return domain"
-  - `MemCpyOpt/memcpy-to-memset.ll:test_i32x3_memory_read`, "Mismatch in
-    memory"
-  - `InstCombine/store.ll:store_of_nonbyte_undef`: llc drops a `store i7
-    undef`, but Alive2 expects the byte's top bit to be zero afterwards
-  - `test_libcall` in `PlaceSafepoints/libcall.ll` and
-    `RewriteStatepointsForGC/libcall.ll`, "Value mismatch"
-  - `Attributor/value-simplify-pointer-info.ll:may_access_after_return*`
+    of a branch is a false alarm (`SimplifyCFG/speculate-call.ll`,
+    `fold-branching-into-predecessor.ll`). This fails only on AArch64:
+    ```llvm
+    declare i32 @g() speculatable memory(none)
+    define i32 @f(i1 %c) {
+      br i1 %c, label %a, label %b
+    a:
+      %v = call i32 @g()
+      br label %b
+    b:
+      %r = phi i32 [ %v, %a ], [ 0, %0 ]
+      ret i32 %r
+    }
+    ```
+- **Storing `undef`** (false alarms, "Mismatch in memory"): llc drops the store,
+  but Alive2 doesn't accept the old contents of memory as a value of the undef.
+  - `store i7 undef`: Alive2 expects the byte's top bit to be zero afterwards
+    (`InstCombine/store.ll:store_of_nonbyte_undef`). `store i8 undef` verifies.
+    ```llvm
+    define void @f(ptr %p) {
+      store i7 undef, ptr %p
+      ret void
+    }
+    ```
+  - `memset` with an undef byte, for more than one byte
+    (`InstCombine/memset.ll:memset_undef`). If the undef is one value that all
+    the bytes share, dropping the `memset` would be wrong; LangRef should
+    settle that before this is fixed.
+    ```llvm
+    define void @f(ptr %p) {
+      call void @llvm.memset.p0.i64(ptr %p, i8 undef, i64 2, i1 false)
+      ret void
+    }
+    ```
+- **`memory(...)` on a `memcpy` call is ignored** (false alarm, "Mismatch in
+  memory"). llc drops a `memcpy` that claims not to write memory, but Alive2
+  still does the copy (`MemCpyOpt/memcpy.ll:memcpy_memory_none`, and
+  `memcpy-to-memset.ll:test_i32x3_memory_read` with `memory(read)`). The solver
+  can need more than 15 s.
+  ```llvm
+  define void @f(ptr %d, ptr %s, i64 %n) {
+    call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false) memory(none)
+    ret void
+  }
+  ```
+- **Returning either a stack pointer or a small integer constant** (false
+  alarm, "Value mismatch"). Asm mode normally accepts any returned stack
+  pointer (5.A), but not when the pointer is merged with one that isn't based
+  on a block (`InferAddressSpaces/NVPTX/nullptr.ll:pr171890`). It verifies with
+  `ptr null` or a pointer argument in place of `%n`.
+  ```llvm
+  define ptr @f(i1 %c) {
+    %a = alloca i16, align 2
+    %n = getelementptr i8, ptr null, i64 1
+    %r = select i1 %c, ptr %a, ptr %n
+    ret ptr %r
+  }
+  ```
+- **Minimum `llvm.objectsize` of a pointer that may be out of bounds** ("Value
+  mismatch", AArch64 only). LLVM folds this to 3. Alive2 says that it's 0 when
+  the offset is -10. LLVM may be the one that's wrong: its test has "FIXME: Is
+  3 really correct for %objsize_min here?"
+  (`LowerConstantIntrinsics/builtin-object-size-idxsize.ll`).
+  ```llvm
+  define i64 @f(i1 %c) {
+    %a = alloca [5 x i8]
+    %o = select i1 %c, i64 2, i64 -10
+    %p = getelementptr i8, ptr %a, i64 %o
+    %r = call i64 @llvm.objectsize.i64.p0(ptr %p, i1 true, i1 true, i1 false)
+    ret i64 %r
+  }
+  ```
 
 ## 5.P Asm mode: loading a pointer from mismatched pointer bytes gives the wrong address
 
