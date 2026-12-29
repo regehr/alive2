@@ -1300,10 +1300,14 @@ void Memory::storeLambda(const Pointer &ptr, const expr &offset,
   bool val_no_offset = data.size() == 1 && !data[0].second.vars().count(offset);
   auto stored_ty = DataType(data_type(data, false) & orig_type);
 
+  // data is repeated starting at ptr, not at the beginning of the block
   expr val = data.back().second;
-  expr mod = expr::mkUInt(data.size(), offset);
-  for (auto I = next(data.rbegin()), E = data.rend(); I != E; ++I) {
-    val = expr::mkIf(offset.urem(mod) == I->first, I->second, val);
+  if (data.size() > 1) {
+    expr idx = (offset - ptr.getShortOffset())
+                 .urem(expr::mkUInt(data.size(), offset));
+    for (auto I = next(data.rbegin()), E = data.rend(); I != E; ++I) {
+      val = expr::mkIf(idx == I->first, I->second, val);
+    }
   }
 
   auto fn = [&](MemBlock &blk, const Pointer &ptr, unsigned bid, bool local,
@@ -2529,7 +2533,7 @@ void Memory::memset_pattern(const expr &ptr0, const expr &pattern0,
   vector<pair<unsigned, expr>> to_store;
   unsigned type = DATA_NONE;
   uint64_t n;
-  if (bytesize.isUInt(n) && (n / bytesz) <= 4) {
+  if (bytesize.isUInt(n) && (n / bytesz) <= 4 && n <= pattern_length) {
     for (unsigned i = 0; i < n; i += bytesz) {
       auto &byte = bytes[i/bytesz];
       to_store.emplace_back(i, std::move(byte.byte)());
@@ -2540,7 +2544,7 @@ void Memory::memset_pattern(const expr &ptr0, const expr &pattern0,
     assert(bytes.size() * bytesz == pattern_length);
     for (unsigned i = 0; i < pattern_length; i += bytesz) {
       auto &byte = bytes[i/bytesz];
-      to_store.emplace_back(i * bytesz, std::move(byte.byte)());
+      to_store.emplace_back(i / bytesz, std::move(byte.byte)());
       type |= byte.type;
     }
     expr offset = expr::mkQVar(0, Pointer::bitsShortOffset());

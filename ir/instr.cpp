@@ -4680,10 +4680,10 @@ uint64_t MemsetPattern::getMaxAccessSize() const {
 }
 
 MemInstr::ByteAccessInfo MemsetPattern::getByteAccessInfo() const {
-  unsigned byteSize = 1;
-  if (auto bs = getInt(*bytes))
-    byteSize = *bs;
-  return ByteAccessInfo::intStore(byteSize);
+  // The pointers may be unaligned, so we need byte granularity, unless the
+  // length is zero, in which case there's no memory access.
+  auto bs = getInt(*bytes);
+  return ByteAccessInfo::intStore(bs && *bs == 0 ? 0 : 1);
 }
 
 vector<Value*> MemsetPattern::operands() const {
