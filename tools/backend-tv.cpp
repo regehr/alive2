@@ -584,7 +584,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
           work.push_back(Sub);
     }
   }
-  
+
   {
     // let's not even bother if Alive2 can't process our function
 
@@ -720,10 +720,9 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   printAsm(AsmBuffer->getBuffer());
   *out << "-------------" << std::endl;
 
-  auto [F1, F2] =
-      lifter::liftFunc(srcFn, std::move(AsmBuffer), lineMap, opt_optimize_tgt,
-                       out, *TM, frameBytes,
-                       /*handwrittenAsm=*/opt_asm_input != "");
+  auto [F1, F2] = lifter::liftFunc(srcFn, std::move(AsmBuffer), lineMap,
+                                   opt_optimize_tgt, out, *TM, frameBytes,
+                                   /*handwrittenAsm=*/opt_asm_input != "");
 
   RoundTripRewriter(*F2).run();
 
@@ -742,8 +741,8 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
     // without verification, the lifted code is the only useful output;
     // non-terse mode already shows it in the lifter's trace
     *out << "\n------------ Lifted IR: ------------\n\n"
-         << lifter::moduleToString(F2->getParent())
-         << "-------------" << std::endl;
+         << lifter::moduleToString(F2->getParent()) << "-------------"
+         << std::endl;
   }
 
   lifter::debug() << "done comparing functions\n";
@@ -935,10 +934,10 @@ rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
   if (auto LDT = llvm::codegen::getExplicitLargeDataThreshold(LibOpts))
     TM->setLargeDataThreshold(*LDT);
 
-  llvm::codegen::setFunctionAttributes(
-      *srcModule, llvm::codegen::getCPUStr(LibOpts),
-      llvm::codegen::getFeaturesStr(LibOpts),
-      llvm::codegen::getTuneCPUStr(LibOpts));
+  llvm::codegen::setFunctionAttributes(*srcModule,
+                                       llvm::codegen::getCPUStr(LibOpts),
+                                       llvm::codegen::getFeaturesStr(LibOpts),
+                                       llvm::codegen::getTuneCPUStr(LibOpts));
 
   auto &DL = srcModule.get()->getDataLayout();
   llvm::Triple targetTriple(srcModule.get()->getTargetTriple());
