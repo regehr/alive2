@@ -105,9 +105,9 @@ arm2llvm::jtTransfer(const MCInst &I, const JTState &S) {
   switch (I.getOpcode()) {
   case AArch64::ADR:
     if (auto sym = operandSymbol(I.getOperand(1)))
-      return pair{dst(), JTVal{isCodeLabel(*sym) ? JTVal::CodeAddr
-                                                 : JTVal::Base,
-                               *sym}};
+      return pair{
+          dst(),
+          JTVal{isCodeLabel(*sym) ? JTVal::CodeAddr : JTVal::Base, *sym}};
     return nullopt;
 
   case AArch64::ADDXri:

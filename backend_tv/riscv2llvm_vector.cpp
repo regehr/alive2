@@ -147,9 +147,9 @@ void riscv2llvm::liftForEachVType(MCInst &I) {
     if (v != *vtypes.rbegin()) {
       auto *match = newBlock("vtype_match");
       next = newBlock("vtype_next");
-      createBranch(createICmp(ICmpInst::ICMP_EQ, vtype,
-                              getUnsignedIntConst(v, 64)),
-                   match, next);
+      createBranch(
+          createICmp(ICmpInst::ICMP_EQ, vtype, getUnsignedIntConst(v, 64)),
+          match, next);
       LLVMBB = match;
     }
     curVTypes = {v};
@@ -269,11 +269,11 @@ Value *riscv2llvm::computeVL(Value *avl, unsigned vlmax) {
   auto field = createAnd(avl, getUnsignedIntConst(vlmax - 1, 64));
   auto shift = createMul(field, getUnsignedIntConst(fieldBits, 64));
   auto shifted = createRawLShr(choices, resize(shift, widthTy));
-  auto below = createAnd(resize(shifted, i64ty),
-                         getUnsignedIntConst(vlmax / 2 - 1, 64));
+  auto below =
+      createAnd(resize(shifted, i64ty), getUnsignedIntConst(vlmax / 2 - 1, 64));
   auto pick = createSub(VLMAX, below);
-  Value *between = createSelect(createICmp(ICmpInst::ICMP_UGE, pick, half),
-                                pick, VLMAX);
+  Value *between =
+      createSelect(createICmp(ICmpInst::ICMP_UGE, pick, half), pick, VLMAX);
   Value *res = createSelect(atLeastTwice, VLMAX, between);
   res = createSelect(atMost, avl, res);
   assert(res->getType() == i64ty);

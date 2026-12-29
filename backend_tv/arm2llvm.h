@@ -115,8 +115,8 @@ class arm2llvm final : public mc2llvm {
   // imm8)
   uint64_t AdvSIMDExpandImm(unsigned op, unsigned cmode, unsigned imm8);
 
-  std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,
-                                          const llvm::CallInst &llvmCI) override;
+  std::vector<llvm::Value *>
+  marshallArgs(llvm::FunctionType *fTy, const llvm::CallInst &llvmCI) override;
 
   void checkCall(llvm::FunctionCallee FC,
                  llvm::CallingConv::ID siteCC) override;

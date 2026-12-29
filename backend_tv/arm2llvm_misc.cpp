@@ -59,9 +59,9 @@ std::pair<Value *, uint16_t> arm2llvm::getSymbolAddress(int baseIdx,
             "supported\n\n";
     exit(-1);
   }
-  assertSame(readFromRegTyped(CurInst->getOperand(baseIdx).getReg(),
-                              getIntTy(64)),
-             getHiTag(pageTagName(sym)));
+  assertSame(
+      readFromRegTyped(CurInst->getOperand(baseIdx).getReg(), getIntTy(64)),
+      getHiTag(pageTagName(sym)));
   return getExprVar(expr);
 }
 

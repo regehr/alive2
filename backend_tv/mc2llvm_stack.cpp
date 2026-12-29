@@ -143,8 +143,7 @@ void mc2llvm::protectMemoryAccesses() {
     if (accessSize.isScalable())
       return false;
     auto *ptr = getLoadStorePointerOperand(access);
-    auto addr =
-        addresses.visit(SE.getPtrToAddrExpr(SE.getSCEV(ptr)));
+    auto addr = addresses.visit(SE.getPtrToAddrExpr(SE.getSCEV(ptr)));
     if (inBounds(addr, stack, stackBlockSize, accessSize))
       return true;
     // the address may have been through an integer register, so look for
@@ -165,8 +164,7 @@ void mc2llvm::protectMemoryAccesses() {
   for (auto *i : accesses) {
     // SROA doesn't touch these accesses, but if it ever does, be safe
     auto *copied = dyn_cast_or_null<Instruction>(VMap.lookup(i));
-    if (copied && copied->getOpcode() == i->getOpcode() &&
-        cannotFault(copied))
+    if (copied && copied->getOpcode() == i->getOpcode() && cannotFault(copied))
       continue;
     if (auto *load = dyn_cast<LoadInst>(i))
       load->setVolatile(true);

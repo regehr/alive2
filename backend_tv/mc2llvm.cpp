@@ -338,8 +338,7 @@ mc2llvm::CodeValue mc2llvm::evalCodeExpr(const MCExpr *E) {
       codeExprError(E, "'" + name.str() +
                            "' is not a label in the function's code");
     if (!MF.layoutError.empty())
-      codeExprError(E, "the layout of the code is unknown: " +
-                           MF.layoutError);
+      codeExprError(E, "the layout of the code is unknown: " + MF.layoutError);
     return {it->second, 1};
   }
   case MCExpr::Unary: {
@@ -432,8 +431,8 @@ Value *mc2llvm::getCodeBase() {
   }
   constexpr uint64_t maxCodeSize = 1 << 20;
   if (MF.codeSize > maxCodeSize) {
-    *out << "\nERROR: code addresses in a function of more than "
-         << maxCodeSize << " bytes are not supported\n\n";
+    *out << "\nERROR: code addresses in a function of more than " << maxCodeSize
+         << " bytes are not supported\n\n";
     exit(-1);
   }
   uint64_t align =
@@ -694,8 +693,8 @@ void mc2llvm::liftDispatch(Value *target, const string &sym) {
   if (!badJumpBB) {
     badJumpBB = BasicBlock::Create(Ctx, "#badjump", liftedFn);
     auto *FT = FunctionType::get(Type::getVoidTy(Ctx), false);
-    auto callee = LiftedModule->getOrInsertFunction(
-        "__backend_tv_bad_indirect_jump", FT);
+    auto callee =
+        LiftedModule->getOrInsertFunction("__backend_tv_bad_indirect_jump", FT);
     CallInst::Create(callee, {}, "", badJumpBB);
     new UnreachableInst(Ctx, badJumpBB);
   }

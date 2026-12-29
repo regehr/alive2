@@ -15,19 +15,43 @@ namespace {
 
 enum class SatOp {
   // lift_sat_unary
-  SQABS, SQNEG, SUQADD, USQADD,
+  SQABS,
+  SQNEG,
+  SUQADD,
+  USQADD,
   // lift_sat_narrow
-  SQXTUN, SQSHRN, UQSHRN, SQRSHRN, UQRSHRN, SQSHRUN, SQRSHRUN,
+  SQXTUN,
+  SQSHRN,
+  UQSHRN,
+  SQRSHRN,
+  UQRSHRN,
+  SQSHRUN,
+  SQRSHRUN,
   // lift_sat_shift_imm
-  SQSHL_IMM, UQSHL_IMM, SQSHLU, SRSHR, URSHR, SRSRA, URSRA,
+  SQSHL_IMM,
+  UQSHL_IMM,
+  SQSHLU,
+  SRSHR,
+  URSHR,
+  SRSRA,
+  URSRA,
   // lift_sat_shift_reg
-  SQSHL, UQSHL, SQRSHL, UQRSHL, SRSHL, URSHL,
+  SQSHL,
+  UQSHL,
+  SQRSHL,
+  UQRSHL,
+  SRSHL,
+  URSHL,
   // lift_sqdmulh
-  SQDMULH, SQRDMULH,
+  SQDMULH,
+  SQRDMULH,
   // lift_sqdmull
-  SQDMULL, SQDMLAL, SQDMLSL,
+  SQDMULL,
+  SQDMLAL,
+  SQDMLSL,
   // lift_sqrdmlah
-  SQRDMLAH, SQRDMLSH,
+  SQRDMLAH,
+  SQRDMLSH,
 };
 
 // numElts and eltSize give the arrangement in the opcode's name: the

@@ -91,9 +91,9 @@ void arm2llvm::lift(MCInst &I) {
 
   case AArch64::BR:
     if (auto it = dispatches.find(CurInst); it != dispatches.end()) {
-      liftDispatch(readFromRegTyped(CurInst->getOperand(0).getReg(),
-                                    getIntTy(64)),
-                   it->second);
+      liftDispatch(
+          readFromRegTyped(CurInst->getOperand(0).getReg(), getIntTy(64)),
+          it->second);
       break;
     }
     doIndirectCall();
@@ -851,7 +851,6 @@ void arm2llvm::lift(MCInst &I) {
   case AArch64::FNEGDr:
     lift_fneg();
     break;
-
 
   case AArch64::FCVTASUWHr:
   case AArch64::FCVTASUWSr:

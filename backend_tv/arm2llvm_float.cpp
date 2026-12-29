@@ -49,7 +49,9 @@ void arm2llvm::lift_fcmp(unsigned opcode) {
 
 // FPSqrt: a NaN operand goes through FPProcessNaN, and the square root of
 // a negative number other than -0.0 is the default NaN
-void arm2llvm::lift_fsqrt() { updateOutputReg(armSqrt(readFromFPOperand(1))); }
+void arm2llvm::lift_fsqrt() {
+  updateOutputReg(armSqrt(readFromFPOperand(1)));
+}
 
 // FPSqrt, lane-wise on a vector
 Value *arm2llvm::armSqrt(Value *a) {
@@ -133,14 +135,11 @@ Value *arm2llvm::armMulAdd(Value *addend, Value *op1, Value *op2) {
   auto *inf2 = createIsFPClass(op2, fcInf);
   auto *zero1 = createIsFPClass(op1, fcZero);
   auto *zero2 = createIsFPClass(op2, fcZero);
-  auto *infTimesZero =
-      createOr(createAnd(inf1, zero2), createAnd(zero1, inf2));
-  nan = createSelect(
-      createAnd(createIsFPClass(addend, fcQNan), infTimesZero),
-      armDefaultNaN(ty), nan);
+  auto *infTimesZero = createOr(createAnd(inf1, zero2), createAnd(zero1, inf2));
+  nan = createSelect(createAnd(createIsFPClass(addend, fcQNan), infTimesZero),
+                     armDefaultNaN(ty), nan);
 
-  auto *anyNaN =
-      createOr(aN, createOr(n1, createIsFPClass(op2, fcNan)));
+  auto *anyNaN = createOr(aN, createOr(n1, createIsFPClass(op2, fcNan)));
   return createSelect(anyNaN, nan, res);
 }
 
@@ -520,9 +519,8 @@ void arm2llvm::lift_fminmax_pairwise(unsigned opcode) {
     break;
   }
   case PairwiseKind::ScalarPair:
-    updateOutputReg(createArmFPMinMax(createExtractElement(v, 0),
-                                      createExtractElement(v, 1), isMin,
-                                      isNum));
+    updateOutputReg(createArmFPMinMax(
+        createExtractElement(v, 0), createExtractElement(v, 1), isMin, isNum));
     break;
   // FPReduce splits the vector into halves, reduces each, and combines them
   // as op(lo, hi); for a power-of-two number of lanes, that is the same as
@@ -545,9 +543,7 @@ void arm2llvm::lift_fabs() {
 void arm2llvm::lift_fmov_2(unsigned opcode) {
   auto imm = getImm(1);
   assert(imm <= 256);
-  int w = opcode == AArch64::FMOVHi   ? 16
-          : opcode == AArch64::FMOVSi ? 32
-                                      : 64;
+  int w = opcode == AArch64::FMOVHi ? 16 : opcode == AArch64::FMOVSi ? 32 : 64;
   auto floatVal = getUnsignedIntConst(VFPExpandImm(imm, w), 64);
   updateOutputReg(floatVal);
 }
@@ -700,8 +696,8 @@ void arm2llvm::lift_bfcvt() {
   auto *src = readFromFPOperand(1);
   auto *bfTy = getFPType(16, FPFormat::BFloat);
   Value *res = createFPTrunc(src, bfTy);
-  res = createSelect(createIsFPClass(src, fcNan), armConvertNaN(src, bfTy),
-                     res);
+  res =
+      createSelect(createIsFPClass(src, fcNan), armConvertNaN(src, bfTy), res);
   updateOutputReg(res);
 }
 
@@ -1101,8 +1097,8 @@ void arm2llvm::lift_int_to_fp(unsigned opcode) {
   if (shape.fixed) {
     auto fbits = getImm(2);
     assert(fbits >= 1 && fbits <= 64);
-    converted = createFMul(converted,
-                           ConstantFP::get(wideTy, std::ldexp(1.0, -fbits)));
+    converted =
+        createFMul(converted, ConstantFP::get(wideTy, std::ldexp(1.0, -fbits)));
     if (wideTy != fTy)
       converted = createFPTrunc(converted, fTy);
   }

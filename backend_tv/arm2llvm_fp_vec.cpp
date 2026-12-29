@@ -104,12 +104,25 @@ const FCmInfo fcmInfos[] = {
 };
 
 enum class VecFPOp {
-  FABS, FNEG, FSQRT,
-  FRINTA, FRINTI, FRINTM, FRINTN, FRINTP, FRINTX, FRINTZ,
-  FADD, FSUB, FMUL, FDIV, FABD,
+  FABS,
+  FNEG,
+  FSQRT,
+  FRINTA,
+  FRINTI,
+  FRINTM,
+  FRINTN,
+  FRINTP,
+  FRINTX,
+  FRINTZ,
+  FADD,
+  FSUB,
+  FMUL,
+  FDIV,
+  FABD,
   FADDP,        // vector pairwise
   FADDP_SCALAR, // the sum of the source's two lanes
-  FMLA, FMLS,
+  FMLA,
+  FMLS,
 };
 
 // indexed forms take their last source from a lane of a register
@@ -125,14 +138,16 @@ struct VecFPInfo {
   {AArch64::OP##v4f16, VecFPOp::OP, 16, 4, false},                             \
       {AArch64::OP##v8f16, VecFPOp::OP, 16, 8, false},                         \
       {AArch64::OP##v2f32, VecFPOp::OP, 32, 2, false},                         \
-      {AArch64::OP##v4f32, VecFPOp::OP, 32, 4, false},                         \
-      {AArch64::OP##v2f64, VecFPOp::OP, 64, 2, false}
+      {AArch64::OP##v4f32, VecFPOp::OP, 32, 4, false}, {                       \
+    AArch64::OP##v2f64, VecFPOp::OP, 64, 2, false                              \
+  }
 #define VEC_FP_INDEXED(OP)                                                     \
   {AArch64::OP##v4i16_indexed, VecFPOp::OP, 16, 4, true},                      \
       {AArch64::OP##v8i16_indexed, VecFPOp::OP, 16, 8, true},                  \
       {AArch64::OP##v2i32_indexed, VecFPOp::OP, 32, 2, true},                  \
-      {AArch64::OP##v4i32_indexed, VecFPOp::OP, 32, 4, true},                  \
-      {AArch64::OP##v2i64_indexed, VecFPOp::OP, 64, 2, true}
+      {AArch64::OP##v4i32_indexed, VecFPOp::OP, 32, 4, true}, {                \
+    AArch64::OP##v2i64_indexed, VecFPOp::OP, 64, 2, true                       \
+  }
 
 const VecFPInfo vecFPInfos[] = {
     VEC_FP(FABS),
@@ -172,7 +187,8 @@ const VecFPInfo vecFPInfos[] = {
 void arm2llvm::lift_fcm(unsigned opcode) {
   auto &info = lookupOpcode(fcmInfos, opcode);
   unsigned eltSize = info.eltSize, numElts = info.numElts;
-  Type *ty = info.scalar ? getFPType(eltSize) : getVecTy(eltSize, numElts, true);
+  Type *ty =
+      info.scalar ? getFPType(eltSize) : getVecTy(eltSize, numElts, true);
   Type *intTy = info.scalar ? getIntTy(eltSize) : getVecTy(eltSize, numElts);
   Value *a = readFromRegTyped(CurInst->getOperand(1).getReg(), ty);
   Value *b = info.vsZero
@@ -235,8 +251,6 @@ void arm2llvm::lift_fmov_3(unsigned opcode) {
   auto result = createBitCast(expandedImmVal, getVecTy(eltSize, numElts, true));
   updateOutputReg(result);
 }
-
-
 
 // vector FP arithmetic, lane by lane, with the NaN results of the Arm
 // pseudocode (FPCR.DN and FPCR.AH clear), as for the scalar instructions

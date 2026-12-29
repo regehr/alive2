@@ -17,10 +17,10 @@
 
 #include "backend_tv/mc2llvm.h"
 
-#include <set>
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace lifter {
@@ -297,8 +297,8 @@ class riscv2llvm final : public mc2llvm {
   std::string hiTagName(const SymbolOperand &sym);
   llvm::Value *getPointerFromMCExpr();
   llvm::Value *getPointerOperand();
-  std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,
-                                          const llvm::CallInst &llvmCI) override;
+  std::vector<llvm::Value *>
+  marshallArgs(llvm::FunctionType *fTy, const llvm::CallInst &llvmCI) override;
 
   // RVV register file helpers. Groups are named by the index (0-31) of
   // their first register; EMUL is passed as log2(EMUL), -3 through 3.

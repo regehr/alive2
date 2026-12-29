@@ -745,8 +745,7 @@ void riscv2llvm::checkCall(FunctionCallee FC, CallingConv::ID siteCC) {
   }
 }
 
-void riscv2llvm::clobberCallerSaved(FunctionCallee FC,
-                                    CallingConv::ID siteCC) {
+void riscv2llvm::clobberCallerSaved(FunctionCallee FC, CallingConv::ID siteCC) {
   // Calls overwrite ra; its precise link address is not modeled yet.
   invalidateReg(RISCV::X1, 64);
   // Invalidate t0-t6 and a0-a7 before installing the return value below.

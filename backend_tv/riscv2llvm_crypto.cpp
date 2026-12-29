@@ -192,8 +192,8 @@ void riscv2llvm::liftXperm(unsigned opcode) {
     Value *elt = createAnd(
         createRawLShr(tbl, createAnd(amt, getUnsignedIntConst(63, 64))), mask);
     if (isByte) {
-      auto inRange = createICmp(ICmpInst::ICMP_ULT, ix,
-                                getUnsignedIntConst(8, 64));
+      auto inRange =
+          createICmp(ICmpInst::ICMP_ULT, ix, getUnsignedIntConst(8, 64));
       elt = createSelect(inRange, elt, getUnsignedIntConst(0, 64));
     }
     res = createOr(res, createRawShl(elt, getUnsignedIntConst(i * w, 64)));
@@ -243,8 +243,7 @@ void riscv2llvm::liftAES64KS1I() {
                                     0x40, 0x80, 0x1b, 0x36, 0x00};
   auto i32 = getIntTy(32);
   auto rs1 = readFromRegOperand(1);
-  Value *w =
-      createTrunc(createRawLShr(rs1, getUnsignedIntConst(32, 64)), i32);
+  Value *w = createTrunc(createRawLShr(rs1, getUnsignedIntConst(32, 64)), i32);
   if (rnum != 10)
     w = createFShr(w, w, getUnsignedIntConst(8, 32));
   auto sub = createBitCast(
@@ -335,8 +334,8 @@ void riscv2llvm::liftSM4(unsigned opcode) {
   auto i32 = getIntTy(32);
   auto rs1 = createTrunc(readFromRegOperand(1), i32);
   auto rs2 = createTrunc(readFromRegOperand(2), i32);
-  auto byte = createTrunc(
-      createRawLShr(rs2, getUnsignedIntConst(8 * bs, 32)), getIntTy(8));
+  auto byte = createTrunc(createRawLShr(rs2, getUnsignedIntConst(8 * bs, 32)),
+                          getIntTy(8));
   auto sb = createBitCast(
       sboxLookup(createBitCast(byte, getVecTy(8, 1)), CryptoSbox::SM4),
       getIntTy(8));
@@ -390,11 +389,12 @@ uint32_t aesRcon(unsigned r) {
 
 // the checks every element-group instruction makes, and the element
 // counts it works with. sews lists the SEWs it is defined for; EGW is the
-// group width in bits, or 0 for 4 * SEW. vl has to be a multiple of EGS, or the instruction
-// is reserved: vl is not always known statically, so this is asserted
+// group width in bits, or 0 for 4 * SEW. vl has to be a multiple of EGS, or the
+// instruction is reserved: vl is not always known statically, so this is
+// asserted
 riscv2llvm::VecCryptoCfg
-riscv2llvm::vecCryptoSetup(std::initializer_list<unsigned> sews,
-                           unsigned EGW, const char *name) {
+riscv2llvm::vecCryptoSetup(std::initializer_list<unsigned> sews, unsigned EGW,
+                           const char *name) {
   auto cfg = getVConfig();
   bool okSEW = false;
   for (auto s : sews)
@@ -414,10 +414,9 @@ riscv2llvm::vecCryptoSetup(std::initializer_list<unsigned> sews,
   c.n = numVElts(cfg.SEW, cfg.LMULLog2);
   c.groups = c.n / c.EGS;
   c.vl = readVL();
-  assertTrue(createICmp(
-      ICmpInst::ICMP_EQ,
-      createURem(c.vl, getUnsignedIntConst(c.EGS, 64)),
-      getUnsignedIntConst(0, 64)));
+  assertTrue(createICmp(ICmpInst::ICMP_EQ,
+                        createURem(c.vl, getUnsignedIntConst(c.EGS, 64)),
+                        getUnsignedIntConst(0, 64)));
   return c;
 }
 
@@ -550,8 +549,8 @@ void riscv2llvm::liftVAESKF(unsigned opcode) {
       // aes_rotword is a rotate right by 8
       auto rot = createFShr(k[3], k[3], getUnsignedIntConst(8, 32));
       unsigned r = kf2 ? ((rnd >> 1) - 1) & 15 : (rnd - 1) & 15;
-      w0 = createXor(createXor(aesSubWord(rot), ConstantInt::get(i32, aesRcon(r))),
-                     b[0]);
+      w0 = createXor(
+          createXor(aesSubWord(rot), ConstantInt::get(i32, aesRcon(r))), b[0]);
     }
     Value *w = w0;
     res = createInsertElement(res, w, g * 4);
@@ -582,12 +581,12 @@ void riscv2llvm::liftVGCM(unsigned opcode) {
   for (unsigned g = 0; g < c.groups; ++g) {
     Value *Y = createExtractElement(y, g);
     Value *H = brev8(createExtractElement(h, g));
-    Value *S = ghsh ? brev8(createXor(Y, createExtractElement(x, g)))
-                    : brev8(Y);
+    Value *S =
+        ghsh ? brev8(createXor(Y, createExtractElement(x, g))) : brev8(Y);
     Value *Z = zero;
     for (unsigned bit = 0; bit < 128; ++bit) {
-      auto sBit = createTrunc(
-          createRawLShr(S, ConstantInt::get(i128, bit)), getIntTy(1));
+      auto sBit = createTrunc(createRawLShr(S, ConstantInt::get(i128, bit)),
+                              getIntTy(1));
       Z = createXor(Z, createSelect(sBit, H, zero));
       auto reduce = createICmp(ICmpInst::ICMP_SLT, H, zero);
       auto shifted = createRawShl(H, one);
@@ -662,8 +661,8 @@ void riscv2llvm::liftVSHA2(unsigned opcode) {
         auto ch = createXor(createAnd(e, f), createAnd(createNot(e), gg));
         auto maj = createXor(createXor(createAnd(a, b), createAnd(a, cc)),
                              createAnd(b, cc));
-        auto T1 = createAdd(createAdd(createAdd(h, shaFn(e, S, 1)), ch),
-                            W[round]);
+        auto T1 =
+            createAdd(createAdd(createAdd(h, shaFn(e, S, 1)), ch), W[round]);
         auto T2 = createAdd(shaFn(a, S, 0), maj);
         h = gg;
         gg = f;
@@ -711,9 +710,9 @@ void riscv2llvm::liftVSM4(unsigned opcode) {
       for (unsigned k = 0; k < 4; ++k)
         rk[k] = createExtractElement(keys, g * 4 + k);
       for (unsigned k = 0; k < 4; ++k) {
-        auto B = createXor(
-            createXor(createXor(rk[k + 1], rk[k + 2]), rk[k + 3]),
-            getUnsignedIntConst(sm4CK[4 * rnd + k], 32));
+        auto B =
+            createXor(createXor(createXor(rk[k + 1], rk[k + 2]), rk[k + 3]),
+                      getUnsignedIntConst(sm4CK[4 * rnd + k], 32));
         auto S = subword(B);
         // ROUND_KEY(X, S) = X ^ S ^ rol32(S, 13) ^ rol32(S, 23)
         rk[k + 4] = createXor(
@@ -776,8 +775,8 @@ void riscv2llvm::liftVSM3(unsigned opcode) {
       // ZVKSH_W(M16, M9, M3, M13, M6) =
       //   P1(M16 ^ M9 ^ rol32(M3, 15)) ^ rol32(M13, 7) ^ M6
       for (unsigned t = 16; t < 24; ++t) {
-        auto in = createXor(createXor(w[t - 16], w[t - 9]),
-                            rol32(w[t - 3], 15));
+        auto in =
+            createXor(createXor(w[t - 16], w[t - 9]), rol32(w[t - 3], 15));
         w[t] = createXor(createXor(P1(in), rol32(w[t - 13], 7)), w[t - 6]);
         res = createInsertElement(res, createBSwap(w[t]), g * 8 + (t - 16));
       }

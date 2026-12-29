@@ -450,8 +450,7 @@ public:
                     std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
                     std::ostream *out, std::string funcSym)
       : MCStreamer{Context}, IA{IA}, MCII{MCII}, funcSym{std::move(funcSym)},
-        liftingFunction{!this->funcSym.empty()},
-        lineMap{lineMap}, out{out} {}
+        liftingFunction{!this->funcSym.empty()}, lineMap{lineMap}, out{out} {}
 
   // finish the global being collected, if there is one. this happens at
   // its .size, at the next label, at a section switch, and at the end of

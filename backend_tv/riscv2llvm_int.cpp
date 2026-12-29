@@ -72,8 +72,8 @@ void riscv2llvm::liftJALR() {
 
   if (auto it = dispatches.find(CurInst); it != dispatches.end()) {
     // jr rs -- through a jump table
-    auto target = createAdd(readFromRegOperand(1),
-                            getSignedIntConst(getImm(2), 64));
+    auto target =
+        createAdd(readFromRegOperand(1), getSignedIntConst(getImm(2), 64));
     liftDispatch(target, it->second);
     return;
   }
@@ -179,8 +179,8 @@ void riscv2llvm::liftZcmpPushPop(unsigned opcode) {
   // the first slot, relative to sp on entry
   int64_t off = push ? -8 : stackAdj - 8;
   for (auto reg : regs) {
-    auto addr = createGEP(getIntTy(8), sp, {getSignedIntConst(off, 64)},
-                          nextName());
+    auto addr =
+        createGEP(getIntTy(8), sp, {getSignedIntConst(off, 64)}, nextName());
     if (push)
       createStore(readFromReg(reg, i64), addr);
     else
@@ -188,9 +188,9 @@ void riscv2llvm::liftZcmpPushPop(unsigned opcode) {
     off -= 8;
   }
   auto spInt = readFromReg(RISCV::X2, i64);
-  updateReg(createAdd(spInt, getSignedIntConst(push ? -stackAdj : stackAdj,
-                                               64)),
-            RISCV::X2);
+  updateReg(
+      createAdd(spInt, getSignedIntConst(push ? -stackAdj : stackAdj, 64)),
+      RISCV::X2);
   if (opcode == RISCV::CM_POPRETZ)
     updateReg(getUnsignedIntConst(0, 64), RISCV::X10);
   if (opcode == RISCV::CM_POPRET || opcode == RISCV::CM_POPRETZ)
