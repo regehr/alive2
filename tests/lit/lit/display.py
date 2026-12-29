@@ -89,7 +89,6 @@ class Display(object):
         self.test_order = [(t.getFullName(), t) for t in tests]
         self.test_order.sort(reverse=True)
         self.queue = []  # enqueues completed test cases before printing in-order.
-        self.prev_name = None
 
     def print_header(self):
         if self.header:
@@ -135,15 +134,6 @@ class Display(object):
     def print_result(self, test):
         # Show the test result line.
         test_name = test.getFullName()
-
-        # insert a blank line between pairs of classic & aslp test cases, for easier reading.
-        # we want a blank line when base names differ, unless both tests are non-arm-tv tests.
-        if self.prev_name:
-            test_base, test_aslp = test_name.rstrip(')').rsplit(' (', 1)
-            prev_base, prev_aslp = self.prev_name.rstrip(')').rsplit(' (', 1)
-            if test_base != prev_base and not (test_aslp == prev_aslp == 'alive2'):
-                print()
-        self.prev_name = test_name
 
         print(
             "%s: %s (%d of %d)"

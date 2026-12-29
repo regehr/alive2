@@ -18,14 +18,11 @@ void arm2llvm::lift(MCInst &I) {
   if (LLVMBB->hasTerminator())
     LLVMBB = BasicBlock::Create(Ctx, "lifter_" + nextName(), liftedFn);
 
-  std::string encoding{"classic_" + instStr.str()};
-  encodingCounts[encoding]++;
-
   // always create new bb per instruction
   auto newbb = BasicBlock::Create(Ctx, "lifter_" + nextName(), liftedFn);
   createBranch(newbb);
   LLVMBB->getTerminator()->setMetadata(
-      "asm.classic",
+      "asm.opcode",
       llvm::MDTuple::get(Ctx, {llvm::MDString::get(Ctx, instStr)}));
 
   LLVMBB = newbb;

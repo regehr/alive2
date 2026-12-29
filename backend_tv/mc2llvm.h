@@ -206,8 +206,6 @@ public:
         };
       }();
 
-  std::map<std::string, unsigned> encodingCounts;
-
   struct deferredGlobal {
     std::string name;
     llvm::GlobalVariable *val;
@@ -406,14 +404,6 @@ public:
     auto ec = llvm::ElementCount::getFixed(numElts);
     return llvm::ConstantVector::getSplat(
         ec, llvm::ConstantInt::get(Ctx, llvm::APInt(eltSize, val, isSigned)));
-  }
-
-  llvm::Constant *getZeroFPVec(unsigned numElts, unsigned eltSize,
-                               FPFormat fmt = FPFormat::IEEE) {
-    assert(eltSize == 16 || eltSize == 32 || eltSize == 64);
-    auto ec = llvm::ElementCount::getFixed(numElts);
-    return llvm::ConstantVector::getSplat(
-        ec, llvm::ConstantFP::get(getFPType(eltSize, fmt), 0.0));
   }
 
   llvm::Constant *getZeroIntVec(unsigned numElts, unsigned eltSize) {
@@ -741,45 +731,6 @@ public:
     auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::sqrt, v->getType());
     return llvm::CallInst::Create(decl, {v}, nextName(), LLVMBB);
-  }
-
-  llvm::CallInst *createConstrainedRound(llvm::Value *v, llvm::Metadata *md) {
-    auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
-        LiftedModule, llvm::Intrinsic::experimental_constrained_round,
-        v->getType());
-    return llvm::CallInst::Create(
-        decl, {v, llvm::MetadataAsValue::get(Ctx, md)}, nextName(), LLVMBB);
-  }
-
-  llvm::CallInst *createConstrainedFloor(llvm::Value *v, llvm::Metadata *md) {
-    auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
-        LiftedModule, llvm::Intrinsic::experimental_constrained_floor,
-        v->getType());
-    return llvm::CallInst::Create(
-        decl, {v, llvm::MetadataAsValue::get(Ctx, md)}, nextName(), LLVMBB);
-  }
-
-  llvm::CallInst *createConstrainedCeil(llvm::Value *v, llvm::Metadata *md) {
-    auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
-        LiftedModule, llvm::Intrinsic::experimental_constrained_ceil,
-        v->getType());
-    return llvm::CallInst::Create(
-        decl, {v, llvm::MetadataAsValue::get(Ctx, md)}, nextName(), LLVMBB);
-  }
-
-  llvm::CallInst *createConstrainedRound(llvm::Value *v) {
-    return createConstrainedRound(v,
-                                  llvm::MDString::get(Ctx, "fpexcept.strict"));
-  }
-
-  llvm::CallInst *createConstrainedFloor(llvm::Value *v) {
-    return createConstrainedFloor(v,
-                                  llvm::MDString::get(Ctx, "fpexcept.strict"));
-  }
-
-  llvm::CallInst *createConstrainedCeil(llvm::Value *v) {
-    return createConstrainedCeil(v,
-                                 llvm::MDString::get(Ctx, "fpexcept.strict"));
   }
 
   llvm::SelectInst *createSelect(llvm::Value *cond, llvm::Value *a,

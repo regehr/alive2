@@ -2,7 +2,7 @@ Alive2
 ======
 
 NOTES:
-- **This is the arm-tv branch of Alive2.** Specific instructions for building and using this branch can be found at: https://github.com/regehr/alive2/tree/arm-tv/backend_tv
+- **This is the backend-tv branch of Alive2.** Specific instructions for building and using this branch can be found at: https://github.com/regehr/alive2/tree/backend-tv/backend_tv
 
 ![Alive2 logo](imgs/alive2.png)
 

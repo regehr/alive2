@@ -15,16 +15,11 @@ _searchfiles = [p for p in [Path('./alive'), Path('build/alive')] if p.is_file()
 assert _searchfiles, "arm-tv's lit.py should be run from either the repo root or the build directory."
 builddir = _searchfiles[0].parent
 
-# without ASLP there is only one lifter, so ask cmake how it was configured
-has_aslp = 'ENABLE_ASLP:BOOL=OFF' not in (builddir / 'CMakeCache.txt').read_text()
-
-def executeCommand(command, extra_env=None):
-  env = {**os.environ, **(extra_env or {})}
+def executeCommand(command):
   p = subprocess.Popen(command,
                        stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE,
-                       cwd=builddir,
-                       env=env)
+                       cwd=builddir)
   out,err = p.communicate()
   exitCode = p.wait()
 
@@ -75,16 +70,12 @@ RISCV64_TARGET = ['-mtriple=riscv64-unknown-linux-gnu', '-mattr=+rva23u64']
 
 
 class Alive2TestCase(lit.Test.Test):
-  def __init__(self, suite, path_in_suite, config, use_aslp, file_path = None):
+  def __init__(self, suite, path_in_suite, config, kind, file_path = None):
     super().__init__(suite, path_in_suite, config, file_path)
-    self.aslp = use_aslp
+    self.kind = kind
 
   def getFullName(self):
-    if self.aslp is None:
-      t = 'alive2'
-    else:
-      t = 'aslp' if self.aslp else 'classic'
-    return super().getFullName() + f' ({t})'
+    return super().getFullName() + f' ({self.kind})'
 
 class Alive2Test(TestFormat):
   def __init__(self):
@@ -113,21 +104,10 @@ class Alive2Test(TestFormat):
            filename.endswith('.exec.ll') or filename.endswith('.aarch64asm.ll') or
            filename.endswith('.riscvasm.ll') or filename.endswith('.ll')):
 
-        # XXX: hack to identify arm-tv-specific test cases
-        if 'arm-tv' in filepath and not has_aslp:
-          # both variants would run identical code, so only run one
-          aslp_options = [False]
-        elif 'arm-tv' in filepath:
-          aslp_options = [False, True]
-        else:
-          aslp_options = [None]
-        for aslp in aslp_options:
-          yield Alive2TestCase(testSuite, path_in_suite + (filename,), localConfig, aslp)
+        kind = 'classic' if 'arm-tv' in filepath else 'alive2'
+        yield Alive2TestCase(testSuite, path_in_suite + (filename,), localConfig, kind)
 
   def execute(self, test, litConfig):
-    testcase = test
-    if not isinstance(testcase, Alive2TestCase):
-      testcase.aslp = None
     test = test.getSourcePath()
 
     alive_tv_1 = test.endswith('.srctgt.ll')
@@ -242,7 +222,7 @@ class Alive2Test(TestFormat):
     elif alive_tv_3:
       cmd.append(test)
 
-    out, err, exitCode = executeCommand(cmd, {'ASLP': str(int(bool(testcase.aslp)))})
+    out, err, exitCode = executeCommand(cmd)
     output = out + err
 
     # An inconclusive run says nothing about whether an XFAIL is stale.

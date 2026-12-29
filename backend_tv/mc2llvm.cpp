@@ -1884,12 +1884,6 @@ pair<Function *, Function *> mc2llvm::run() {
   }
   debug() << asmInstNum << " assembly instructions\n";
 
-  debug() << "encoding counts: ";
-  for (auto &[enc, count] : encodingCounts) {
-    debug() << enc << '=' << count << ',';
-  }
-  debug() << '\n';
-
   std::string sss;
   llvm::raw_string_ostream ss(sss);
   if (llvm::verifyModule(*LiftedModule, &ss)) {

@@ -6,9 +6,8 @@
 # Point this at an LLVM build or install tree with either:
 #   LLVM_ROOT=/path/to/llvm  ./build.sh
 #   LOCAL_LLVM=/path/to/llvm ./build.sh   # same thing
-# If neither is set we use llvm-config from your PATH, or failing that, Nix to
-# fetch a prebuilt one. Extra arguments are passed through to cmake, which
-# builds Release unless you ask for something else.
+# If neither is set we use llvm-config from your PATH. Extra arguments are passed
+# through to cmake, which builds Release unless you ask for something else.
 #
 # To build with AddressSanitizer and UndefinedBehaviorSanitizer, pass
 # --sanitize as the first argument (or set SANITIZE=1):
@@ -47,18 +46,12 @@ if [[ -n "$LLVM" ]]; then
     exit 1
   fi
   LLVM_CMAKE_DIR="$(cd "$LLVM/lib/cmake/llvm" && pwd)"
-elif [[ -d "$BUILD_DIR/llvm-dev" ]]; then
-  LLVM_CMAKE_DIR="$(cd "$BUILD_DIR/llvm-dev/lib/cmake/llvm" && pwd)"
 elif command -v llvm-config &>/dev/null; then
   LLVM_CMAKE_DIR="$(llvm-config --cmakedir)"
-elif command -v nix &>/dev/null; then
-  mkdir -p "$BUILD_DIR"
-  ( cd "$BUILD_DIR" && nix build 'github:katrinafyi/pac-nix#llvm-custom-git.libllvm^dev' -o llvm-dev )
-  LLVM_CMAKE_DIR="$(cd "$BUILD_DIR/llvm-dev/lib/cmake/llvm" && pwd)"
 else
   echo "$0: don't know where to find LLVM." >&2
   echo "  set LLVM_ROOT (or LOCAL_LLVM) to an LLVM build or install tree, or put" >&2
-  echo "  llvm-config on your PATH, or install Nix." >&2
+  echo "  llvm-config on your PATH." >&2
   exit 1
 fi
 

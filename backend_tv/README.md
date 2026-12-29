@@ -6,8 +6,7 @@ Building backend-tv requires LLVM (with RTTI and EH), Z3, and re2c:
 ```bash
 LLVM_ROOT=~/llvm/build ./build.sh
 ```
-If you leave `LLVM_ROOT` unset, the script uses `llvm-config` from your `PATH`,
-or failing that, Nix.
+If you leave `LLVM_ROOT` unset, the script uses `llvm-config` from your `PATH`.
 
 Try it on a single file:
 ```bash
