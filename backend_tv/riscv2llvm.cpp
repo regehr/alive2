@@ -728,27 +728,10 @@ void riscv2llvm::doIndirectCall() {
   doCall(FC, llvmCI, "");
 }
 
-void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
-                        const string &calleeName) {
-  debug() << "entering doCall()\n";
-  assert(llvmCI);
-
+void riscv2llvm::checkCall(FunctionCallee FC, CallingConv::ID siteCC) {
   // Establish the ABI precondition before abstracting either a normal or a
   // tail call. Restoring SP later does not make a misaligned call valid.
   checkStackAlignment();
-
-  // LangRef makes a call whose convention differs from its callee's UB, so
-  // the call site's convention is the one the assembly had to follow.
-  // checkSupport() has already vetted it, for direct and indirect calls
-  // alike; this repeats that check where the convention is used
-  auto siteCC = llvmCI->getCallingConv();
-  checkCallingConv(siteCC);
-  // the variant keeps v1-v7 and v24-v31 across the call. trust that only
-  // when the callee the assembly names agrees, if it is a known function;
-  // clobbering them is the conservative choice otherwise
-  bool vectorCC = siteCC == CallingConv::RISCV_VectorCall;
-  if (auto *calleeFn = dyn_cast<Function>(FC.getCallee()))
-    vectorCC &= calleeFn->getCallingConv() == CallingConv::RISCV_VectorCall;
 
   // a vector return value comes back in v8 (or v0, for a mask); check
   // that the model covers it before lifting anything
@@ -760,59 +743,10 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
          << toString(retLoc) << ", which we don't support yet\n\n";
     exit(-1);
   }
+}
 
-  auto args = marshallArgs(FC.getFunctionType(), *llvmCI);
-
-  // ugh -- these functions have an LLVM "immediate" as their last
-  // argument; this is not present in the assembly at all, we have
-  // to provide it by hand
-  bool returnsDestPtr = false;
-  if (calleeName == "llvm.memset.p0.i64" ||
-      calleeName == "llvm.memset.p0.i32" ||
-      calleeName == "llvm.memcpy.p0.p0.i64" ||
-      calleeName == "llvm.memmove.p0.p0.i64") {
-    debug() << "adding constant Boolean as args[3]\n";
-    args[3] = getBoolConst(false);
-    // the assembly called libc memset/memcpy/memmove, which return their
-    // destination argument; we model them with LLVM intrinsics that return
-    // void, so a0 has to be installed by hand below
-    returnsDestPtr = true;
-  }
-
-  auto CI = CallInst::Create(FC, args, "", LLVMBB);
-  CI->setCallingConv(siteCC);
-
-  bool sext{false}, zext{false};
-
-  if (llvmCI->hasFnAttr(Attribute::NoReturn)) {
-    auto a = CI->getAttributes();
-    auto a2 = a.addFnAttribute(Ctx, Attribute::NoReturn);
-    CI->setAttributes(a2);
-  }
-  // a call-site memory attribute (e.g. "call @f() readnone") is a fact
-  // about this call, so it holds for the lifted call as well; without it
-  // the target call may write memory the source call can't, which
-  // Alive2's call-state matching doesn't handle
-  auto memAttr = llvmCI->getAttributes().getFnAttr(Attribute::Memory);
-  if (memAttr.isValid())
-    CI->addFnAttr(memAttr);
-  // NB we have to check for both function attributes and call site
-  // attributes
-  if (llvmCI->hasRetAttr(Attribute::SExt))
-    sext = true;
-  if (llvmCI->hasRetAttr(Attribute::ZExt))
-    zext = true;
-  auto calledFn = llvmCI->getCalledFunction();
-  if (calledFn) {
-    if (calledFn->hasRetAttribute(Attribute::SExt))
-      sext = true;
-    if (calledFn->hasRetAttribute(Attribute::ZExt))
-      zext = true;
-  }
-
-  markCallStack(callStackArgBytes);
-  auto RV = enforceSExtZExt(CI, sext, zext);
-
+void riscv2llvm::clobberCallerSaved(FunctionCallee FC,
+                                    CallingConv::ID siteCC) {
   // Calls overwrite ra; its precise link address is not modeled yet.
   invalidateReg(RISCV::X1, 64);
   // Invalidate t0-t6 and a0-a7 before installing the return value below.
@@ -829,39 +763,27 @@ void riscv2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
     }
   }
 
-  // nor does it preserve any of the vector state, except for the
-  // variant's callee-saved registers
+  // nor does it preserve any of the vector state, except that
+  // riscv_vector_cc keeps v1-v7 and v24-v31 across the call. trust that only
+  // when the callee the assembly names agrees, if it is a known function;
+  // clobbering them is the conservative choice otherwise
+  bool vectorCC = siteCC == CallingConv::RISCV_VectorCall;
+  if (auto *calleeFn = dyn_cast<Function>(FC.getCallee()))
+    vectorCC &= calleeFn->getCallingConv() == CallingConv::RISCV_VectorCall;
   invalidateVectorState(vectorCC);
+}
 
-  if (returnsDestPtr) {
-    updateReg(args[0], RISCV::X10);
-    return;
-  }
+void riscv2llvm::writeIntReturnReg(unsigned idx, Value *V) {
+  updateReg(V, RISCV::X10 + idx);
+}
 
-  if (retTy->isIntegerTy() || retTy->isPointerTy()) {
-    // checkSupport() vets the lifted function's own return type, but nothing
-    // vets the ones it calls, so a callee returning a value too wide for the
-    // registers arrives here.
-    if (!canPlace(retLoc)) {
-      *out << "\nERROR: Unsupported Function Return: a " << getBitWidth(retTy)
-           << "-bit value would be returned at " << toString(retLoc)
-           << " by a callee, which we don't support yet\n\n";
-      exit(-1);
-    }
-    auto limbs = retLoc.limbs.size() > 1 ? splitIntoLimbs(RV, retLoc.limbBits)
-                                         : vector<Value *>{RV};
-    for (unsigned i = 0, n = retLoc.limbs.size(); i != n; ++i) {
-      assert(retLoc.limbs[i].inReg);
-      updateReg(limbs[i], RISCV::X10 + retLoc.limbs[i].reg);
-    }
-  } else if (retTy->isFloatingPointTy()) {
-    updateFPReg(RV, RISCV::F10_Q + retLoc.limbs[0].reg);
-  } else if (retTy->isVectorTy()) {
+void riscv2llvm::writeFPOrVectorReturn(Value *V, const ArgLoc &loc) {
+  if (V->getType()->isVectorTy()) {
     // in the low bits of its group, the rest of which is left unknown
-    assert(retLoc.kind == ArgLoc::VectorGroup);
-    writeVectorArg(RV, retLoc);
+    assert(loc.kind == ArgLoc::VectorGroup);
+    writeVectorArg(V, loc);
   } else {
-    assert(retTy->isVoidTy());
+    updateFPReg(V, RISCV::F10_Q + loc.limbs[0].reg);
   }
 }
 
@@ -1406,7 +1328,7 @@ void riscv2llvm::checkCodegenSupport(Function *fn) {
 void riscv2llvm::checkCallingConv(CallingConv::ID cc) {
   // riscv_vector_cc differs from C only in making v1-v7 and v24-v31
   // callee-saved. For the lifted function, doReturn() checks that; for a
-  // callee, doCall() keeps those registers across the call
+  // callee, clobberCallerSaved() keeps those registers across the call
   if (cc != CallingConv::C && cc != CallingConv::RISCV_VectorCall) {
     *out << "\nERROR: Only the C and riscv_vector_cc calling conventions "
             "are supported\n\n";

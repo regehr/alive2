@@ -42,7 +42,7 @@ void riscv2llvm::vectorError(const string &msg) {
 
 // the effect of one instruction on the possible vtypes. this has to agree
 // with what the instruction handlers do to curVTypes while lifting:
-// vset{i}vli set it, and doCall() forgets it
+// vset{i}vli set it, and clobberCallerSaved() forgets it
 riscv2llvm::VTypeSet riscv2llvm::vtypeTransfer(const MCInst &I,
                                                const VTypeSet &in) {
   switch (I.getOpcode()) {
@@ -205,7 +205,8 @@ riscv2llvm::VConfig riscv2llvm::getVConfig() {
 
 // the psABI's standard calling convention preserves none of the vector
 // state, and its vector calling convention variant preserves only v1-v7
-// and v24-v31 (`keepCalleeSaved`); called from doCall()
+// and v24-v31 (`keepCalleeSaved`); called from
+// clobberCallerSaved()
 void riscv2llvm::invalidateVectorState(bool keepCalleeSaved) {
   for (unsigned i = 0; i < 32; ++i)
     if (!keepCalleeSaved || !isCalleeSavedVReg(i))

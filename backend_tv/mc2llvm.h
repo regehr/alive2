@@ -66,7 +66,7 @@ public:
   void clobberStackAtCalls();
   // keep the optimizer from hiding memory accesses that can fault
   void protectMemoryAccesses();
-  virtual void fixupOptimizedTgt(llvm::Function *tgt);
+  void fixupOptimizedTgt(llvm::Function *tgt);
 
 protected:
   // the target machine the source was compiled with, set up the way llc
@@ -1155,6 +1155,9 @@ protected:
   llvm::Function *callStackMarker{nullptr};
   std::vector<std::pair<llvm::CallInst *, uint64_t>> callStackMarkers;
   void markCallStack(uint64_t argBytes);
+  // lift a function call; llvmCI is the source call it corresponds to
+  void doCall(llvm::FunctionCallee FC, llvm::CallInst *llvmCI,
+              const std::string &calleeName);
   // set by marshallArgs(): the size of the call's stack argument area
   uint64_t callStackArgBytes{0};
 
@@ -1213,10 +1216,27 @@ protected:
    */
   virtual void lift(llvm::MCInst &I) = 0;
   /*
-   * lift a function call
+   * hooks for doCall(), in the order it calls them
    */
-  virtual void doCall(llvm::FunctionCallee FC, llvm::CallInst *llvmCI,
-                      const std::string &calleeName) = 0;
+  // check that the machine state is fit for a call, and exit if we don't
+  // support calls to this kind of function
+  virtual void checkCall(llvm::FunctionCallee FC,
+                         llvm::CallingConv::ID siteCC) = 0;
+  // read the call's arguments from where the ABI puts them, and set
+  // callStackArgBytes
+  virtual std::vector<llvm::Value *>
+  marshallArgs(llvm::FunctionType *fTy, const llvm::CallInst &llvmCI) = 0;
+  // widen an integer to what the ABI passes, filling in the new high bits
+  // the way its signext or zeroext attribute promises
+  virtual llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt,
+                                       bool isZExt) = 0;
+  // give every register that the callee may modify an unknown value
+  virtual void clobberCallerSaved(llvm::FunctionCallee FC,
+                                  llvm::CallingConv::ID siteCC) = 0;
+  // write to the idx'th register that holds an integer return value
+  virtual void writeIntReturnReg(unsigned idx, llvm::Value *V) = 0;
+  // put an FP or vector return value where the ABI returns it
+  virtual void writeFPOrVectorReturn(llvm::Value *V, const ArgLoc &loc) = 0;
   /*
    * source-side inline asm (mc2llvm_inline_asm.cpp). each inline asm call
    * in the source is expanded into assembly text using registers of our

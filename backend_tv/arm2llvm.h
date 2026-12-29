@@ -41,7 +41,11 @@ class arm2llvm final : public mc2llvm {
   // onStack: the value is an argument in a stack slot, not in a register
   static unsigned narrowExtWidth(unsigned width, bool onStack);
   llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt, bool isZExt,
-                               bool onStack = false);
+                               bool onStack);
+  llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt,
+                               bool isZExt) override {
+    return enforceSExtZExt(V, isSExt, isZExt, false);
+  }
   llvm::Value *checkIntegerABI(llvm::Value *V, llvm::Type *ty, bool isSExt,
                                bool isZExt, bool onStack = false);
 
@@ -112,10 +116,14 @@ class arm2llvm final : public mc2llvm {
   uint64_t AdvSIMDExpandImm(unsigned op, unsigned cmode, unsigned imm8);
 
   std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,
-                                          const llvm::CallInst &llvmCI);
+                                          const llvm::CallInst &llvmCI) override;
 
-  void doCall(llvm::FunctionCallee FC, llvm::CallInst *llvmCI,
-              const std::string &calleeName) override;
+  void checkCall(llvm::FunctionCallee FC,
+                 llvm::CallingConv::ID siteCC) override;
+  void clobberCallerSaved(llvm::FunctionCallee FC,
+                          llvm::CallingConv::ID siteCC) override;
+  void writeIntReturnReg(unsigned idx, llvm::Value *V) override;
+  void writeFPOrVectorReturn(llvm::Value *V, const ArgLoc &loc) override;
 
   unsigned branchInst() override;
 

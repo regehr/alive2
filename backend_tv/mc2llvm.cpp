@@ -1080,6 +1080,94 @@ void mc2llvm::doDirectCall(unsigned opNum) {
   doCall(FC, llvmCI, calleeName);
 }
 
+void mc2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
+                     const string &calleeName) {
+  debug() << "entering doCall()\n";
+  assert(llvmCI);
+
+  // LangRef makes a call whose convention differs from its callee's UB, so
+  // the call site's convention is the one the assembly had to follow.
+  // checkSupport() has already vetted it, for direct and indirect calls
+  // alike; this repeats that check where the convention is used
+  auto siteCC = llvmCI->getCallingConv();
+  checkCallingConv(siteCC);
+  checkCall(FC, siteCC);
+
+  auto args = marshallArgs(FC.getFunctionType(), *llvmCI);
+
+  // ugh -- these functions have an LLVM "immediate" as their last
+  // argument; this is not present in the assembly at all, we have
+  // to provide it by hand
+  bool returnsDestPtr = false;
+  if (calleeName == "llvm.memset.p0.i64" ||
+      calleeName == "llvm.memset.p0.i32" ||
+      calleeName == "llvm.memcpy.p0.p0.i64" ||
+      calleeName == "llvm.memmove.p0.p0.i64") {
+    args[3] = getBoolConst(false);
+    // the assembly called libc memset/memcpy/memmove, which return their
+    // destination argument; we model them with LLVM intrinsics that return
+    // void, so the return register has to be written by hand below
+    returnsDestPtr = true;
+  }
+
+  auto CI = CallInst::Create(FC, args, "", LLVMBB);
+  CI->setCallingConv(siteCC);
+
+  if (llvmCI->hasFnAttr(Attribute::NoReturn))
+    CI->addFnAttr(Attribute::NoReturn);
+  // a call-site memory attribute (e.g. "call @f() memory(none)") is a fact
+  // about this call, so it holds for the lifted call as well; without it
+  // the target call may write memory the source call can't, which
+  // Alive2's call-state matching doesn't handle
+  auto memAttr = llvmCI->getAttributes().getFnAttr(Attribute::Memory);
+  if (memAttr.isValid())
+    CI->addFnAttr(memAttr);
+  // NB we have to check for both function attributes and call site
+  // attributes
+  bool sext = llvmCI->hasRetAttr(Attribute::SExt);
+  bool zext = llvmCI->hasRetAttr(Attribute::ZExt);
+  if (auto calledFn = llvmCI->getCalledFunction()) {
+    sext |= calledFn->hasRetAttribute(Attribute::SExt);
+    zext |= calledFn->hasRetAttribute(Attribute::ZExt);
+  }
+
+  markCallStack(callStackArgBytes);
+  auto RV = enforceSExtZExt(CI, sext, zext);
+
+  // the arguments have been read, and the result isn't in place yet
+  clobberCallerSaved(FC, siteCC);
+
+  if (returnsDestPtr) {
+    writeIntReturnReg(0, args[0]);
+    return;
+  }
+
+  auto retTy = FC.getFunctionType()->getReturnType();
+  if (retTy->isVoidTy())
+    return;
+  auto retLoc = newCC(retTy).retLoc();
+  if (retTy->isIntegerTy() || retTy->isPointerTy()) {
+    // checkSupport() vets the lifted function's own return type, but nothing
+    // vets the ones it calls, so a callee returning a value too wide for the
+    // registers arrives here.
+    if (!canPlace(retLoc)) {
+      *out << "\nERROR: Unsupported Function Return: a " << getBitWidth(retTy)
+           << "-bit value would be returned at " << toString(retLoc)
+           << " by a callee, which we don't support yet\n\n";
+      exit(-1);
+    }
+    auto limbs = retLoc.limbs.size() > 1 ? splitIntoLimbs(RV, retLoc.limbBits)
+                                         : vector<Value *>{RV};
+    for (unsigned i = 0, n = retLoc.limbs.size(); i != n; ++i) {
+      assert(retLoc.limbs[i].inReg);
+      writeIntReturnReg(retLoc.limbs[i].reg, limbs[i]);
+    }
+  } else {
+    assert(retTy->isFloatingPointTy() || retTy->isVectorTy());
+    writeFPOrVectorReturn(RV, retLoc);
+  }
+}
+
 Instruction *mc2llvm::getCurLLVMInst() {
   return (Instruction *)(CurInst->getLoc().getPointer());
 }
@@ -1256,7 +1344,7 @@ namespace {
 
 // Whether lifting a call from a or from b would come out the same: the
 // lifters read only these facts from the source call. Anything that
-// doDirectCall(), the targets' doIndirectCall(), doCall(), or marshallArgs()
+// doDirectCall(), doCall(), or the targets' doIndirectCall() or marshallArgs()
 // starts reading from the source call has to be compared here too.
 // CallBase::paramHasAttr(), hasRetAttr() and hasFnAttr() also consult the
 // called function's declaration, so its attributes are covered.

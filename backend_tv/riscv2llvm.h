@@ -81,8 +81,12 @@ class riscv2llvm final : public mc2llvm {
   // asked to
   void updateOutputReg(llvm::Value *V, bool SExt = false);
 
-  void doCall(llvm::FunctionCallee FC, llvm::CallInst *llvmCI,
-              const std::string &calleeName) override;
+  void checkCall(llvm::FunctionCallee FC,
+                 llvm::CallingConv::ID siteCC) override;
+  void clobberCallerSaved(llvm::FunctionCallee FC,
+                          llvm::CallingConv::ID siteCC) override;
+  void writeIntReturnReg(unsigned idx, llvm::Value *V) override;
+  void writeFPOrVectorReturn(llvm::Value *V, const ArgLoc &loc) override;
   void doIndirectCall();
   void checkStackAlignment();
 
@@ -216,7 +220,8 @@ class riscv2llvm final : public mc2llvm {
 
   unsigned branchInst() override;
 
-  llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt, bool isZExt);
+  llvm::Value *enforceSExtZExt(llvm::Value *V, bool isSExt,
+                               bool isZExt) override;
   llvm::Value *checkIntegerABI(llvm::Value *V, llvm::Type *ty, bool isSExt,
                                bool isZExt);
 
@@ -293,7 +298,7 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *getPointerFromMCExpr();
   llvm::Value *getPointerOperand();
   std::vector<llvm::Value *> marshallArgs(llvm::FunctionType *fTy,
-                                          const llvm::CallInst &llvmCI);
+                                          const llvm::CallInst &llvmCI) override;
 
   // RVV register file helpers. Groups are named by the index (0-31) of
   // their first register; EMUL is passed as log2(EMUL), -3 through 3.

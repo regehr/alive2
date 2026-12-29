@@ -775,10 +775,7 @@ vector<Value *> arm2llvm::marshallArgs(FunctionType *fTy,
   return args;
 }
 
-void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
-                      const string &calleeName) {
-  debug() << "entering doCall()\n";
-
+void arm2llvm::checkCall(FunctionCallee FC, CallingConv::ID siteCC) {
   // SP must be 16-byte aligned at a public interface, which every call
   // (including a tail call) is: AAPCS64, "Stack constraints at a public
   // interface"
@@ -787,59 +784,9 @@ void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
   for (auto *paramTy : FC.getFunctionType()->params())
     checkCallVectorTy(paramTy);
   checkCallVectorTy(FC.getFunctionType()->getReturnType());
+}
 
-  assert(llvmCI);
-  auto args = marshallArgs(FC.getFunctionType(), *llvmCI);
-
-  // ugh -- these functions have an LLVM "immediate" as their last
-  // argument; this is not present in the assembly at all, we have
-  // to provide it by hand
-  bool returnsDestPtr = false;
-  if (calleeName == "llvm.memset.p0.i64" ||
-      calleeName == "llvm.memset.p0.i32" ||
-      calleeName == "llvm.memcpy.p0.p0.i64" ||
-      calleeName == "llvm.memmove.p0.p0.i64") {
-    args[3] = getBoolConst(false);
-    // the assembly called libc memset/memcpy/memmove, which return their
-    // destination argument; we model them with LLVM intrinsics that return
-    // void, so x0 has to be installed by hand below
-    returnsDestPtr = true;
-  }
-
-  auto CI = CallInst::Create(FC, args, "", LLVMBB);
-
-  bool sext{false}, zext{false};
-
-  assert(llvmCI);
-  if (llvmCI->hasFnAttr(Attribute::NoReturn)) {
-    auto a = CI->getAttributes();
-    auto a2 = a.addFnAttribute(Ctx, Attribute::NoReturn);
-    CI->setAttributes(a2);
-  }
-  // a call-site memory attribute (e.g. "call @f() memory(none)") is a fact
-  // about this call, so it holds for the lifted call as well; without it
-  // the target call may write memory the source call can't, which
-  // Alive2's call-state matching doesn't handle
-  auto memAttr = llvmCI->getAttributes().getFnAttr(Attribute::Memory);
-  if (memAttr.isValid())
-    CI->addFnAttr(memAttr);
-  // NB we have to check for both function attributes and call site
-  // attributes
-  if (llvmCI->hasRetAttr(Attribute::SExt))
-    sext = true;
-  if (llvmCI->hasRetAttr(Attribute::ZExt))
-    zext = true;
-  auto calledFn = llvmCI->getCalledFunction();
-  if (calledFn) {
-    if (calledFn->hasRetAttribute(Attribute::SExt))
-      sext = true;
-    if (calledFn->hasRetAttribute(Attribute::ZExt))
-      zext = true;
-  }
-
-  markCallStack(callStackArgBytes);
-  auto RV = enforceSExtZExt(CI, sext, zext);
-
+void arm2llvm::clobberCallerSaved(FunctionCallee FC, CallingConv::ID siteCC) {
   // invalidate machine state that is not guaranteed to be preserved across a
   // call
   invalidateReg(AArch64::N, 1);
@@ -868,37 +815,17 @@ void arm2llvm::doCall(FunctionCallee FC, CallInst *llvmCI,
       invalidateReg(AArch64::Q0 + reg, 128);
     }
   }
+}
 
-  if (returnsDestPtr) {
-    updateReg(args[0], AArch64::X0);
-    return;
-  }
+void arm2llvm::writeIntReturnReg(unsigned idx, Value *V) {
+  updateReg(V, AArch64::X0 + idx);
+}
 
-  auto retTy = FC.getFunctionType()->getReturnType();
-  auto retLoc = CCAssigner(CCAssigner::Target::AArch64, DL, retTy).retLoc();
-  if (retTy->isIntegerTy() || retTy->isPointerTy()) {
-    // checkSupport() vets the lifted function's own return type, but nothing
-    // vets the ones it calls, so a callee returning a value too wide for the
-    // registers arrives here.
-    if (!canPlace(retLoc)) {
-      *out << "\nERROR: Unsupported Function Return: a " << getBitWidth(retTy)
-           << "-bit value would be returned at " << toString(retLoc)
-           << " by a callee, which we don't support yet\n\n";
-      exit(-1);
-    }
-    auto limbs = retLoc.limbs.size() > 1 ? splitIntoLimbs(RV, retLoc.limbBits)
-                                         : vector<Value *>{RV};
-    for (unsigned i = 0, n = retLoc.limbs.size(); i != n; ++i) {
-      assert(retLoc.limbs[i].inReg);
-      updateReg(limbs[i], AArch64::X0 + retLoc.limbs[i].reg);
-    }
-  } else if (retTy->isFloatingPointTy() || retTy->isVectorTy()) {
-    // An ABI result does not zero the unused high bits like a scalar SIMD
-    // instruction does. Retain the arbitrary bits installed above.
-    createStore(RV, RegFile[AArch64::Q0 + retLoc.limbs[0].reg]);
-  } else {
-    assert(retTy->isVoidTy());
-  }
+void arm2llvm::writeFPOrVectorReturn(Value *V, const ArgLoc &loc) {
+  // An ABI result does not zero the unused high bits like a scalar SIMD
+  // instruction does. Retain the arbitrary bits that clobberCallerSaved()
+  // installed.
+  createStore(V, RegFile[AArch64::Q0 + loc.limbs[0].reg]);
 }
 
 Value *arm2llvm::conditionHolds(uint64_t cond) {
