@@ -9,6 +9,8 @@
 ; anything") without checking that the pointer is dereferenceable. Whether the
 ; load really moves is up to the scheduler; riscv64 keeps it after the call.
 ;
+; Already reported: https://github.com/llvm/llvm-project/issues/257047
+;
 ; reproduce with
 ;   build/backend-tv -mtriple=aarch64-unknown-linux-gnu <this file>
 ; which reports "Source is more defined than target"

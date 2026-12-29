@@ -14,7 +14,7 @@ backend-tv is right to reject these.
 
 | File | Fails on | Result | Problem |
 |---|---|---|---|
-| `aarch64-constant-load-hoisted-above-call.ll` | arm | Source is more defined than target | load from a constant global moved above a call that may not return |
+| `aarch64-constant-load-hoisted-above-call.ll` | arm | Source is more defined than target | load from a constant global moved above a call that may not return; reported as [issue 257047](https://github.com/llvm/llvm-project/issues/257047) |
 | `aarch64-copysign-half-snan.ll` | arm | Value mismatch | `copysign` on `half` quiets SNaNs |
 | `aarch64-fcmp-nsz-select-zero.ll` | arm | Value mismatch | `nsz` on an `fcmp` is applied to the `select` that uses it; either LLVM or LangRef needs to change |
 | `aarch64-freeze-two-values.ll` | arm | Source is more defined than target | two uses of one frozen value see different values; known class of bug, see [PR 249369](https://github.com/llvm/llvm-project/pull/249369) |
