@@ -16,8 +16,13 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/PatternMatch.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/IRReader/IRReader.h"
+#include "llvm/MC/MCSubtargetInfo.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CodeGen.h"
 #include "llvm/Support/InitLLVM.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_os_ostream.h"
 #include "llvm/TargetParser/Host.h"
@@ -749,6 +754,83 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   out->flush();
 }
 
+// like llc, handle "help" given as the CPU, tuning CPU, or a feature by
+// listing the target's CPUs and features. returns false if it wasn't given
+bool printTargetHelp() {
+  auto &LibOpts = lifter::libraryOptions();
+  auto CPU = llvm::codegen::getCPUStr(LibOpts);
+  if (llvm::codegen::getTuneCPUStr(LibOpts) == "help")
+    CPU = "help";
+  if (CPU != "help" &&
+      !llvm::is_contained(llvm::codegen::getMAttrs(LibOpts), "help"))
+    return false;
+
+  llvm::Triple TT(opt_mtriple.empty() ? llvm::sys::getDefaultTargetTriple()
+                                      : llvm::Triple::normalize(opt_mtriple));
+  string Error;
+  auto *Target = llvm::TargetRegistry::lookupTarget(
+      llvm::codegen::getMArch(LibOpts), TT, Error);
+  if (!Target) {
+    cerr << "ERROR: " << Error << "\n";
+    exit(-1);
+  }
+  // creating the subtarget prints the list
+  unique_ptr<llvm::MCSubtargetInfo> STI(Target->createMCSubtargetInfo(
+      TT, CPU, llvm::codegen::getFeaturesStr(LibOpts)));
+  return true;
+}
+
+// reads the source module, choosing the target and creating TM on the way,
+// exactly as llc does; see compileModule() in llvm/tools/llc/llc.cpp:
+//  - -mtriple overrides the module's triple, and with neither, the
+//    default triple is used
+//  - -march picks the backend by name and overrides the triple's
+//    architecture
+//  - the data layout comes from the triple (and the ABI); the module's
+//    own data layout is ignored. it must be in place before the parser
+//    reaches the functions, since the parser uses it to fill in the
+//    alignment of any load, store, etc. that doesn't give one
+unique_ptr<llvm::Module> readSource(llvm::LLVMContext &Context) {
+  auto OptLevel = llvm::CodeGenOpt::parseLevel(opt_O);
+  if (!OptLevel) {
+    cerr << "ERROR: invalid optimization level.\n";
+    exit(-1);
+  }
+
+  auto chooseTarget = [&](llvm::StringRef ModuleTriple,
+                          llvm::StringRef) -> optional<string> {
+    llvm::Triple TT(opt_mtriple.empty() ? ModuleTriple.str()
+                                        : llvm::Triple::normalize(opt_mtriple));
+    if (TT.getTriple().empty())
+      TT = llvm::Triple(llvm::sys::getDefaultTargetTriple());
+    auto ETM = llvm::codegen::createTargetMachineForTriple(
+        lifter::libraryOptions(), TT, *OptLevel);
+    if (!ETM) {
+      cerr << "ERROR: " << llvm::toString(ETM.takeError()) << "\n";
+      exit(-1);
+    }
+    TM = std::move(*ETM);
+    return TM->createDataLayout().getStringRepresentation();
+  };
+
+  llvm::SMDiagnostic Diag;
+  auto M = llvm::parseIRFile(opt_file, Diag, Context,
+                             llvm::ParserCallbacks(chooseTarget));
+  if (!M) {
+    Diag.print("backend-tv", llvm::errs());
+    cerr << "Could not read bitcode from '" << opt_file << "'\n";
+    exit(-1);
+  }
+  // -march may have changed the architecture
+  M->setTargetTriple(TM->getTargetTriple());
+
+  if (llvm::verifyModule(*M, &llvm::errs())) {
+    cerr << "ERROR: input module cannot be verified\n";
+    exit(-1);
+  }
+  return M;
+}
+
 } // anonymous namespace
 
 unique_ptr<Cache> cache;
@@ -816,11 +898,10 @@ rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
   // codegen::setFunctionAttributes() puts them on the functions
   Context.setLibraryOptions(lifter::libraryOptions());
 
-  auto srcModule = openInputFile(Context, opt_file);
-  if (!srcModule.get()) {
-    cerr << "Could not read bitcode from '" << opt_file << "'\n";
-    return -1;
-  }
+  if (printTargetHelp())
+    return 0;
+
+  auto srcModule = readSource(Context);
 
 #define ARGS_MODULE_VAR srcModule
 #include "llvm_util/cmd_args_def.h"
@@ -864,40 +945,6 @@ rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
   // --disable-poison-input.
   config::disable_poison_input = true;
 
-  // choose the target and set up the module exactly as llc does; see
-  // compileModule() in llvm/tools/llc/llc.cpp. only the choice of triple
-  // lives in llc itself, everything else is LLVM library code:
-  //  - -mtriple overrides the module's triple, and with neither, the
-  //    default triple is used
-  //  - -march picks the backend by name and overrides the triple's
-  //    architecture
-  //  - the data layout comes from the triple (and the ABI); the module's
-  //    own data layout is ignored
-  //  - -mcpu and -mtune apply to functions without their own "target-cpu"
-  //    and "tune-cpu"; -mattr is appended to each function's
-  //    "target-features", so on a conflict the command line wins
-  llvm::Triple TheTriple = srcModule->getTargetTriple();
-  if (!opt_mtriple.empty())
-    TheTriple = llvm::Triple(llvm::Triple::normalize(opt_mtriple));
-  if (TheTriple.getTriple().empty())
-    TheTriple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
-
-  auto OptLevel = llvm::CodeGenOpt::parseLevel(opt_O);
-  if (!OptLevel) {
-    *out << "ERROR: invalid optimization level.\n";
-    exit(-1);
-  }
-
-  auto &LibOpts = lifter::libraryOptions();
-  auto ETM = llvm::codegen::createTargetMachineForTriple(LibOpts, TheTriple,
-                                                         *OptLevel);
-  if (!ETM) {
-    *out << "ERROR: " << llvm::toString(ETM.takeError()) << "\n";
-    exit(-1);
-  }
-  TM = std::move(*ETM);
-
-  // -march may have changed the architecture
   const llvm::Triple &TT = TM->getTargetTriple();
   if (TT.getArch() != llvm::Triple::aarch64 &&
       TT.getArch() != llvm::Triple::riscv64) {
@@ -925,9 +972,11 @@ rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
     exit(-1);
   }
 
-  srcModule->setTargetTriple(TT);
-  srcModule->setDataLayout(TM->createDataLayout());
-
+  // the rest of the setup is also the same as llc's. -mcpu and -mtune apply
+  // to functions without their own "target-cpu" and "tune-cpu"; -mattr is
+  // appended to each function's "target-features", so on a conflict the
+  // command line wins
+  auto &LibOpts = lifter::libraryOptions();
   if (!llvm::codegen::getExplicitCodeModel(LibOpts))
     if (auto CM = srcModule->getCodeModel())
       TM->setCodeModel(*CM);

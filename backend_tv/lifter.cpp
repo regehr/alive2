@@ -11,6 +11,8 @@
 #include "backend_tv/mc2llvm.h"
 #include "backend_tv/riscv2llvm.h"
 
+#include <iostream>
+
 using namespace std;
 using namespace llvm;
 using namespace lifter;
@@ -90,7 +92,12 @@ void addDebugInfo(Function *srcFn,
 #endif
 
   DBuilder.finalize();
-  verifyModule(M);
+  // the input was verified when it was read, so this is our own mistake
+  if (verifyModule(M, &errs())) {
+    cerr << "\nERROR: source module is broken after our changes to it, this "
+            "should not happen\n\n";
+    exit(-1);
+  }
 }
 
 // the calls in fn to the placeholders made by mc2llvm::createSharedInt()
