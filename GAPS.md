@@ -429,7 +429,7 @@ Unsupported:
 
 ## 2.E Tooling
 
-- There is no second, formally derived source of semantics like ASLp; the
+- There is no formally derived source of semantics to check against; the
   Sail RISC-V model would be the obvious candidate.
 
 # Part 3: AArch64 only

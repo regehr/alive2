@@ -1,5 +1,4 @@
 #include "backend_tv/arm2llvm.h"
-#include "backend_tv/aslp_lift.h"
 
 #include "Target/AArch64/MCTargetDesc/AArch64MCAsmInfo.h"
 
@@ -19,13 +18,10 @@ void arm2llvm::lift(MCInst &I) {
   if (LLVMBB->hasTerminator())
     LLVMBB = BasicBlock::Create(Ctx, "lifter_" + nextName(), liftedFn);
 
-  if (tryLiftWithASLP(*this, I, instStr))
-    return;
-
   std::string encoding{"classic_" + instStr.str()};
   encodingCounts[encoding]++;
 
-  // always create new bb per instruction, to match aslp
+  // always create new bb per instruction
   auto newbb = BasicBlock::Create(Ctx, "lifter_" + nextName(), liftedFn);
   createBranch(newbb);
   LLVMBB->getTerminator()->setMetadata(

@@ -22,9 +22,8 @@
 #   SKIP_BUILD=1  reuse an existing build, just rerun tests and reports
 #   LIT_FILTER  regex picking a subset of tests, e.g. LIT_FILTER=arm-tv/vectors
 #
-# Built without ASLP, like build_no_aslp.sh. The test suite's exit status is
-# reported but does not stop the reports from being generated; the script
-# exits with the test suite's status at the end.
+# The test suite's exit status is reported but does not stop the reports from
+# being generated; the script exits with the test suite's status at the end.
 
 set -e -o pipefail
 cd "$(dirname "$0")"
@@ -65,7 +64,6 @@ RAW_DIR="$BUILD_DIR/profraw"
 if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   cmake -G Ninja -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DBUILD_TV=1 \
-    -DENABLE_ASLP=OFF \
     -DCMAKE_BUILD_TYPE=Release \
     -DLLVM_DIR="$LLVM_ROOT/lib/cmake/llvm" \
     -DCMAKE_C_COMPILER="$CC" \

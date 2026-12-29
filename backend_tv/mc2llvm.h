@@ -44,10 +44,6 @@ enum class FPFormat { IEEE, BFloat };
  * globals, source-function vetting, and a large library of IR
  * construction helpers. concrete backends derive from this and supply
  * the per-backend hooks at the bottom of the class.
- *
- * this class deliberately knows nothing about ASLP. the ASLP semantics
- * server is an AArch64-only accelerator; the adapter that exposes a
- * lifter to it lives in aslp_adapter.h.
  */
 class mc2llvm {
 public:
@@ -726,12 +722,6 @@ public:
     return llvm::CallInst::Create(decl, {v}, nextName(), LLVMBB);
   }
 
-  llvm::CallInst *createVectorReduceAdd(llvm::Value *v) {
-    auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
-        LiftedModule, llvm::Intrinsic::vector_reduce_add, v->getType());
-    return llvm::CallInst::Create(decl, {v}, nextName(), LLVMBB);
-  }
-
   llvm::CallInst *createFusedMultiplyAdd(llvm::Value *a, llvm::Value *b,
                                          llvm::Value *c) {
     auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
@@ -750,12 +740,6 @@ public:
   llvm::CallInst *createSQRT(llvm::Value *v) {
     auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
         LiftedModule, llvm::Intrinsic::sqrt, v->getType());
-    return llvm::CallInst::Create(decl, {v}, nextName(), LLVMBB);
-  }
-
-  llvm::CallInst *createRound(llvm::Value *v) {
-    auto *decl = llvm::Intrinsic::getOrInsertDeclaration(
-        LiftedModule, llvm::Intrinsic::rint, v->getType());
     return llvm::CallInst::Create(decl, {v}, nextName(), LLVMBB);
   }
 

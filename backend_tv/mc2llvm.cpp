@@ -1660,8 +1660,7 @@ void mc2llvm::liftBlock(BasicBlock *llvm_bb, MCBasicBlock *mc_bb,
 
   for (auto &inst : mc_instrs) {
     // control has to stay inside an inline asm block and leave it at the
-    // end. this is checked before the backend sees the instruction, so it
-    // covers every path that lifts it (ASLP included, on AArch64)
+    // end. this is checked before the backend sees the instruction
     if (inlineAsmMode &&
         (IA->isCall(inst) || IA->isReturn(inst) || IA->isIndirectBranch(inst)))
       asmError("calls, returns, and indirect jumps are not supported");
