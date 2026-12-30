@@ -61,6 +61,7 @@
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/InlineAsm.h"
+#include "llvm/IR/Mangler.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Transforms/Utils/Cloning.h"
@@ -251,7 +252,11 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
       // rejected before we get here
       assert(gv->hasName());
       o.kind = AsmOperand::Sym;
-      o.sym = gv->getName().str();
+      // as llc prints it, so that it can be told from a symbol that the
+      // template names literally; see demangle()
+      SmallString<64> sym;
+      Mangler().getNameWithPrefix(sym, gv, /*CannotUsePrivateLabel=*/false);
+      o.sym = sym.str().str();
       return "";
     };
 

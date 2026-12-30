@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -21,6 +22,7 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Target/TargetMachine.h"
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -232,8 +234,8 @@ protected:
   llvm::Constant *lazyAddGlobal(std::string newGlobal);
 
   // create lifted globals only on demand -- saves time and clutter for
-  // large modules
-  llvm::Constant *lookupGlobal(const std::string &nm);
+  // large modules. this takes a demangled name
+  llvm::Constant *lookupGlobal(const std::string &name);
 
   /*
    * code addresses. the address of each of the function's code labels is
@@ -265,8 +267,9 @@ protected:
   bool dependsOnCodeBase(const MCGlobal &g);
   llvm::Value *createCodeTable(const MCGlobal &g);
 
-  // the address of a symbol: a lifted global, or a code table
-  llvm::Value *lookupSymbol(const std::string &nm);
+  // the address of a symbol, given its demangled name: a lifted global, or
+  // a code table
+  llvm::Value *lookupSymbol(const std::string &name);
 
   /*
    * jump tables. findDispatches() works out which indirect branches jump
@@ -1075,7 +1078,26 @@ protected:
   // decode sym, sym + c, or sym - c, optionally wrapped in a specifier;
   // exit with an error for any other expression
   SymbolOperand decodeSymbolOperand(const llvm::MCExpr *expr);
-  std::string demangle(const std::string &name);
+
+  // the source's globals, by the symbol each has in the assembly
+  struct SourceSymbols {
+    llvm::StringMap<std::string> names;
+    // symbols that more than one global has, e.g. a private @A and an
+    // external @.LA
+    llvm::StringSet<> ambiguous;
+  };
+  std::optional<SourceSymbols> sourceSymbols;
+  const SourceSymbols &getSourceSymbols();
+
+  // the name that the lifted module uses for an assembly symbol: the source
+  // global's own name, if the symbol is one of those. different symbols
+  // always get different names. do this exactly once to a symbol, where it
+  // comes out of the assembly, since the result can look like another symbol:
+  // a private @.LA has the symbol .L.LA, and .LA is the symbol of a private @A
+  std::string demangle(const std::string &sym);
+  // the same, for a symbol that the lifted code refers to: exit with an error
+  // if we can't tell which source global it is
+  std::string demangleRef(const std::string &sym);
   // the address that a symbol operand refers to -- its lifted global plus
   // its offset -- and the operand's specifier
   std::pair<llvm::Value *, uint16_t> getExprVar(const llvm::MCExpr *expr);
