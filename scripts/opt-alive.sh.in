@@ -83,7 +83,9 @@ if [[ $SKIP_TV == 0 && $NPM_TV == 1 ]]; then
   NPM_PLUGIN="-load-pass-plugin=@PROJECT_BINARY_DIR@/tv/$TV_SHAREDLIB"
 fi
 
-COMMAND="$TIMEOUT @LLVM_BINARY_DIR@/bin/opt -load=@PROJECT_BINARY_DIR@/tv/$TV_SHAREDLIB  $NPM_PLUGIN -tv-exit-on-error $TV $OPT_ARGS $TV $TV_SMT_TO $TV_REPORT_DIR $TV_SMT_STATS"
+# The defaults come before $OPT_ARGS so the user can override them: when an
+# option is repeated, the last one wins.
+COMMAND="$TIMEOUT @LLVM_BINARY_DIR@/bin/opt -load=@PROJECT_BINARY_DIR@/tv/$TV_SHAREDLIB  $NPM_PLUGIN -tv-exit-on-error $TV_SMT_TO $TV_REPORT_DIR $TV_SMT_STATS $TV $OPT_ARGS $TV"
 
 if [[ $VERBOSE == 1 ]]; then
   echo COMMAND: $COMMAND >&2

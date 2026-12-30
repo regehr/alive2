@@ -40,7 +40,7 @@ TITLE = "Alive2 on LLVM's Transforms tests"
 # lit result codes in display order, with descriptions.  Codes lit reports
 # that are not listed here are still shown, after these.
 RESULT_CODES = [
-    ("PASS", "Passed (Alive2 found no problems)"),
+    ("PASS", "Passed (no unsoundness reported)"),
     ("FAIL", "Failed"),
     ("TIMEOUT", "Timed out"),
     ("UNRESOLVED", "Unresolved"),
@@ -49,6 +49,14 @@ RESULT_CODES = [
     ("UNSUPPORTED", "Unsupported"),
     ("FLAKYPASS", "Passed with retry"),
 ]
+
+# What a pass does and doesn't mean; shown below the table of results.
+PASS_NOTE = ("A pass does not mean that everything in the test was verified: "
+             "it includes tests where Alive2 timed out, did not support the "
+             "IR, or was not run because it does not support the pass.")
+
+# lit codes for tests that were filtered out; these are left out of the report.
+NOT_RUN_CODES = {"EXCLUDED", "SKIPPED"}
 
 # Shown even when zero, so a clean run says so explicitly.
 ALWAYS_SHOWN = {"PASS", "FAIL", "TIMEOUT"}
@@ -199,24 +207,37 @@ def extract_crash(output):
     """Pull the interesting part of a crash out of lit's output: the lines
     of opt's stderr before the stack trace, plus what it was running."""
     raw = output.splitlines()
-    try:
-        dump = next(i for i, l in enumerate(raw) if l == "# | Stack dump:")
-    except StopIteration:
+    for i, l in enumerate(raw):
+        m = re.match(r"# \| (\s*\d+: )?Stack dump:\s*$", l)
+        if m:
+            break
+    else:
         return None
     # lit draws a box around each command's stderr; the crash message is
     # what the box holds before the stack dump.
-    start = dump
+    start, end = i, i
     while start > 0 and raw[start - 1].startswith("# | "):
         start -= 1
-    lines = [l[4:] if l.startswith("# | ") else l for l in raw]
-    msg = [l for l in lines[start:dump] if not l.startswith("PLEASE")]
+    while end < len(raw) and raw[end].startswith("# | "):
+        end += 1
+    lines = [l[4:] for l in raw[start:end]]
+    dump = i - start
+    if m.group(1):
+        # opt's stderr was piped into FileCheck, and this is FileCheck's dump
+        # of its input.  Keep only the numbered lines, which hold the input;
+        # the others are FileCheck's own messages and annotations.
+        numbered = [re.match(r"\s*\d+: (.*)", l) for l in lines]
+        dump = sum(1 for n in numbered[:dump] if n)
+        lines = [n.group(1).rstrip() for n in numbered if n]
+    msg = [l for l in lines[:dump] if not l.startswith("PLEASE")]
     context = []
     for l in lines[dump + 1:]:
-        if re.match(r"\d+\.\t", l):
-            if not l.startswith("0.\tProgram arguments"):
-                context.append(l.split("\t", 1)[1])
-        else:
+        # LLVM prints a tab after the number; FileCheck's dump has a space.
+        m = re.match(r"\d+\.\s(.*)", l)
+        if not m:
             break
+        if not m.group(1).startswith("Program arguments"):
+            context.append(m.group(1))
     return "\n".join(msg + context).strip()
 
 
@@ -240,6 +261,8 @@ def extract_function(text, name):
     pat = re.compile(r"define\b.*@" + re.escape(name) + r"\(")
     for i, l in enumerate(lines):
         if pat.match(l):
+            if re.search(r"\}\s*(;.*)?$", l):
+                return l          # the whole function is on one line
             out = []
             for l2 in lines[i:]:
                 if l2.lstrip().startswith(";"):
@@ -302,7 +325,8 @@ def test_group(rel_path):
 class Report:
     def __init__(self, run, results, results_dir):
         self.run = run
-        self.tests = results["tests"]
+        self.tests = [t for t in results["tests"]
+                      if t["code"] not in NOT_RUN_CODES]
         self.counts = collections.Counter(t["code"] for t in self.tests)
         self.total = sum(self.counts.values())
         descr = dict(RESULT_CODES)
@@ -378,7 +402,7 @@ def make_markdown(r):
           "| Result | Description | Tests | Share |", "|---|---|--:|--:|"]
     for code, descr, n in r.codes:
         L.append(f"| {code} | {md_escape(descr)} | {n} | {r.share(n)} |")
-    L += [f"| **Total** | | **{r.total}** | |", ""]
+    L += [f"| **Total** | | **{r.total}** | |", "", PASS_NOTE, ""]
 
     if r.failures:
         L += ["## Failures by kind", "", "| Kind | Tests |", "|---|--:|"]
@@ -516,7 +540,7 @@ def make_html(r):
         H.append(f"<tr><td>{esc(code)}</td><td>{esc(descr)}</td>"
                  f"{num_cell(n)}<td class=\"n\">{r.share(n)}</td></tr>")
     H += [f"<tr><th>Total</th><th></th><td class=\"n\"><b>{r.total}</b>"
-          "</td><td></td></tr>", "</table>"]
+          "</td><td></td></tr>", "</table>", f"<p>{esc(PASS_NOTE)}</p>"]
 
     if r.failures:
         H += ["<h2>Failures by kind</h2>", "<table>",

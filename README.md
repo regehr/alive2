@@ -144,6 +144,22 @@ We run this command on the main LLVM branch each day, and keep track of the resu
 grep -Fr "(unsound)" ~/alive2/build/logs/
 ```
 
+Alternatively, use these scripts to run the same tests and summarize the
+results, including the details of each failure, as a web page and as Markdown.
+They require [uv](https://docs.astral.sh/uv/):
+
+```
+~/alive2/scripts/transforms-run.py -o ~/results
+~/alive2/scripts/transforms-report.py ~/results
+```
+
+The report is written to `~/results/index.html` and `~/results/report.md`.
+The first script finds LLVM using the Alive2 build in `~/alive2/build`; use
+`--alive2-build` if yours is elsewhere. To run only some of the tests, list
+files or directories at the end of its command line. To pass options to Alive2,
+use, for example, `--tv-args="-tv-disable-undef-input -tv-smt-to=60000"`; this
+replaces the default, `-tv-disable-undef-input`. See `--help` for more.
+
 
 Running Alive2 as a Clang Plugin
 --------------------------------

@@ -35,7 +35,7 @@ like a shell command line.  Attach the string with "=", since it starts with
 a dash:
 
   scripts/transforms-run.py -o out/ \
-      --tv-args="-tv-disable-undef-input -tv-smt-to=20000" \
+      --tv-args="-tv-disable-undef-input -tv-smt-to=60000" \
       --lit-args="--timeout=600"
 
 lit runs under the same Python interpreter as this script.  Some Python
@@ -59,6 +59,10 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# lit truncates each command's output to 10 KB by default, which can lose the
+# crash messages and report names that transforms-report.py looks for.
+LIT_OUTPUT_LIMIT = 100_000
 
 
 def die(msg):
@@ -140,14 +144,17 @@ def discover(args):
 
 
 def run_lit(args):
-    """Run lit, teeing its output to lit.log.  Returns (cmd, elapsed)."""
+    """Run lit, teeing its output to lit.log.  Returns (cmd, elapsed, status)."""
     results_json = args.output / "results.json"
-    # Remove results left by an earlier run into the same directory, so a
-    # failed run can't be mistaken for a successful one.
+    # Remove results left by an earlier run into the same directory, so they
+    # can't be mistaken for, or mixed up with, the results of this one.
     results_json.unlink(missing_ok=True)
+    (args.output / "run.json").unlink(missing_ok=True)
+    shutil.rmtree(args.output / "alive2-reports", ignore_errors=True)
     opt = shlex.join([str(args.opt_alive)] + args.tv_args)
     cmd = [sys.executable, str(args.llvm_lit), "-s",
-           f"-Dopt={opt}", "-o", str(results_json)]
+           f"-Dopt={opt}", f"-Doutput_limit={LIT_OUTPUT_LIMIT}",
+           "-o", str(results_json)]
     if args.jobs:
         cmd += ["-j", str(args.jobs)]
     cmd += args.lit_args
@@ -165,15 +172,10 @@ def run_lit(args):
         proc.wait()
     elapsed = time.monotonic() - start
 
-    # lit exits 1 when tests fail; that's an expected outcome here.  Any
-    # other nonzero status, or a missing results file, means lit itself
-    # didn't work.
-    if proc.returncode not in (0, 1) or not results_json.is_file():
-        wrote = ("wrote results" if results_json.is_file()
-                 else "wrote no results")
-        die(f"lit exited with status {proc.returncode} and {wrote}; "
+    if not results_json.is_file():
+        die(f"lit exited with status {proc.returncode} and wrote no results; "
             f"see {args.output / 'lit.log'}")
-    return cmd, elapsed
+    return cmd, elapsed, proc.returncode
 
 
 def save_reports(args):
@@ -184,7 +186,6 @@ def save_reports(args):
     with open(args.output / "results.json") as f:
         results = json.load(f)
     dest = args.output / "alive2-reports"
-    shutil.rmtree(dest, ignore_errors=True)
     copied = 0
     for test in results.get("tests", []):
         if test.get("code") in ("PASS", "XFAIL", "UNSUPPORTED"):
@@ -237,12 +238,18 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     started = datetime.datetime.now().astimezone()
 
-    cmd, elapsed = run_lit(args)
+    # Record the state of the checkouts before running: a run takes a long
+    # time, and they may move on in the meantime.
+    alive2_commit = git_commit(args.alive2_src)
+    llvm_commit = git_commit(args.llvm_src)
+    llvm_assertions = read_cmake_cache(args.llvm_build,
+                                       "LLVM_ENABLE_ASSERTIONS")
+
+    cmd, elapsed, status = run_lit(args)
     copied = save_reports(args)
     print(f"saved {copied} Alive2 reports")
 
     # Record everything the report needs that can't be recovered later.
-    # Commits are captured now because the checkouts may move on.
     # Test paths are shown relative to the llvm-project checkout, e.g.
     # llvm/test/Transforms/InstCombine.
     project = args.llvm_src.parent
@@ -254,22 +261,28 @@ def main():
     run = {
         "started": started.isoformat(timespec="seconds"),
         "elapsed_seconds": round(elapsed, 1),
-        "alive2_commit": git_commit(args.alive2_src),
-        "llvm_commit": git_commit(args.llvm_src),
-        "llvm_assertions":
-            read_cmake_cache(args.llvm_build, "LLVM_ENABLE_ASSERTIONS"),
+        "alive2_commit": alive2_commit,
+        "llvm_commit": llvm_commit,
+        "llvm_assertions": llvm_assertions,
         "tv_args": args.tv_args,
         "llvm_src": str(args.llvm_src),
         "tests": [rel_test(t) for t in args.tests],
         "host": {"system": platform.system(), "machine": platform.machine(),
                  "cpus": os.cpu_count()},
         "lit_command": cmd,
+        "lit_status": status,
     }
     with open(args.output / "run.json", "w") as f:
         json.dump(run, f, indent=2)
         f.write("\n")
 
     print(f"\nresults written to {args.output}")
+
+    # lit exits 1 when tests fail; that's an expected outcome here.  Any other
+    # nonzero status means lit itself had trouble, so the results are suspect.
+    if status not in (0, 1):
+        die(f"lit exited with status {status}, so the results may be "
+            f"incomplete; see {args.output / 'lit.log'}")
 
 
 if __name__ == "__main__":
