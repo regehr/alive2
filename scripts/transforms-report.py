@@ -68,8 +68,9 @@ PROBLEM_CODES = {"FAIL", "TIMEOUT", "UNRESOLVED", "XPASS"}
 KIND_UNSOUND = "Alive2 rejected a transformation"
 KIND_CRASH = "opt crashed"
 KIND_TIMEOUT = "Timed out"
+KIND_MEMORY = "Killed, probably for exceeding the memory limit"
 KIND_OTHER = "Other failure"
-KINDS = [KIND_UNSOUND, KIND_CRASH, KIND_TIMEOUT, KIND_OTHER]
+KINDS = [KIND_UNSOUND, KIND_CRASH, KIND_TIMEOUT, KIND_MEMORY, KIND_OTHER]
 
 SEPARATOR = "-" * 40
 ABORT_LINE = "Alive2: Transform doesn't verify; aborting!"
@@ -305,6 +306,9 @@ def analyze(test, run, results_dir):
                 f.function = m.group(1)
         elif f.code == "TIMEOUT" or "exit status: 124" in f.output:
             f.kind = KIND_TIMEOUT
+        elif run.get("mem_limit_gb") and "exit status: 137" in f.output:
+            # 137 is SIGKILL, which is how the kernel enforces the limit.
+            f.kind = KIND_MEMORY
 
     if f.function:
         path = find_test_file(f.name, run, f.output)
@@ -365,6 +369,8 @@ class Report:
             ("LLVM commit", format_commit(run.get("llvm_commit"))),
             ("LLVM assertions", run.get("llvm_assertions") or "unknown"),
             ("Alive2 flags", " ".join(run.get("tv_args", [])) or "none"),
+            ("Memory limit", f"{run['mem_limit_gb']:g} GB per opt process"
+                             if run.get("mem_limit_gb") else "none"),
             ("Host", f"{host.get('system', '?')} {host.get('machine', '?')}, "
                      f"{host.get('cpus', '?')} CPUs"),
         ]

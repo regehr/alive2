@@ -160,6 +160,11 @@ files or directories at the end of its command line. To pass options to Alive2,
 use, for example, `--tv-args="-tv-disable-undef-input -tv-smt-to=60000"`; this
 replaces the default, `-tv-disable-undef-input`. See `--help` for more.
 
+Each `opt` process is limited to 8 GB of resident memory, and is killed if it
+exceeds that. Use `--mem-limit` to change the limit. It requires Linux with
+cgroup v2 and a systemd user session; elsewhere, use `--mem-limit=0` to disable
+it.
+
 
 Running Alive2 as a Clang Plugin
 --------------------------------

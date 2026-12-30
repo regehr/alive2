@@ -38,6 +38,12 @@ a dash:
       --tv-args="-tv-disable-undef-input -tv-smt-to=60000" \
       --lit-args="--timeout=600"
 
+Each opt process, with Alive2 loaded into it, is limited to 8 GB of resident
+memory; change this with --mem-limit.  The kernel enforces the limit, using a
+cgroup created by systemd-run, and kills a process that exceeds it.  This needs
+Linux with cgroup v2 and a systemd user session; elsewhere, use --mem-limit=0
+to run without a limit.
+
 lit runs under the same Python interpreter as this script.  Some Python
 versions hang in lit, so the script pins Python 3.12 through its uv header;
 just run it directly:
@@ -143,6 +149,38 @@ def discover(args):
             die(f"test path {t} does not exist")
 
 
+def memory_limiter(limit_gb):
+    """Return the command prefix that runs a command in its own cgroup, with
+    at most limit_gb GB of resident memory and no swap.  Checks that the limit
+    really takes effect, since systemd can accept it without enforcing it."""
+    limit = int(limit_gb * 1024**3)
+    # lit clears most of the environment, but systemd-run needs this variable
+    # to find the user's systemd.  /usr/bin/env is spelled out because lit
+    # would interpret a plain "env" itself.
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    # OOMPolicy=continue keeps systemd from killing the rest of the cgroup, so
+    # the wrapper script survives to report exit status 137 (SIGKILL).
+    prefix = ["/usr/bin/env", f"XDG_RUNTIME_DIR={runtime_dir}",
+              "systemd-run", "--user", "--scope", "--quiet", "--collect",
+              "-p", f"MemoryMax={limit}", "-p", "MemorySwapMax=0",
+              "-p", "OOMPolicy=continue"]
+    check = 'cat "/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.max"'
+    hint = "pass --mem-limit=0 to run without a memory limit"
+    try:
+        proc = subprocess.run(prefix + ["sh", "-c", check],
+                              capture_output=True, text=True)
+    except OSError as e:
+        die(f"cannot limit memory: {e}; {hint}")
+    if proc.returncode != 0:
+        die(f"cannot limit memory: {proc.stderr.strip()}; {hint}")
+    # The kernel rounds the limit down to a whole number of pages.
+    actual = proc.stdout.strip()
+    if not actual.isdigit() or int(actual) > limit:
+        die(f"the memory limit is not being enforced (memory.max is "
+            f"{actual!r}); {hint}")
+    return prefix
+
+
 def run_lit(args):
     """Run lit, teeing its output to lit.log.  Returns (cmd, elapsed, status)."""
     results_json = args.output / "results.json"
@@ -151,7 +189,7 @@ def run_lit(args):
     results_json.unlink(missing_ok=True)
     (args.output / "run.json").unlink(missing_ok=True)
     shutil.rmtree(args.output / "alive2-reports", ignore_errors=True)
-    opt = shlex.join([str(args.opt_alive)] + args.tv_args)
+    opt = shlex.join(args.mem_prefix + [str(args.opt_alive)] + args.tv_args)
     cmd = [sys.executable, str(args.llvm_lit), "-s",
            f"-Dopt={opt}", f"-Doutput_limit={LIT_OUTPUT_LIMIT}",
            "-o", str(results_json)]
@@ -219,6 +257,9 @@ def main():
                         "from LLVM's CMakeCache.txt)")
     p.add_argument("-j", "--jobs", type=int,
                    help="number of lit workers (default: lit's)")
+    p.add_argument("--mem-limit", type=float, default=8, metavar="GB",
+                   help="resident memory limit for each opt process, in GB; "
+                        "0 means no limit (default: %(default)s)")
     p.add_argument("--tv-args", default="-tv-disable-undef-input",
                    metavar="FLAGS",
                    help="flags for the Alive2 plugin, as one shell-style "
@@ -234,7 +275,11 @@ def main():
     args.tv_args = shlex.split(args.tv_args)
     args.lit_args = shlex.split(args.lit_args)
 
+    if not 0 <= args.mem_limit < float("inf"):
+        die("--mem-limit must be zero or a positive number")
+
     discover(args)
+    args.mem_prefix = memory_limiter(args.mem_limit) if args.mem_limit else []
     args.output.mkdir(parents=True, exist_ok=True)
     started = datetime.datetime.now().astimezone()
 
@@ -265,6 +310,7 @@ def main():
         "llvm_commit": llvm_commit,
         "llvm_assertions": llvm_assertions,
         "tv_args": args.tv_args,
+        "mem_limit_gb": args.mem_limit,
         "llvm_src": str(args.llvm_src),
         "tests": [rel_test(t) for t in args.tests],
         "host": {"system": platform.system(), "machine": platform.machine(),
