@@ -257,6 +257,7 @@ class riscv2llvm final : public mc2llvm {
   void checkArgSupport(llvm::Argument &arg) override;
   void checkTypeSupport(llvm::Type *ty) override;
   void checkVectorElt(llvm::VectorType *ty);
+  void checkABIVectorTy(llvm::Type *ty);
   void checkRetSupport(llvm::Type *ty) override;
 
   // Returns bitWidth corresponding the registers

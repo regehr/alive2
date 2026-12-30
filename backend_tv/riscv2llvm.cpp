@@ -603,6 +603,7 @@ vector<Value *> riscv2llvm::marshallArgs(FunctionType *fTy,
       *out << "\nERROR: we don't support arrays in arguments yet\n\n";
       exit(-1);
     }
+    checkABIVectorTy(argTy);
     auto loc = CC.assignArg(argTy);
     // not getBitWidth(), which a scalable vector has no fixed value for
     debug() << "  arg at " << toString(loc) << "\n";
@@ -736,6 +737,7 @@ void riscv2llvm::checkCall(FunctionCallee FC, CallingConv::ID siteCC) {
   // a vector return value comes back in v8 (or v0, for a mask); check
   // that the model covers it before lifting anything
   auto retTy = FC.getFunctionType()->getReturnType();
+  checkABIVectorTy(retTy);
   auto retLoc = newCC(retTy).retLoc();
   if (retTy->isVectorTy() && !canPlace(retLoc)) {
     *out << "\nERROR: Unsupported Function Return: a callee's vector "
@@ -1242,12 +1244,31 @@ void riscv2llvm::checkVectorElt(VectorType *ty) {
   }
 }
 
+// a type crossing a call boundary, in either direction. the psABI says how
+// to pass the scalable mask types, vbool1_t through vbool64_t, but neither
+// its standard fixed-length vector variant nor anything else in it covers
+// a fixed-length vector of i1. LLVM puts one in v0 or v8-v23, but makes no
+// promise about that, so don't check code against it. this isn't part of
+// CCAssigner because that also sizes inline asm operands, where a
+// fixed-length mask is fine
+void riscv2llvm::checkABIVectorTy(Type *ty) {
+  auto *vTy = dyn_cast<FixedVectorType>(ty);
+  if (vTy && vTy->getElementType()->isIntegerTy(1)) {
+    *out << "\nERROR: fixed-length vectors of i1 are not supported in "
+            "parameters and return values, including those of callees, "
+            "since the RISC-V psABI does not say how to pass them\n\n";
+    exit(-1);
+  }
+}
+
 void riscv2llvm::checkArgSupport(Argument &arg) {
+  checkABIVectorTy(arg.getType());
   if (auto *vTy = dyn_cast<VectorType>(arg.getType()))
     checkVectorElt(vTy);
 }
 
 void riscv2llvm::checkRetSupport(Type *ty) {
+  checkABIVectorTy(ty);
   if (auto *vTy = dyn_cast<VectorType>(ty))
     checkVectorElt(vTy);
 }

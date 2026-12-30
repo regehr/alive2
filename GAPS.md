@@ -641,6 +641,8 @@ No soundness holes known. False alarm:
     (`<64 x i32>` at VLEN=128)
   - element types other than `i1`, `i8`–`i64`, `half`, `float`, `double`
     (e.g. `<4 x i7>`, `<2 x i128>`), and `bfloat` without Zvfbfmin
+  - fixed-length masks (`<N x i1>`), which the psABI does not cover; scalable
+    masks are fine
   - RVV tuple types (`target("riscv.vector.tuple", …)`), which are what the
     segment load/store intrinsics use
 - **Half precision:** vector `half` arithmetic needs Zvfh, which RVA23U64
