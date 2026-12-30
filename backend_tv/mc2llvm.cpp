@@ -137,7 +137,7 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
         auto s = get<OffsetSym>(data);
         // LLVMglobals and deferredGlobs are keyed by demangled name; a
         // reference spelled .L.str has to find the .str that code refers to
-        auto sym = demangle(s.sym);
+        auto sym = demangleRef(s.sym);
         debug() << "  it's a symbol named " << sym << "\n";
         auto res = LLVMglobals.find(sym);
         Constant *con{nullptr};
@@ -241,8 +241,7 @@ Constant *mc2llvm::lazyAddGlobal(string newGlobal) {
   exit(-1);
 }
 
-Constant *mc2llvm::lookupGlobal(const string &nm) {
-  auto name = demangle(nm);
+Constant *mc2llvm::lookupGlobal(const string &name) {
   debug() << "lookupGlobal '" << name << "'\n";
 
   auto glob = LLVMglobals.find(name);
@@ -500,8 +499,9 @@ Value *mc2llvm::createCodeTable(const MCGlobal &g) {
       }
     } else if (auto *s = get_if<OffsetSym>(&data)) {
       tys.push_back(PointerType::get(Ctx, 0));
-      vals.push_back(ConstantExpr::getPtrAdd(
-          lookupGlobal(demangle(s->sym)), getUnsignedIntConst(s->offset, 64)));
+      vals.push_back(
+          ConstantExpr::getPtrAdd(lookupGlobal(demangleRef(s->sym)),
+                                  getUnsignedIntConst(s->offset, 64)));
     } else {
       auto &le = get<LabelExpr>(data);
       auto v = evalCodeExpr(le.expr);
@@ -525,8 +525,7 @@ Value *mc2llvm::createCodeTable(const MCGlobal &g) {
   return table;
 }
 
-Value *mc2llvm::lookupSymbol(const string &nm) {
-  auto name = demangle(nm);
+Value *mc2llvm::lookupSymbol(const string &name) {
   if (inlineAsmMode)
     return lookupGlobal(name);
   if (auto it = codeTables.find(name); it != codeTables.end())
@@ -714,15 +713,51 @@ Value *mc2llvm::getMaskByType(Type *llvm_ty) {
   return ConstantInt::get(llvm_ty, llvm_ty->getScalarSizeInBits() - 1);
 }
 
-string mc2llvm::demangle(const string &name) {
-  assert(name != "");
-  if (name.rfind(".L.", 0) == 0) {
-    // the assembler has mangled local symbols, which start with a
-    // dot, by prefixing them with ".L"; here we demangle
-    return name.substr(2);
-  } else {
-    return name;
+// ask LLVM's Mangler what it calls each of the source's globals, rather than
+// guess from how a symbol is spelled: ".LA" is a private @A, or else it's a
+// symbol of its own, and only the source module can tell which
+const mc2llvm::SourceSymbols &mc2llvm::getSourceSymbols() {
+  if (sourceSymbols)
+    return *sourceSymbols;
+  auto &syms = sourceSymbols.emplace();
+  Mangler mangler;
+  for (auto &gv : srcFn->getParent()->global_values()) {
+    // nameGlobals() names all but aliases and ifuncs
+    if (!gv.hasName())
+      continue;
+    SmallString<64> sym;
+    mangler.getNameWithPrefix(sym, &gv, /*CannotUsePrivateLabel=*/false);
+    if (!syms.names.try_emplace(sym, gv.getName().str()).second)
+      syms.ambiguous.insert(sym);
   }
+  return syms;
+}
+
+string mc2llvm::demangle(const string &sym) {
+  assert(sym != "");
+  auto &names = getSourceSymbols().names;
+  if (auto it = names.find(sym); it != names.end())
+    return it->second;
+  // a symbol that isn't one of the source's globals, such as a constant pool
+  // entry or a libcall, keeps its name. but if that is also the name of a
+  // source global, whose symbol is then something else, the two must not be
+  // confused: with a private @.LCPI0_0, whose symbol is .L.LCPI0_0, the
+  // symbol .LCPI0_0 is still llc's own constant. \01 makes a name that no
+  // source global has: the symbol of @"\01x" is x, so the lookup above would
+  // have found it
+  if (srcFn->getParent()->getNamedValue(sym))
+    return "\01" + sym;
+  return sym;
+}
+
+string mc2llvm::demangleRef(const string &sym) {
+  if (getSourceSymbols().ambiguous.contains(sym)) {
+    *out << "\nERROR: more than one global in the source has the assembly "
+            "symbol '"
+         << sym << "'\n\n";
+    exit(-1);
+  }
+  return demangle(sym);
 }
 
 mc2llvm::SymbolOperand mc2llvm::decodeSymbolOperand(const MCExpr *expr) {
@@ -753,7 +788,7 @@ mc2llvm::SymbolOperand mc2llvm::decodeSymbolOperand(const MCExpr *expr) {
     *out << "\nERROR: unsupported symbol operand '" << str << "'\n\n";
     exit(-1);
   }
-  res.name = demangle(sr->getSymbol().getName().str());
+  res.name = demangleRef(sr->getSymbol().getName().str());
   return res;
 }
 
@@ -2090,6 +2125,16 @@ void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
     ci->removeRetAttr(Attribute::NonNull);
     ci->removeRetAttr(Attribute::NoAlias);
 
+    // either the call or the callee's declaration can have this, and an
+    // indirect call has no declaration
+    for (unsigned i = 0, n = ci->arg_size(); i != n; ++i) {
+      if (ci->isByValArgument(i)) {
+        *out << "\nERROR: we don't support the byval parameter attribute "
+                "yet\n\n";
+        exit(-1);
+      }
+    }
+
     if (auto callee = ci->getCalledFunction()) {
       checkCallingConv(callee->getCallingConv());
 
@@ -2111,15 +2156,8 @@ void mc2llvm::checkInstSupport(Instruction &i, set<Type *> &typeSet) {
           avoidArgMD(ci, "fpexcept.maytrap");
         }
       } else {
-        for (auto arg = callee->arg_begin(); arg != callee->arg_end(); ++arg) {
+        for (auto arg = callee->arg_begin(); arg != callee->arg_end(); ++arg)
           checkCalleeArgSupport(arg->getType());
-
-          if (arg->hasByValAttr()) {
-            *out << "\nERROR: we don't support the byval parameter attribute "
-                    "yet\n\n";
-            exit(-1);
-          }
-        }
       }
 
       auto name = (string)callee->getName();

@@ -59,9 +59,10 @@ bugs, so don't count these as false alarms:
 - a load from a constant global hoisted above a call that may not return (1,
   AArch64: `ConstraintElimination/implied-by-bounded-memory-access.ll:load_global_may_noreturn_dom_bb`)
 
-Most of the rest are false alarms: 1.A items 4-8, 1.B (`byval`), 1.F, 5.C,
-5.O, and a `ptrmask` bug in the Alive2 core that has since been fixed. About
-36 weren't explained at the time.
+Most of the rest are false alarms: 1.A items 4-7, 1.F, 5.C, 5.O, and
+three bugs that have since been fixed: renamed `private` globals, `byval` only
+at the call site, and `ptrmask` in the Alive2 core. About 36 weren't explained
+at the time.
 
 A 2026-12-28 run (`sweep-20261228-213241/`) used `--global-isel`, so most of
 its numbers can't be compared with those above. It gave 599 incorrect results
@@ -82,13 +83,13 @@ failure rather than one at a time, so the counts are approximate:
 | indirect call through a loaded pointer | 73 | 76 | 1.A.4 |
 | load widened past the end of an object | 0 | 36 | 1.A.5 |
 | weak or externally initialized constant | 4 | 4 | 1.A.6 |
-| private global renamed | 24 | 22 | 1.A.7 |
-| constant that only the source uses | 0 | 1 | 1.A.8 |
-| allocation functions | 57 | 54 | 1.A.9, 1.A.10, 1.A.11 |
-| callee returns a pointer to a local | 4 | 5 | 1.A.10 |
-| pointer turned into an integer, or back | 3 | 6 | 1.A.11, 3.A |
-| out-of-bounds stack pointer passed to a callee | 1 | 1 | 1.A.12 |
-| `byval` only at the call site | 0 | 10 | 1.B |
+| private global renamed | 24 | 22 | since fixed |
+| constant that only the source uses | 0 | 1 | 1.A.7 |
+| allocation functions | 57 | 54 | 1.A.8, 1.A.9, 1.A.10 |
+| callee returns a pointer to a local | 4 | 5 | 1.A.9 |
+| pointer turned into an integer, or back | 3 | 6 | 1.A.10, 3.A |
+| out-of-bounds stack pointer passed to a callee | 1 | 1 | 1.A.11 |
+| `byval` only at the call site | 0 | 10 | since fixed |
 | `va_copy` | 1 | 4 | 1.B |
 | library function gains attributes, or is folded | 4 | 5 | 1.D |
 | function named after a libcall | 22 | 12 | 1.F |
@@ -212,25 +213,9 @@ verifies there.
    }
    ```
 
-Items 7 and 8 were found in the 2026-12-26 runs, and fail on both targets.
+Item 7 was found in the 2026-12-26 runs, and fails on both targets.
 
-7. **A `private` global whose name doesn't start with a dot is lifted as a
-   different global** (up to 41 results, both targets together). The assembler
-   name of `@A` is `.LA`, but `mc2llvm::demangle` only undoes the `.L` prefix
-   when a dot follows it (`.L.str`). The lifted code then uses a new global
-   `@.LA`, so passing the address to a call gives "Source is more defined than
-   target". With `internal` instead of `private` this verifies. Whether a
-   symbol is a mangled private global should be decided by looking it up in
-   the source module, since `.LA` could also be a name of its own.
-   ```llvm
-   @A = private constant i32 7
-   declare void @g(ptr)
-   define void @f() {
-     call void @g(ptr @A)
-     ret void
-   }
-   ```
-8. **A constant global that only the source reads has unknown contents in the
+7. **A constant global that only the source reads has unknown contents in the
    target** (3 results). If llc folds the loads of `@c` away, the
    target function no longer refers to `@c`, and Alive2 doesn't initialize the
    block there. A pointer argument that points to `@c` then reads different
@@ -250,9 +235,9 @@ Items 7 and 8 were found in the 2026-12-26 runs, and fail on both targets.
    and target don't have the same return domain"). Its constants are used only
    in a block that llc removes, and it verifies if they have no initializers.
 
-Items 9-12 were reduced from the 2026-12-28 run.
+Items 8-11 were reduced from the 2026-12-28 run.
 
-9. **Attributes are lost when a call is lifted.** The lifted call to an
+8. **Attributes are lost when a call is lifted.** The lifted call to an
    allocation function doesn't have the source call's `allocsize`, so it's UB
    in the target: "Source is more defined than target". Seen in
    `InstCombine/allocsize.ll`, `malloc-free.ll`, `objsize.ll` and
@@ -282,34 +267,34 @@ Items 9-12 were reduced from the 2026-12-28 run.
      ret void
    }
    ```
-10. **A callee that returns a pointer to a local it was given.** An unknown
-    callee can return any escaped local block, but the block it returns in the
-    source isn't mapped to the matching block in the target, whose blocks have
-    other numbers and offsets. Seen in
-    `Attributor/value-simplify-pointer-info.ll:may_access_after_return*` and
-    `InstCombine/compare-alloca.ll:consistent_fold2`. This is "Value mismatch":
-    ```llvm
-    declare ptr @g(ptr)
-    define i1 @f() {
-      %a = alloca i32
-      %p = call ptr @g(ptr %a)
-      %r = icmp eq ptr %p, %a
-      ret i1 %r
-    }
-    ```
-    Passing the returned pointer to another call instead gives "Source is more
-    defined than target". It happens with `malloc` blocks too
-    (`Attributor/noalias.ll`):
-    ```llvm
-    declare noalias ptr @malloc(i64)
-    declare ptr @g(ptr returned)
-    define ptr @f(i64 %n) {
-      %p = call ptr @malloc(i64 %n)
-      %r = call ptr @g(ptr %p)
-      ret ptr %r
-    }
-    ```
-11. **Pointers that pass through integers.** Alive2 doesn't treat a pointer
+9. **A callee that returns a pointer to a local it was given.** An unknown
+   callee can return any escaped local block, but the block it returns in the
+   source isn't mapped to the matching block in the target, whose blocks have
+   other numbers and offsets. Seen in
+   `Attributor/value-simplify-pointer-info.ll:may_access_after_return*` and
+   `InstCombine/compare-alloca.ll:consistent_fold2`. This is "Value mismatch":
+   ```llvm
+   declare ptr @g(ptr)
+   define i1 @f() {
+     %a = alloca i32
+     %p = call ptr @g(ptr %a)
+     %r = icmp eq ptr %p, %a
+     ret i1 %r
+   }
+   ```
+   Passing the returned pointer to another call instead gives "Source is more
+   defined than target". It happens with `malloc` blocks too
+   (`Attributor/noalias.ll`):
+   ```llvm
+   declare noalias ptr @malloc(i64)
+   declare ptr @g(ptr returned)
+   define ptr @f(i64 %n) {
+     %p = call ptr @malloc(i64 %n)
+     %r = call ptr @g(ptr %p)
+     ret ptr %r
+   }
+   ```
+10. **Pointers that pass through integers.** Alive2 doesn't treat a pointer
     made by `inttoptr` as equal to a pointer to the block at that address.
     When only one side has the `inttoptr`, that gives a false alarm. Loading
     registers as `ptr` might fix some of these, but see 5.P.
@@ -370,7 +355,7 @@ Items 9-12 were reduced from the 2026-12-28 run.
         ret void
       }
       ```
-12. **An out-of-bounds pointer to a local, passed to a callee.** The source's
+11. **An out-of-bounds pointer to a local, passed to a callee.** The source's
     alloca and the target's stack frame have different sizes, so an offset that
     is outside the alloca doesn't compare equal to the corresponding offset in
     the frame: "Source is more defined than target"
@@ -390,21 +375,9 @@ Items 9-12 were reduced from the 2026-12-28 run.
 - **Aggregates:** struct and array arguments and returns are rejected, both in
   the function being verified and at call sites. That covers Clang's
   `[2 x i64]` small structs and HFA `[4 x float]`.
-- **Pass-by-reference:** `byval` is rejected; `sret` on the source function is
-  rejected by Alive2's own IR translation (5.J).
-  - **Bug:** at a call, only the callee's declaration is checked for `byval`
-    (`backend_tv/mc2llvm.cpp`), not the call site. If only the call site has
-    it, the call is lifted with the wrong arguments: the lifter doesn't know
-    that the pointer's target was copied to the stack and that no register was
-    used. This gives false alarms (19 results in the 2026-12-26 runs, e.g.
-    `InstCombine/byval.ll:add_byval`). The call should be rejected.
-    ```llvm
-    declare void @g(ptr)
-    define void @f(ptr %p) {
-      call void @g(ptr byval(i64) %p)
-      ret void
-    }
-    ```
+- **Pass-by-reference:** `byval` is rejected, on the source function and at
+  calls (on the call or on the callee's declaration); `sret` on the source
+  function is rejected by Alive2's own IR translation (5.J).
 - **Varargs:** definitions and calls are rejected, as is `va_arg`.
   - `llvm.va_copy` in a function that isn't itself variadic is lifted, but
     Alive2 doesn't model the source's reads and writes of the two `va_list`s.
@@ -560,6 +533,19 @@ and inverse trig functions, and `__powisf2`/`__powidf2` for `llvm.powi`. Others:
   assigns is rejected.
 - **`.uleb128`, `.sleb128`, and `.org`** in a section that's loaded are
   rejected rather than modeled.
+- **Globals whose symbols look private.** `.L` is the assembler's prefix for
+  `private` globals, but any global can have a name that starts with it.
+  - A definition of `@.LA` that isn't `private` or `internal` fails with
+    "AsmParser failed": llc's own assembly has `.globl .LA`, which the parser
+    rejects ("non-local symbol required").
+    ```llvm
+    @.LA = constant i32 7
+    define ptr @f() {
+      ret ptr @.LA
+    }
+    ```
+  - If a `private @A` is in the same module as an `@.LA` that isn't `private`,
+    both have the symbol `.LA`, and a function that refers to it is rejected.
 - **Solver scalability:** see 5.F.
 - **Pseudo-probes** (`.pseudoprobe` directives and the `.pseudo_probe`
   section, from SampleProfile's pseudo-probe instrumentation) are rejected
