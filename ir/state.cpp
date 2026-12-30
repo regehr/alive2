@@ -1099,7 +1099,8 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
                  vector<PtrInput> &&ptr_inputs,
                  const Type &out_type, StateValue &&ret_arg,
                  const Type *ret_arg_ty, vector<StateValue> &&ret_args,
-                 const FnAttrs &attrs, unsigned indirect_call_hash) {
+                 const FnAttrs &attrs, unsigned indirect_call_hash,
+                 const Instr &instr, const TailCallInfo &tci) {
   bool noret   = attrs.has(FnAttrs::NoReturn);
   bool willret = attrs.has(FnAttrs::WillReturn);
   bool noundef = attrs.has(FnAttrs::NoUndef);
@@ -1146,8 +1147,9 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
       decl_access.add(decl.attrs.mem, cmp);
 
       for (auto &ptr : ptr_inputs) {
-        if (decl.inputs.size() != ret_args.size() ||
-            (decl.is_varargs && ptr.idx < decl.inputs.size()))
+        // variadic arguments don't have attributes in the declaration
+        if (decl.is_varargs ? ptr.idx >= decl.inputs.size()
+                            : decl.inputs.size() != ret_args.size())
           continue;
         auto &attrs = decl.inputs[ptr.idx].second;
         ptr.byval   = expr::mkIf(cmp, expr::mkUInt(attrs.blockSize, 64),
@@ -1200,6 +1202,21 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
   if (ret_arg_ty && (*ret_arg_ty == out_type).isFalse()) {
     ret_arg = out_type.fromInt(ret_arg_ty->toInt(*this, std::move(ret_arg)));
   }
+
+  auto check_args = [&](const Memory::CallState &st,
+                        const vector<PtrInput> &ptrs) {
+    for (unsigned i = 0, e = ptrs.size(); i != e; ++i) {
+      auto &ptr_in = ptrs[i];
+      expr reads  = st.readsArg(i);
+      expr writes = st.writesArg(i);
+      addUB(reads.implies(!ptr_in.noread && ptr_in.byval == 0 &&
+                          memaccess.canRead(MemoryAccess::Args)));
+      addUB(writes.implies(!ptr_in.nowrite && ptr_in.byval == 0 &&
+                           memaccess.canWrite(MemoryAccess::Args)));
+      addUB((reads || writes).implies(ptr_in.val.non_poison));
+    }
+    tci.check(*this, instr, ptrs, st.accessesArgs());
+  };
 
   // source may create new fn symbols, target just references src symbols
   if (isSource()) {
@@ -1282,18 +1299,26 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
             memory.mkCallState(name, attrs.has(FnAttrs::NoFree),
                                I->first.args_ptr.size(), memaccess),
             std::move(ret_data) };
+    }
 
-      // add equality constraints between source's function calls
-      for (auto II = calls_fn.begin(), E = calls_fn.end(); II != E; ++II) {
-        if (II == I)
-          continue;
-        auto in_eq = I->first.refines(II->first);
-        if (!in_eq.isFalse())
-          fn_call_pre &= in_eq.implies(I->second.refines(II->second, out_type));
-      }
+    // add equality constraints between source's function calls
+    for (auto II = calls_fn.begin(), E = calls_fn.end(); II != E; ++II) {
+      // The output of a call satisfies its memory attributes by construction.
+      // If they differ from those of the other call, the outputs are only
+      // related if this call is executed. Otherwise, we would assume that the
+      // function satisfies attributes of calls that aren't executed.
+      bool same_access = memaccess == II->first.memaccess;
+      if (II == I || (!inserted && same_access))
+        continue;
+      auto in_eq = I->first.refines(II->first);
+      if (!same_access)
+        in_eq &= domain.path;
+      if (!in_eq.isFalse())
+        fn_call_pre &= in_eq.implies(I->second.refines(II->second, out_type));
     }
 
     addUB(I->second.ub);
+    check_args(I->second.callstate, I->first.args_ptr);
     addNoReturn(I->second.noreturns);
     retval = I->second.retval;
     memory.setState(I->second.callstate, memaccess, I->first.args_ptr,
@@ -1314,6 +1339,7 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
       auto [d, domain, qvar, pre] = std::move(data)();
       addUB(std::move(domain));
       addUB(std::move(d.ub));
+      check_args(d.callstate, ptr_inputs);
       addNoReturn(std::move(d.noreturns));
 
       // functions never return poison in assembly
