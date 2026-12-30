@@ -1,4 +1,4 @@
-define <2 x i1> @test(<2 x double> %x, <2 x double> %y) {
-  %r = fcmp oeq <2 x double> %x, %y
-  ret <2 x i1> %r
+define <vscale x 1 x i1> @test(<vscale x 1 x double> %x, <vscale x 1 x double> %y) {
+  %r = fcmp oeq <vscale x 1 x double> %x, %y
+  ret <vscale x 1 x i1> %r
 }

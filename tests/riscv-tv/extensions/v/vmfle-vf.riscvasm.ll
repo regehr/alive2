@@ -1,7 +1,7 @@
 ; vmfle.vf compares each element of vs2 with the scalar: less than or equal
-define <2 x i1> @test(<2 x float> %x, float %f) {
-  %fi = insertelement <2 x float> poison, float %f, i64 0
-  %fs = shufflevector <2 x float> %fi, <2 x float> poison, <2 x i32> zeroinitializer
-  %r = fcmp ole <2 x float> %x, %fs
-  ret <2 x i1> %r
+define <vscale x 1 x i1> @test(<vscale x 1 x float> %x, float %f) {
+  %fi = insertelement <vscale x 1 x float> poison, float %f, i64 0
+  %fs = shufflevector <vscale x 1 x float> %fi, <vscale x 1 x float> poison, <vscale x 1 x i32> zeroinitializer
+  %r = fcmp ole <vscale x 1 x float> %x, %fs
+  ret <vscale x 1 x i1> %r
 }

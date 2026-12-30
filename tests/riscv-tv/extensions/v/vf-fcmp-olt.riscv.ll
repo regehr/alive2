@@ -1,4 +1,4 @@
-define <4 x i1> @test(<4 x float> %x, <4 x float> %y) {
-  %r = fcmp olt <4 x float> %x, %y
-  ret <4 x i1> %r
+define <vscale x 2 x i1> @test(<vscale x 2 x float> %x, <vscale x 2 x float> %y) {
+  %r = fcmp olt <vscale x 2 x float> %x, %y
+  ret <vscale x 2 x i1> %r
 }
