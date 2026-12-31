@@ -154,6 +154,8 @@ They require [uv](https://docs.astral.sh/uv/):
 ```
 
 The report is written to `~/results/index.html` and `~/results/report.md`.
+All of Alive2's own reports are kept in `~/results/alive2-reports`, which takes
+about 400 MB for a full run.
 The first script finds LLVM using the Alive2 build in `~/alive2/build`; use
 `--alive2-build` if yours is elsewhere. To run only some of the tests, list
 files or directories at the end of its command line. To pass options to Alive2,

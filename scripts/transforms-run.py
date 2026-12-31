@@ -16,8 +16,8 @@ and writes, into the output directory:
   lit.log        lit's console output
   run.json       how the run was configured: commits, flags, timing, host
   alive2-reports/
-                 Alive2's reports for the tests that didn't pass, copied
-                 out of the Alive2 build's shared report directory
+                 all of Alive2's reports, including those for tests that
+                 passed; this can take hundreds of megabytes
 
 Turn the output directory into a report with transforms-report.py.
 
@@ -56,7 +56,6 @@ import datetime
 import json
 import os
 import platform
-import re
 import shlex
 import shutil
 import subprocess
@@ -188,8 +187,13 @@ def run_lit(args):
     # can't be mistaken for, or mixed up with, the results of this one.
     results_json.unlink(missing_ok=True)
     (args.output / "run.json").unlink(missing_ok=True)
-    shutil.rmtree(args.output / "alive2-reports", ignore_errors=True)
-    opt = shlex.join(args.mem_prefix + [str(args.opt_alive)] + args.tv_args)
+    # Give this run its own report directory, so that its reports aren't mixed
+    # with those of other runs.  Our flag overrides the one in opt-alive.sh.
+    # The path must be absolute, since lit runs tests in other directories.
+    reports = args.output.resolve() / "alive2-reports"
+    shutil.rmtree(reports, ignore_errors=True)
+    opt = shlex.join(args.mem_prefix + [str(args.opt_alive)] + args.tv_args
+                     + [f"-tv-report-dir={reports}"])
     cmd = [sys.executable, str(args.llvm_lit), "-s",
            f"-Dopt={opt}", f"-Doutput_limit={LIT_OUTPUT_LIMIT}",
            "-o", str(results_json)]
@@ -214,28 +218,6 @@ def run_lit(args):
         die(f"lit exited with status {proc.returncode} and wrote no results; "
             f"see {args.output / 'lit.log'}")
     return cmd, elapsed, proc.returncode
-
-
-def save_reports(args):
-    """Copy the Alive2 reports of tests that didn't pass into the output
-    directory.  The Alive2 build writes every run's reports into one shared
-    directory, so they would otherwise be lost or mixed up with later runs.
-    Returns the number of reports copied."""
-    with open(args.output / "results.json") as f:
-        results = json.load(f)
-    dest = args.output / "alive2-reports"
-    copied = 0
-    for test in results.get("tests", []):
-        if test.get("code") in ("PASS", "XFAIL", "UNSUPPORTED"):
-            continue
-        for path in re.findall(r'Report written to "([^"]+)"',
-                               test.get("output", "")):
-            src = Path(path)
-            if src.is_file():
-                dest.mkdir(exist_ok=True)
-                shutil.copy2(src, dest / src.name)
-                copied += 1
-    return copied
 
 
 def main():
@@ -291,8 +273,6 @@ def main():
                                        "LLVM_ENABLE_ASSERTIONS")
 
     cmd, elapsed, status = run_lit(args)
-    copied = save_reports(args)
-    print(f"saved {copied} Alive2 reports")
 
     # Record everything the report needs that can't be recovered later.
     # Test paths are shown relative to the llvm-project checkout, e.g.
@@ -310,6 +290,9 @@ def main():
         "llvm_commit": llvm_commit,
         "llvm_assertions": llvm_assertions,
         "tv_args": args.tv_args,
+        # Tells transforms-report.py that alive2-reports/ is complete; older
+        # versions of this script saved only the reports of failing tests.
+        "all_alive2_reports": True,
         "mem_limit_gb": args.mem_limit,
         "llvm_src": str(args.llvm_src),
         "tests": [rel_test(t) for t in args.tests],

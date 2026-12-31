@@ -33,7 +33,9 @@ from pathlib import Path
 
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
+from pygments.lexer import inherit
 from pygments.lexers import LlvmLexer
+from pygments.token import Error, Keyword, Name, Text
 
 TITLE = "Alive2 on LLVM's Transforms tests"
 
@@ -71,6 +73,10 @@ KIND_TIMEOUT = "Timed out"
 KIND_MEMORY = "Killed, probably for exceeding the memory limit"
 KIND_OTHER = "Other failure"
 KINDS = [KIND_UNSOUND, KIND_CRASH, KIND_TIMEOUT, KIND_MEMORY, KIND_OTHER]
+
+# Alive2 errors whose failures are listed first, in this order.  Failures with
+# other errors follow, grouped by error.
+FIRST_ERRORS = ["Value mismatch", "Mismatch in memory"]
 
 SEPARATOR = "-" * 40
 ABORT_LINE = "Alive2: Transform doesn't verify; aborting!"
@@ -131,14 +137,21 @@ class Failure:
         return "t-" + re.sub(r"[^A-Za-z0-9]+", "-", self.name).strip("-")
 
 
+def failure_order(f):
+    """Sort key for failures: by kind, then by error, then by test name."""
+    rank = (FIRST_ERRORS.index(f.error) if f.error in FIRST_ERRORS
+            else len(FIRST_ERRORS))
+    return KINDS.index(f.kind), rank, f.error, f.name
+
+
 def split_test_name(name):
     """'LLVM :: Transforms/X/y.ll' -> 'Transforms/X/y.ll'."""
     return name.split(" :: ", 1)[1] if " :: " in name else name
 
 
 def find_report(path_str, results_dir):
-    """Locate an Alive2 report, preferring the copy transforms-run.py saved
-    (the report directory in the Alive2 build is shared between runs)."""
+    """Locate an Alive2 report, preferring the one in the results directory,
+    which may have been moved since the run."""
     saved = results_dir / "alive2-reports" / Path(path_str).name
     if saved.is_file():
         return saved
@@ -318,6 +331,176 @@ def analyze(test, run, results_dir):
     return f
 
 
+def unsupported_reason(test, run):
+    """Why lit considered a test unsupported."""
+    output = test.get("output", "").strip()
+    m = re.match(r"Test requires the following unavailable features: (.*)",
+                 output)
+    if m:
+        return f"Requires missing feature: {m.group(1)}"
+    m = re.match(r"Test does not support the following features and/or "
+                 r"targets: (.*)", output)
+    if m:
+        return f"Does not support: {m.group(1)}"
+    if output != "Test is unsupported":
+        return output or "Unknown"
+    # A lit.local.cfg disabled the whole directory, and lit doesn't say why.
+    # Nearly always, it's that LLVM was built without the target.
+    if run.get("llvm_src"):
+        top = Path(run["llvm_src"]) / "test"
+        for d in (top / split_test_name(test["name"])).parents:
+            if d == top:
+                break
+            cfg = d / "lit.local.cfg"
+            if not cfg.is_file():
+                continue
+            m = re.search(r"""if not ["'](\w+)["'] in config\.root\.targets:"""
+                          r"""\s+config\.unsupported = True""",
+                          cfg.read_text(errors="replace"))
+            if m:
+                return f"LLVM built without target: {m.group(1)}"
+    return "Disabled by lit.local.cfg"
+
+
+# --- What Alive2 doesn't support --------------------------------------------
+
+# Shown above the tables of what Alive2 doesn't support.
+ALIVE2_UNSUPPORTED_NOTE = (
+    "Alive2 generally skips a function that uses one of these, which does not "
+    "fail the test. The exception is captures(...), which it only ignores. "
+    "Each table counts Alive2 reports, not tests: there is one report per run "
+    "of opt under Alive2, and a test can run opt several times. A report is "
+    "counted once for each feature that it mentions.")
+APPROXIMATED = "Approximated"
+APPROXIMATED_NOTE = (
+    "Alive2 treats these imprecisely, and found a possible bug that it could "
+    "not confirm because of that. Approximations that did not get in the way "
+    "are not counted.")
+
+# Rows shown for each category before the rest are collapsed.
+UNSUPPORTED_ROWS = 20
+
+# A suffix that LLVM adds to an overloaded intrinsic's name for a type.
+MANGLED_TYPE_RE = re.compile(
+    r"\.(?:(?:nxv\d+|v\d+|a\d+)*(?:[ibfp]\d+|bf16|x86_fp80|f80|ppcf128)"
+    r"|isVoid|Metadata|sl?_\w*"
+    r"|t(?:amdgpu|riscv|aarch64|spirv|dx|nvvm)\.[\w.]*t)$")
+
+
+def count_reports(n):
+    return f"{n} report" if n == 1 else f"{n} reports"
+
+
+def intrinsic_name(name):
+    """'llvm.masked.load.v4i32.p0' -> 'llvm.masked.load'."""
+    while True:
+        shorter = MANGLED_TYPE_RE.sub("", name)
+        if shorter == name or shorter == "llvm":
+            return name
+        name = shorter
+
+
+def describe_instruction(text):
+    """Summarize an instruction: an intrinsic's name, or the opcode and
+    whatever is likely to be the reason that it isn't supported."""
+    text = re.sub(r'^%("[^"]*"|\S+) = ', "", text.strip())
+    text = re.sub(r"^(tail|musttail|notail) ", "", text)
+    opcode, _, rest = text.partition(" ")
+    if opcode in ("call", "invoke", "callbr"):
+        m = re.search(r'@("[^"]*"|[\w.$-]+)', rest)
+        if re.search(r"\basm\b", rest):
+            return f"{opcode} asm"
+        if m and m.group(1).startswith("llvm."):
+            # Alive2 cuts long instructions off, maybe in the middle of a name.
+            if m.end() == len(rest):
+                return m.group(1) + "..."
+            return intrinsic_name(m.group(1))
+    for word in ("atomic", "volatile"):
+        if re.match(rf"(atomic )?{word}\b", rest):
+            opcode += " " + word
+    if opcode != "addrspacecast" and "addrspace(" in rest:
+        opcode += ", with an address space"
+    return opcode
+
+
+def metadata_names(run):
+    """Map the numbers of LLVM's fixed metadata kinds to their names."""
+    if not run.get("llvm_src"):
+        return {}
+    path = Path(run["llvm_src"]) / "include/llvm/IR/FixedMetadataKinds.def"
+    if not path.is_file():
+        return {}
+    return {num: name for name, num in re.findall(
+        r'LLVM_FIXED_MD_KIND\(\w+,\s*"([^"]+)",\s*(\d+)\)',
+        path.read_text(errors="replace"))}
+
+
+def unsupported_feature(line, md_names):
+    """Parse an "ERROR: Unsupported ..." line into (category, feature)."""
+    what, _, detail = line[len("ERROR: Unsupported "):].strip().partition(":")
+    detail = detail.strip()
+    if what == "instruction":
+        name = describe_instruction(detail)
+        return ("Intrinsics" if name.startswith("llvm.") else "Instructions",
+                name)
+    if what == "attribute":
+        # Leave out types, as in sret(%struct.S), but not the interesting
+        # part of, say, captures(address).
+        return "Attributes", re.sub(
+            r"^(sret|byval|byref|inalloca|preallocated)\(.*", r"\1", detail)
+    if what == "metadata":
+        # Kinds that aren't built into LLVM are numbered as they are used, so
+        # their numbers don't mean anything outside of the test.
+        return "Metadata", md_names.get(detail, "custom metadata" if md_names
+                                        else f"kind {detail}")
+    if what == "type":
+        m = re.match(r'target\("([^"]+)"', detail)
+        return "Types", f'target("{m.group(1)}")' if m else detail
+    if what == "interprocedural transformation":
+        # Leave out the name of the global variable.
+        return "Other", what + ": " + re.sub(r"[@%'\"]\S+", "...", detail)
+    if what == "constant":
+        return "Other", what
+    return "Other", f"{what}: {detail}" if detail else what
+
+
+def alive2_unsupported(run, results_dir):
+    """Tally what Alive2 reported as unsupported or approximated.
+
+    Returns [(category, number of reports, [(feature, number of reports)])],
+    or None if the results don't include all of Alive2's reports."""
+    if not run.get("all_alive2_reports"):
+        return None
+    md_names = metadata_names(run)
+    by_category = collections.Counter()
+    by_feature = collections.defaultdict(collections.Counter)
+    for path in (results_dir / "alive2-reports").glob("*.txt"):
+        found = set()
+        in_approx = False
+        with open(path, errors="replace") as f:
+            for line in f:
+                if line.startswith("ERROR: Unsupported "):
+                    found.add(unsupported_feature(line, md_names))
+                if in_approx and line.startswith(" - "):
+                    name = line[3:].strip()
+                    m = re.match(r"Unknown libcall: @?(.*)", name)
+                    if m:
+                        name = (intrinsic_name(m.group(1))
+                                if m.group(1).startswith("llvm.")
+                                else "library function " + m.group(1))
+                    found.add((APPROXIMATED, name))
+                else:
+                    in_approx = line.startswith("Approximations done:")
+        by_category.update({c for c, _ in found})
+        for c, feature in found:
+            by_feature[c][feature] += 1
+    # Approximations go last, since they aren't outright rejected.
+    return [(c, n, sorted(by_feature[c].items(), key=lambda x: (-x[1], x[0])))
+            for c, n in sorted(by_category.items(), key=lambda x:
+                               (x[0] == APPROXIMATED, x[0] == "Other",
+                                -x[1], x[0]))]
+
+
 def test_group(rel_path):
     """The directory a test is counted under: Transforms/<Pass>."""
     parts = rel_path.split("/")
@@ -343,10 +526,22 @@ class Report:
         self.failures = sorted(
             (analyze(t, run, results_dir) for t in self.tests
              if t["code"] in PROBLEM_CODES),
-            key=lambda f: (KINDS.index(f.kind), f.name))
+            key=failure_order)
         self.kind_counts = collections.Counter(f.kind for f in self.failures)
         self.error_counts = collections.Counter(
             f.error for f in self.failures if f.kind == KIND_UNSOUND)
+
+        # [(reason, [test name])], most common reason first.
+        unsupported = collections.defaultdict(list)
+        for t in self.tests:
+            if t["code"] == "UNSUPPORTED":
+                unsupported[unsupported_reason(t, run)].append(
+                    split_test_name(t["name"]))
+        self.unsupported = sorted(
+            ((reason, sorted(names)) for reason, names in unsupported.items()),
+            key=lambda u: (-len(u[1]), u[0]))
+
+        self.alive2_unsupported = alive2_unsupported(run, results_dir)
 
         groups = collections.defaultdict(collections.Counter)
         for t in self.tests:
@@ -422,6 +617,31 @@ def make_markdown(r):
                 L.append(f"| {md_escape(e or '?')} | {n} |")
             L.append("")
 
+    if r.unsupported:
+        L += ["## Unsupported by opt", "",
+              "lit skipped these tests because something they need is missing.", "",
+              "| Reason | Count | Tests |", "|---|--:|---|"]
+        for reason, names in r.unsupported:
+            L.append(f"| {md_escape(reason)} | {len(names)} | "
+                     + "<br>".join(md_code(n) for n in names) + " |")
+        L.append("")
+
+    if r.alive2_unsupported:
+        def rows(features):
+            return (["| Feature | Reports |", "|---|--:|"]
+                    + [f"| {md_escape(md_code(f))} | {n} |"
+                       for f, n in features] + [""])
+        L += ["## Unsupported by Alive2", "", ALIVE2_UNSUPPORTED_NOTE, ""]
+        for category, n, features in r.alive2_unsupported:
+            L += [f"### {category} ({count_reports(n)})", ""]
+            if category == APPROXIMATED:
+                L += [APPROXIMATED_NOTE, ""]
+            L += rows(features[:UNSUPPORTED_ROWS])
+            rest = features[UNSUPPORTED_ROWS:]
+            if rest:
+                L += [f"<details><summary>{len(rest)} more</summary>", ""]
+                L += rows(rest) + ["</details>", ""]
+
     if len(r.groups) > 1:
         L += ["## Results by directory", "",
               "| Directory | " + " | ".join(r.group_codes) + " |",
@@ -485,7 +705,6 @@ code { font-size: 0.9em; }
 pre { font-size: 0.85rem; line-height: 1.35; background: #f8f8f8;
       border: 1px solid #e3e3e3; border-radius: 4px; padding: 0.6rem 0.8rem;
       overflow-x: auto; max-height: 40rem; }
-.highlight .err { border: none; color: inherit; background: none; }
 .failure { border-top: 2px solid #ddd; margin-top: 2.5rem; }
 .failure h3 { font-family: ui-monospace, monospace; font-size: 1.05rem;
               word-break: break-all; }
@@ -504,8 +723,34 @@ def esc(s):
     return html.escape(str(s))
 
 
+class AliveIRLexer(LlvmLexer):
+    """LLVM IR, plus the ways that Alive2's printing of it differs."""
+    name = "Alive2 IR"
+    aliases = []
+    filenames = []
+    mimetypes = []
+
+    tokens = {
+        "root": [
+            (r"^#\d+:", Name.Label),              # unnamed block
+            (r"%#\d+", Name.Variable.Anonymous),  # unnamed value
+            (r"(gep|memcpy|memmove|memset|memcmp|bcmp|strlen|malloc|calloc"
+             r"|bswap|bitreverse|ctpop|ctlz|cttz|abs|[su](max|min)"
+             r"|fabs|fma|fmuladd|fmax|fmin|fmaximum|fminimum|copysign|sqrt"
+             r"|nowrite)(?![\w.:-])", Keyword),
+            inherit,
+        ],
+    }
+
+    def get_tokens_unprocessed(self, text, stack=("root",)):
+        # Show anything else the lexer doesn't know as plain text; by default
+        # Pygments draws a red box around it.
+        for pos, tok, val in super().get_tokens_unprocessed(text, stack):
+            yield pos, Text if tok is Error else tok, val
+
+
 def ir_html(text):
-    code = highlight(text, LlvmLexer(), HtmlFormatter(nowrap=True))
+    code = highlight(text, AliveIRLexer(), HtmlFormatter(nowrap=True))
     return f'<pre class="highlight">{code}</pre>'
 
 
@@ -561,6 +806,34 @@ def make_html(r):
             for e, n in r.error_counts.most_common():
                 H.append(f"<tr><td>{esc(e or '?')}</td>{num_cell(n)}</tr>")
             H.append("</table>")
+
+    if r.unsupported:
+        H += ["<h2>Unsupported by opt</h2>",
+              "<p>lit skipped these tests because something they need is missing.</p>",
+              "<table>",
+              "<tr><th>Reason</th><th>Count</th><th>Tests</th></tr>"]
+        for reason, names in r.unsupported:
+            H.append(f"<tr><td>{esc(reason)}</td>{num_cell(len(names))}<td>"
+                     + "<br>".join(f"<code>{esc(n)}</code>" for n in names)
+                     + "</td></tr>")
+        H.append("</table>")
+
+    if r.alive2_unsupported:
+        def table(features):
+            return ["<table>", "<tr><th>Feature</th><th>Reports</th></tr>",
+                    *(f"<tr><td><code>{esc(f)}</code></td>{num_cell(n)}</tr>"
+                      for f, n in features), "</table>"]
+        H += ["<h2>Unsupported by Alive2</h2>",
+              f"<p>{esc(ALIVE2_UNSUPPORTED_NOTE)}</p>"]
+        for category, n, features in r.alive2_unsupported:
+            H.append(f"<h3>{esc(category)} ({count_reports(n)})</h3>")
+            if category == APPROXIMATED:
+                H.append(f"<p>{esc(APPROXIMATED_NOTE)}</p>")
+            H += table(features[:UNSUPPORTED_ROWS])
+            rest = features[UNSUPPORTED_ROWS:]
+            if rest:
+                H += [f"<details><summary>{len(rest)} more</summary>",
+                      *table(rest), "</details>"]
 
     if len(r.groups) > 1:
         H += ["<h2>Results by directory</h2>", "<table>",
@@ -647,6 +920,9 @@ def main():
     run = load_json(args.results / "run.json")
     results = load_json(args.results / "results.json")
     report = Report(run, results, args.results)
+    if report.alive2_unsupported is None:
+        print("note: these results have only some of Alive2's reports, so the "
+              "report won't say what Alive2 doesn't support", file=sys.stderr)
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text(make_markdown(report))
