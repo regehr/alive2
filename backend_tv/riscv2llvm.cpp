@@ -95,7 +95,7 @@ riscv2llvm::decodeCFAExpression(StringRef expr) {
       !expect(dwarf::DW_OP_plus) || p != end)
     return nullopt;
   // same value platformInit() gives VLEN, which isn't set yet when this runs
-  int64_t vlenb = 64 * util::config::vscale_value / 8;
+  int64_t vlenb = 64 * util::config::min_vscale / 8;
   return make_pair(reg, fixed + scalable * vlenb);
 }
 
@@ -944,7 +944,7 @@ Value *riscv2llvm::vectorElts(Value *v) {
   auto *ty = dyn_cast<ScalableVectorType>(v->getType());
   if (!ty)
     return v;
-  unsigned n = ty->getMinNumElements() * util::config::vscale_value;
+  unsigned n = ty->getMinNumElements() * util::config::min_vscale;
   Value *res = PoisonValue::get(FixedVectorType::get(ty->getElementType(), n));
   for (unsigned i = 0; i < n; ++i)
     res = createInsertElement(res, createExtractElement(v, i), i);
@@ -959,7 +959,7 @@ Value *riscv2llvm::vectorFromElts(Value *v, VectorType *ty) {
     return v;
   }
   auto n = cast<FixedVectorType>(v->getType())->getNumElements();
-  assert(n == svTy->getMinNumElements() * util::config::vscale_value);
+  assert(n == svTy->getMinNumElements() * util::config::min_vscale);
   Value *res = PoisonValue::get(svTy);
   for (unsigned i = 0; i < n; ++i)
     res = createInsertElement(res, createExtractElement(v, i), i);
@@ -1005,7 +1005,7 @@ Value *riscv2llvm::readVectorRet(VectorType *ty, const ArgLoc &loc) {
   unsigned EEW = getBitWidth(ty->getElementType());
   unsigned n = ty->getElementCount().getKnownMinValue();
   if (isa<ScalableVectorType>(ty))
-    n *= util::config::vscale_value;
+    n *= util::config::min_vscale;
   auto vec = readVRegs(loc.limbs[0].reg, loc.limbs.size(), EEW);
   if (cast<FixedVectorType>(vec->getType())->getNumElements() != n) {
     SmallVector<int> low;
@@ -1121,11 +1121,11 @@ void riscv2llvm::createRegisterFile() {
   // RVV. VLEN is fixed for this run at 64 * vscale, matching LLVM's
   // mapping of scalable types onto RVV. RVA23U64 includes Zvl128b, and the
   // architecture caps VLEN at 2^16
-  VLEN = 64 * util::config::vscale_value;
+  VLEN = 64 * util::config::min_vscale;
   if (VLEN < 128 || VLEN > 65536) {
     *out << "\nERROR: RVA23U64 needs 128 <= VLEN <= 65536, that is, a vscale "
             "between 2 and 1024, but vscale is "
-         << util::config::vscale_value << "\n\n";
+         << util::config::min_vscale << "\n\n";
     exit(-1);
   }
 

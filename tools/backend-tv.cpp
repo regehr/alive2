@@ -458,7 +458,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
       // from Zvl*b, the vscale_range attribute, and
       // -riscv-v-vector-bits-min/max
       if (RSTI.hasVInstructions()) {
-        uint64_t VLEN = 64 * (uint64_t)config::vscale_value;
+        uint64_t VLEN = 64 * (uint64_t)config::min_vscale;
         unsigned Min = RSTI.getRealMinVLen(), Max = RSTI.getRealMaxVLen();
         if (VLEN < Min || VLEN > Max) {
           *out << "\nERROR: the lifter models VLEN = " << VLEN
@@ -879,7 +879,7 @@ these flags are not listed below; see llc --help for them.
 The lifter models AArch64 with FP and NEON under AAPCS64, and RV64
 with the LP64D ABI, on ELF targets; other targets and subtargets are
 rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
--single-vscale.
+-single-vscale (default 2).
 )EOF";
 
   LLVMInitializeAArch64TargetInfo();
@@ -920,6 +920,14 @@ rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
 
 #define ARGS_MODULE_VAR srcModule
 #include "llvm_util/cmd_args_def.h"
+
+  // the lifter models a single VLEN, so check a single concrete vscale
+  if (has_max_vscale) {
+    cerr << "ERROR: -max-vscale is not supported; use -single-vscale\n";
+    exit(-1);
+  }
+  if (!has_single_vscale)
+    config::min_vscale = config::max_vscale = 2;
 
   // the lifter's progress trace (lifted IR, stack frame and CFI notes)
   if (!opt_terse)

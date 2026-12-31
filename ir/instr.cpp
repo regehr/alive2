@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <sstream>
 
 using namespace smt;
@@ -892,6 +893,10 @@ static StateValue fm_poison(State &s, expr a, const expr &ap,
 // unchanged
 static StateValue fm_identity(State &s, const StateValue &v, const Type &ty,
                               FastMathFlags fmath) {
+  // A rewrite requires all the instructions of the expression to have the flag.
+  // There's nothing to rewrite in an instruction that doesn't compute anything.
+  fmath.flags &= FastMathFlags::NNaN | FastMathFlags::NInf | FastMathFlags::NSZ;
+
   if (fmath.isNone())
     return v;
 
@@ -2076,6 +2081,8 @@ FpConversionOp::FpConversionOp(Type &type, std::string &&name, Value &val,
     break;
   }
   switch (op) {
+  case SIntToFP:
+  case UIntToFP:
   case FPTrunc:
   case FPExt:
     break;
@@ -2120,10 +2127,10 @@ void FpConversionOp::print(ostream &os) const {
   if (constrained)
     os << "constrained_";
   os << str;
-  if (flags & NNEG)
-    os << "nneg ";
   if (!fmath.isNone())
     os << fmath;
+  if (flags & NNEG)
+    os << "nneg ";
   os << *val << print_type(getType(), " to ", "");
   if (!rm.isDefault())
     os << ", rounding=" << rm;
@@ -2248,11 +2255,13 @@ StateValue FpConversionOp::toSMT(State &s) const {
       StateValue ret = round_value(s, rm, np, fn_rm);
       np.add(std::move(ret.non_poison));
 
-      return {to_type.isFloatType() ? to_type.getAsFloatType()->fromFloat(
-                                          s, ret.value, from_type,
-                                          from_type.isFloatType(), sv.value)
-                                    : std::move(ret.value),
-              np()};
+      if (!to_type.isFloatType())
+        return { std::move(ret.value), np() };
+
+      ret = { to_type.getAsFloatType()->fromFloat(s, ret.value, from_type,
+                                                  from_type.isFloatType(),
+                                                  sv.value), np() };
+      return fm_identity(s, ret, to_type, fmath);
     };
 
   if (getType().isVectorType()) {
@@ -2920,10 +2929,10 @@ StateValue FnCall::toSMT(State &s) const {
     auto [size, np_size] = attrs.computeAllocSize(s, args);
     expr nonnull = attrs.isNonNull() ? expr(true)
                                      : expr::mkBoolVar("malloc_never_fails");
-    // FIXME: alloc-family below
     // FIXME: take allocalign into account
     auto [p_new, allocated]
-      = m.alloc(&size, getAlign(), Memory::MALLOC, np_size, nonnull);
+      = m.alloc(&size, getAlign(), Memory::MALLOC, np_size, nonnull, nullopt,
+                nullptr, false, s.getAllocFamily(attrs.allocfamily));
 
     // pointer must be null if:
     // 1) alignment is not a power of 2
@@ -2985,8 +2994,29 @@ StateValue FnCall::toSMT(State &s) const {
         s.addGuardableUB(ptr.isNull() || ptr.isLocal());
       }
     }
-    assert(isVoid());
-    return {};
+    if (isVoid())
+      return {};
+
+    // LangRef: must return 0 when freeing memory returned by an alloc function
+    // of the same family. The result is unspecified otherwise.
+    // TODO: the unspecified result may depend on more than just the arguments
+    assert(getType().isIntType());
+    expr same_family = Pointer(m, allocptr).getAllocFamily() ==
+                         s.getAllocFamily(attrs.allocfamily);
+
+    vector<expr> uf_args;
+    for (auto &[arg, flags] : args) {
+      auto &v = s[*arg];
+      uf_args.emplace_back(v.value);
+      uf_args.emplace_back(v.non_poison);
+    }
+
+    expr zero = expr::mkUInt(0, getType().bits());
+    return pack_return(s, getType(),
+                       { expr::mkIf(same_family, zero,
+                                    expr::mkUF(fnName + "#ret", uf_args, zero)),
+                         expr::mkUF(fnName + "#ret_np", uf_args, true) },
+                       attrs, args);
   }
 
   auto ret = s.addFnCall(getMangledName(ptr != nullptr), std::move(inputs),
@@ -4220,12 +4250,12 @@ unique_ptr<Instr> EndLifetime::dup(Function &f, const string &suffix) const {
 }
 
 
-void GEP::addIdx(uint64_t obj_size, Value &idx, bool scalable) {
-  idxs.push_back({obj_size, &idx, scalable});
+void GEP::addIdx(uint64_t obj_size, Value &idx, VectorType *scalable_ty) {
+  idxs.push_back({obj_size, &idx, scalable_ty});
 }
 
 uint64_t GEP::Index::getStride() const {
-  return size * (scalable ? config::vscale_value : 1);
+  return size * (scalable_ty ? scalable_ty->getVScale() : 1);
 }
 
 DEFINE_AS_RETZEROALIGN(GEP, getMaxAllocSize)
@@ -4296,8 +4326,8 @@ void GEP::print(ostream &os) const {
     os << "nuw ";
   os << *ptr;
 
-  for (auto &[sz, idx, scalable] : idxs) {
-    os << ", " << sz << (scalable ? " x vscale" : "") << " x " << *idx;
+  for (auto &[sz, idx, scalable_ty] : idxs) {
+    os << ", " << sz << (scalable_ty ? " x vscale" : "") << " x " << *idx;
   }
 }
 
@@ -4406,12 +4436,22 @@ expr GEP::getTypeConstraints(const Function &f) const {
   auto c = Value::getTypeConstraints() &&
            getType().enforceVectorTypeIff(ptr->getType()) &&
            getType().enforcePtrOrVectorType();
-  for (auto &[sz, idx, scalable] : idxs) {
+  for (auto &[sz, idx, scalable_ty] : idxs) {
     // It is allowed to have non-vector idx with vector pointer operand
     c &= idx->getType().enforceIntOrVectorType() &&
           getType().enforceVectorTypeIff(idx->getType());
+    if (scalable_ty)
+      c &= scalable_ty->getTypeConstraints();
   }
   return c;
+}
+
+void GEP::fixupTypes(const Model &m) {
+  Value::fixupTypes(m);
+  for (auto &idx : idxs) {
+    if (idx.scalable_ty)
+      idx.scalable_ty->fixup(m);
+  }
 }
 
 unique_ptr<Instr> GEP::dup(Function &f, const string &suffix) const {
@@ -5544,6 +5584,128 @@ expr VectorSplice::getTypeConstraints(const Function &f) const {
 unique_ptr<Instr> VectorSplice::dup(Function &f, const string &suffix) const {
   return make_unique<VectorSplice>(getType(), getName() + suffix,
                                    *v1, *v2, *offset, dir);
+}
+
+
+// return the first lane that a subvector operation at idx accesses,
+// or nullopt if out of bounds
+static optional<unsigned>
+subvector_start(const Type &vec, const Type &subvec, uint64_t idx) {
+  uint64_t n = vec.getAsAggregateType()->numElementsConst();
+  uint64_t sub_n = subvec.getAsAggregateType()->numElementsConst();
+  auto *sub_vty = dynamic_cast<const VectorType*>(&subvec);
+  uint64_t scale = sub_vty ? sub_vty->getVScale() : 1;
+
+  // avoid overflow: idx could be large
+  if (sub_n > n || idx > (n - sub_n) / scale)
+    return {};
+  return idx * scale;
+}
+
+static expr subvector_type_constraints(const Type &vec, const Type &subvec) {
+  return vec.enforceVectorType() &&
+         subvec.enforceVectorType() &&
+         vec.enforceVectorTypeSameChildTy(subvec);
+}
+
+vector<Value*> VectorExtract::operands() const {
+  return { vec };
+}
+
+bool VectorExtract::propagatesPoison() const {
+  return false;
+}
+
+bool VectorExtract::hasSideEffects() const {
+  return false;
+}
+
+void VectorExtract::rauw(const Value &what, Value &with) {
+  RAUW(vec);
+}
+
+void VectorExtract::print(ostream &os) const {
+  os << getName() << " = vector.extract " << getType() << ' ' << *vec << ", "
+     << idx;
+}
+
+StateValue VectorExtract::toSMT(State &s) const {
+  auto &v = s[*vec];
+  auto vty = vec->getType().getAsAggregateType();
+  auto retty = getType().getAsAggregateType();
+
+  auto start = subvector_start(vec->getType(), getType(), idx);
+  if (!start)
+    return retty->getDummyValue(false);
+
+  vector<StateValue> vals;
+  for (unsigned i = 0, n = retty->numElementsConst(); i != n; ++i) {
+    vals.emplace_back(vty->extract(v, *start + i));
+  }
+  return retty->aggregateVals(vals);
+}
+
+expr VectorExtract::getTypeConstraints(const Function &f) const {
+  return Value::getTypeConstraints() &&
+         subvector_type_constraints(vec->getType(), getType());
+}
+
+unique_ptr<Instr> VectorExtract::dup(Function &f, const string &suffix) const {
+  return make_unique<VectorExtract>(getType(), getName() + suffix, *vec, idx);
+}
+
+
+vector<Value*> VectorInsert::operands() const {
+  return { vec, subvec };
+}
+
+bool VectorInsert::propagatesPoison() const {
+  return false;
+}
+
+bool VectorInsert::hasSideEffects() const {
+  return false;
+}
+
+void VectorInsert::rauw(const Value &what, Value &with) {
+  RAUW(vec);
+  RAUW(subvec);
+}
+
+void VectorInsert::print(ostream &os) const {
+  os << getName() << " = vector.insert " << *vec << ", " << *subvec << ", "
+     << idx;
+}
+
+StateValue VectorInsert::toSMT(State &s) const {
+  auto &v = s[*vec];
+  auto &sub = s[*subvec];
+  auto vty = getType().getAsAggregateType();
+  auto sub_ty = subvec->getType().getAsAggregateType();
+
+  // out of bounds poisons the whole result, not just the inserted lanes
+  auto start = subvector_start(getType(), subvec->getType(), idx);
+  if (!start)
+    return vty->getDummyValue(false);
+
+  unsigned end = *start + sub_ty->numElementsConst();
+  vector<StateValue> vals;
+  for (unsigned i = 0, n = vty->numElementsConst(); i != n; ++i) {
+    vals.emplace_back(i >= *start && i < end ? sub_ty->extract(sub, i - *start)
+                                             : vty->extract(v, i));
+  }
+  return vty->aggregateVals(vals);
+}
+
+expr VectorInsert::getTypeConstraints(const Function &f) const {
+  return Value::getTypeConstraints() &&
+         getType() == vec->getType() &&
+         subvector_type_constraints(vec->getType(), subvec->getType());
+}
+
+unique_ptr<Instr> VectorInsert::dup(Function &f, const string &suffix) const {
+  return make_unique<VectorInsert>(getType(), getName() + suffix, *vec, *subvec,
+                                   idx);
 }
 
 
