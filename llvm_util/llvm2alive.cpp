@@ -372,20 +372,9 @@ public:
     default:
       return error(i);
     }
-    // Alive2 only models fast-math flags on fpext and fptrunc; for the other
-    // conversions FpConversionOp asserts that there are none, so refuse the
-    // instruction rather than build one we cannot model. LLVM does allow the
-    // flags on sitofp and uitofp -- both are FPMathOperators -- and they are
-    // not vacuous there: ninf makes an overflowing conversion poison, and
-    // arcp/contract/reassoc/afn approximate the result.
-    auto fmath = parse_fmath(i);
-    if (!fmath.isNone() && op != FpConversionOp::FPExt &&
-        op != FpConversionOp::FPTrunc)
-      return error(i);
-
     return make_unique<FpConversionOp>(*ty, value_name(i), *val, op,
                                        FpRoundingMode{}, FpExceptionMode{},
-                                       flags, fmath);
+                                       flags, parse_fmath(i));
   }
 
   RetTy visitFreezeInst(llvm::FreezeInst &i) {
