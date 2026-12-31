@@ -69,7 +69,14 @@ public:
   // function, which may have been rewritten, and the lifted one
   std::pair<llvm::Function *, llvm::Function *> run();
 
+  // whether the lifted code, or what replaced the source's inline asm,
+  // depends on VLEN. only meaningful after run()
+  bool dependsOnVLEN() const { return usesVLEN; }
+
 protected:
+  // set by the RISC-V lifter when it uses the value of VLEN
+  bool usesVLEN{false};
+
   const LiftOptions opts;
 
   // the target machine the source was compiled with, set up the way llc
@@ -143,6 +150,8 @@ protected:
   static constexpr uint64_t fallbackStackBytes = 2048;
   // Maximum scratch requirement of any source-side inline asm block.
   uint64_t inlineAsmStackBytes{0};
+  // what ${:uid} expands to: a different number for each inline asm block
+  unsigned inlineAsmUID{0};
 
   // size of the function's incoming stack argument area, which starts at the
   // entry SP. the stack block ends right after it: what's above belongs to

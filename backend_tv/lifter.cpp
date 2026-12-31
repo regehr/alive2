@@ -172,7 +172,7 @@ static pair<Function *, Function *> shareInts(Function *src, Function *tgt) {
   return {addSharedIntArgs(src, shared), addSharedIntArgs(tgt, shared)};
 }
 
-pair<Function *, Function *>
+LiftResult
 liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
          std::string optimize_tgt, std::ostream *out, TargetMachine &TM,
@@ -199,7 +199,9 @@ liftFunc(Function *srcFn, unique_ptr<MemoryBuffer> MB,
   debug() << "\n\noptimized lifted code:\n\n";
   debug() << moduleToString(tgtFn->getParent()) << std::endl;
 
-  return make_pair(adjustedSrc, tgtFn);
+  return {.src = adjustedSrc,
+          .tgt = tgtFn,
+          .usesVLEN = lifter->dependsOnVLEN()};
 }
 
 } // namespace lifter

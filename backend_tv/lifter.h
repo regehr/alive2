@@ -70,18 +70,28 @@ generateAsm(llvm::Module &, llvm::TargetMachine &TM,
  */
 constexpr const char *sharedIntAttr = "backend-tv-shared-int";
 
+struct LiftResult {
+  // a source/target pair that is ready for an Alive2 refinement check. the
+  // source function is here because it has been rewritten, for example to
+  // implement ABI checks
+  llvm::Function *src;
+  llvm::Function *tgt;
+  // whether either function depends on VLEN, and so on the vscale that the
+  // code was lifted for. if not, lifting it at another vscale is redundant
+  bool usesVLEN;
+};
+
 /*
  * lift textual assembly to LLVM IR. TM should be the target machine
  * used to generate the assembly, and lineMap should
  * come from addDebugInfo(). it's fine to pass an empty
- * lineMap. return value is a source/target pair that is ready for an
- * Alive2 refinement check. the source function is returned because it
- * has been rewritten, for example to implement ABI checks. frameBytes is
+ * lineMap. frameBytes is
  * the function's stack frame size from generateAsm(), if known; without
  * it the lifter works the size out from the CFA directives.
  * handwrittenAsm says that the assembly didn't come from generateAsm().
+ * RISC-V vector code is lifted for VLEN = 64 * config::min_vscale.
  */
-std::pair<llvm::Function *, llvm::Function *>
+LiftResult
 liftFunc(llvm::Function *, std::unique_ptr<llvm::MemoryBuffer>,
          std::unordered_map<unsigned, llvm::Instruction *> &lineMap,
          std::string optimize_tgt, std::ostream *out, llvm::TargetMachine &TM,

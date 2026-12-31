@@ -29,8 +29,10 @@ class riscv2llvm final : public mc2llvm {
   llvm::Value *initialFPReg[32]{nullptr};
 
   // RVV state. VLEN, the width of each vector register in bits, is fixed
-  // for the whole run at 64 * vscale (LLVM's RVV mapping), and is set in
-  // platformInit(). Each of V0-V31 is backed by an iVLEN alloca.
+  // for the whole lift at 64 * vscale (LLVM's RVV mapping), and is set in
+  // platformInit(). Each of V0-V31 is backed by an iVLEN alloca. code that
+  // uses it must set usesVLEN, which lookupVReg(), numVElts(), and
+  // getVLENB() do.
   unsigned VLEN{0};
 
   // true if the function is riscv_vector_cc, and so follows the psABI's

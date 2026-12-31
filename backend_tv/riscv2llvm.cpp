@@ -95,6 +95,7 @@ riscv2llvm::decodeCFAExpression(StringRef expr) {
       !expect(dwarf::DW_OP_plus) || p != end)
     return nullopt;
   // same value platformInit() gives VLEN, which isn't set yet when this runs
+  usesVLEN = true;
   int64_t vlenb = 64 * util::config::min_vscale / 8;
   return make_pair(reg, fixed + scalable * vlenb);
 }
@@ -293,6 +294,7 @@ riscv2llvm::VRegRange riscv2llvm::vregRange(unsigned Reg) {
 
 Value *riscv2llvm::lookupVReg(unsigned idx) {
   assert(idx < 32);
+  usesVLEN = true;
   return RegFile[RISCV::V0 + idx];
 }
 
@@ -304,6 +306,7 @@ Value *riscv2llvm::lookupVCSR(unsigned Reg) {
 
 // vlenb is a read-only design-time constant, so it has no storage
 Value *riscv2llvm::getVLENB() {
+  usesVLEN = true;
   return getUnsignedIntConst(VLEN / 8, 64);
 }
 
@@ -315,6 +318,7 @@ unsigned riscv2llvm::numVRegs(int EMULLog2) {
 // VLMAX when EEW = SEW and EMUL = LMUL. it is zero when a fractional
 // group is too small to hold even one element
 unsigned riscv2llvm::numVElts(unsigned EEW, int EMULLog2) {
+  usesVLEN = true;
   unsigned bits = EMULLog2 >= 0 ? VLEN << EMULLog2 : VLEN >> -EMULLog2;
   return bits / EEW;
 }
@@ -927,8 +931,8 @@ void riscv2llvm::doReturn(Value *returnAddress) {
 }
 
 /*
- * vectors at the ABI boundary; see backend_tv/abi.h. alive2 checks a
- * single vscale, at which a <vscale x N x T> has exactly N * vscale
+ * vectors at the ABI boundary; see backend_tv/abi.h. the code is lifted
+ * for, and alive2 checks it at, a single vscale at a time, at which a <vscale x N x T> has exactly N * vscale
  * elements, and VLEN is 64 * vscale, so such a value fills its register
  * group exactly -- or, for a fractional-LMUL type, the low part of one
  * register. a fixed-length vector is in the low bits of its group, which
@@ -1118,7 +1122,7 @@ void riscv2llvm::createRegisterFile() {
 
   debug() << "created scalar registers\n";
 
-  // RVV. VLEN is fixed for this run at 64 * vscale, matching LLVM's
+  // RVV. VLEN is fixed for this lift at 64 * vscale, matching LLVM's
   // mapping of scalable types onto RVV. RVA23U64 includes Zvl128b, and the
   // architecture caps VLEN at 2^16
   VLEN = 64 * util::config::min_vscale;

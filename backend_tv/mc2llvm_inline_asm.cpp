@@ -372,8 +372,7 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
 
   // expand the template, following EmitInlineAsmStr() in LLVM's
   // AsmPrinterInlineAsm.cpp; the backend prints the operands
-  static unsigned uid = 0;
-  ++uid;
+  ++inlineAsmUID;
 
   string text;
   int curVariant = -1;
@@ -428,7 +427,7 @@ mc2llvm::AsmPlan mc2llvm::planInlineAsm(CallBase &CI) {
       auto special = tmpl.slice(i + 1, end);
       if (inVariant()) {
         if (special == "uid")
-          text += to_string(uid);
+          text += to_string(inlineAsmUID);
         else if (special == "comment")
           text += MAI->getCommentString();
         else if (special == "private")
@@ -777,6 +776,7 @@ void mc2llvm::rewriteInlineAsm(Function *fn) {
     auto *helper = sub->liftInlineAsm(plan, helperTy);
     sub->sizeInlineAsmStack();
     inlineAsmStackBytes = max(inlineAsmStackBytes, sub->stackBytes);
+    usesVLEN |= sub->usesVLEN;
 
     debug() << "lifted inline asm:\n" << moduleToString(sub->LiftedModule);
     auto err = llvm_util::optimize_module(*sub->LiftedModule, opts.optimizeTgt);

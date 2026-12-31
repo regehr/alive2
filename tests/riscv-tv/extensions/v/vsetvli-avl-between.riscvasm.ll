@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; when VLMAX < AVL < 2 * VLMAX, vl is in [ceil(AVL/2), VLMAX]. with
 ; VLMAX = 4 and AVL in [5, 7], that means vl is 3 or 4
 define i64 @test(i64 %avl) {

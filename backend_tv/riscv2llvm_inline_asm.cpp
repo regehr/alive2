@@ -267,8 +267,10 @@ vector<mc2llvm::AsmCheckedReg> riscv2llvm::asmPreservedRegs() {
   // only the low 64 bits of an FPR are architectural
   for (unsigned i = 0; i < 32; ++i)
     regs.push_back({{AsmFPR, i}, lookupFPReg(RISCV::F0_Q + i), 64});
+  // not lookupVReg(): checking that asm preserves the vector registers
+  // doesn't by itself make the result depend on VLEN
   for (unsigned i = 0; i < 32; ++i)
-    regs.push_back({{AsmVR, i}, lookupVReg(i), VLEN});
+    regs.push_back({{AsmVR, i}, RegFile[RISCV::V0 + i], VLEN});
   return regs;
 }
 

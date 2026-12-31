@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; vmv2r.v copies a two-register group, ignoring vl
 define void @test(ptr %dst, ptr %src) {
   %a = load i64, ptr %src, align 1

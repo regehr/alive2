@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; vmv4r.v and vmv8r.v copy whole register groups, and vs4r.v stores
 ; four registers
 define void @test(ptr %dst, ptr %src) {

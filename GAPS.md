@@ -637,11 +637,6 @@ No soundness holes known. False alarm:
 
 ## 2.C RVV modeling
 
-- **One VLEN per run:** VLEN = 64 × vscale (`--single-vscale`, default 2, so
-  VLEN=128). Checking several VLENs waits on the multi-vscale work (5.K).
-  A function whose `"target-features"` require a larger VLEN (`+zvl256b`
-  and up) is rejected (854 functions in the 2026-12-15 run, 753 of them
-  LoopVectorize tests). backend-tv should raise vscale to match.
 - **vtype is tracked statically**, as the set of settings that can reach each
   point. Vector instructions are not lifted where vtype is unknown: after
   `vsetvl` (register form), after a call, and where a path from either of
@@ -1273,13 +1268,6 @@ raised.
 
 Rejected by Alive2's IR translation: plain `alive-tv` reports an Alive2
 error on `define void @f(ptr sret([4 x i64]) %p)`.
-
-## 5.K Checking several VLENs (2.C)
-
-Alive2 checks scalable vectors at one concrete vscale
-(`config::vscale_value`, set by `--single-vscale`). Checking several VLENs
-in one run needs a symbolic vscale in the core; the alternative is for
-backend-tv to run once per VLEN.
 
 ## 5.L Asm-mode audit: unresolved cases
 

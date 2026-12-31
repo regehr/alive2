@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; whole-register loads of one and two registers with each element width:
 ; none of them depends on vtype or vl
 define void @test(ptr %dst, ptr %src) {

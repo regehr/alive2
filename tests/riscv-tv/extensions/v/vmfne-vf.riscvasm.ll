@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; vmfne.vf compares each element of vs2 with the scalar: not equal (true for NaN)
 define <vscale x 1 x i1> @test(<vscale x 1 x float> %x, float %f) {
   %fi = insertelement <vscale x 1 x float> poison, float %f, i64 0

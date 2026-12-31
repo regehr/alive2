@@ -1,3 +1,5 @@
+; TEST-ARGS: --single-vscale=2
+; the solver runs out of memory at larger vscales
 ; CHECK: 1 correct transformations
 ;
 ; vaesem.vs v8, v9 on three inputs, with the results that qemu-riscv64

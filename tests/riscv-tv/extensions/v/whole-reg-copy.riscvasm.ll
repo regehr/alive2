@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; whole-register loads and stores do not depend on vtype, so they lift
 ; with no vset{i}vli before them
 define void @test(ptr %dst, ptr %src) {

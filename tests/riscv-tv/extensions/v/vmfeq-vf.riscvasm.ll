@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; vmfeq.vf compares each element of vs2 with the scalar: equal
 define <vscale x 1 x i1> @test(<vscale x 1 x float> %x, float %f) {
   %fi = insertelement <vscale x 1 x float> poison, float %f, i64 0

@@ -26,10 +26,13 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_os_ostream.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
 
+#include <bit>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 
 using namespace tools;
 using namespace util;
@@ -405,6 +408,226 @@ public:
   }
 };
 
+// whether I involves a scalable type or llvm.vscale
+bool usesVScale(const llvm::Instruction &I) {
+  if (I.getType()->isScalableTy())
+    return true;
+  for (auto &Op : I.operands())
+    if (Op->getType()->isScalableTy())
+      return true;
+  if (auto *AI = llvm::dyn_cast<llvm::AllocaInst>(&I))
+    return AI->getAllocatedType()->isScalableTy();
+  if (auto *GEP = llvm::dyn_cast<llvm::GetElementPtrInst>(&I))
+    return GEP->getSourceElementType()->isScalableTy();
+  if (auto *II = llvm::dyn_cast<llvm::IntrinsicInst>(&I))
+    return II->getIntrinsicID() == llvm::Intrinsic::vscale;
+  return false;
+}
+
+bool usesVScale(const llvm::Function &F) {
+  return F.getReturnType()->isScalableTy() ||
+         llvm::any_of(F.args(),
+                      [](auto &A) { return A.getType()->isScalableTy(); }) ||
+         llvm::any_of(llvm::instructions(F),
+                      [](auto &I) { return usesVScale(I); });
+}
+
+void setVScale(unsigned vscale) {
+  config::min_vscale = config::max_vscale = vscale;
+}
+
+// the vscales to check, in increasing order. this follows alive-tv: the 3
+// smallest powers of two that the source supports, or all of them up to
+// -max-vscale, or just the one given by -single-vscale. the difference is
+// that VLEN = 64 * vscale must also be one that the target supports
+vector<unsigned> getVScales(const llvm::Function &srcFn) {
+  if (opt_single_vscale.getNumOccurrences())
+    return {opt_single_vscale};
+
+  // SVE isn't modeled, so nothing depends on vscale
+  if (TM->getTargetTriple().getArch() != llvm::Triple::riscv64)
+    return {2};
+
+  // RVA23U64 needs VLEN >= 128, and the ISA needs VLEN <= 65536
+  uint64_t Min = 2, Max = 1024;
+  auto attr = srcFn.getFnAttribute(llvm::Attribute::VScaleRange);
+  if (attr.isValid()) {
+    Min = max<uint64_t>(Min, attr.getVScaleRangeMin());
+    if (auto M = attr.getVScaleRangeMax())
+      Max = min<uint64_t>(Max, *M);
+  }
+  // the code generator may assume any VLEN in this range, which comes from
+  // Zvl*b, vscale_range, and -riscv-v-vector-bits-min/max. with -asm-input,
+  // there is no code generator
+  if (opt_asm_input == "") {
+    auto &STI = *static_cast<const llvm::RISCVSubtarget *>(
+        TM->getSubtargetImpl(srcFn));
+    if (STI.hasVInstructions()) {
+      Min = max<uint64_t>(Min, llvm::divideCeil(STI.getRealMinVLen(), 64));
+      Max = min<uint64_t>(Max, STI.getRealMaxVLen() / 64);
+    }
+  }
+
+  Min = std::bit_ceil(Min);
+  Max = min<uint64_t>(Max, opt_max_vscale.getNumOccurrences() ? opt_max_vscale : 4 * Min);
+  vector<unsigned> vscales;
+  for (auto v = Min; v <= Max; v *= 2)
+    vscales.push_back(v);
+  if (vscales.empty()) {
+    *out << "\nERROR: no vscale to check: the smallest one that the lifter, "
+            "the source function, and the subtarget support is "
+         << Min << ", but the largest is " << Max << "\n\n";
+    exit(-1);
+  }
+  return vscales;
+}
+
+// checks refinement at one vscale after another, and reports a single
+// verdict for all of them. this is the equivalent of
+// Verifier::compareFunctions() for the case where each vscale has its own
+// lifted code, and so its own pair of functions
+class MultiVScaleVerifier {
+  Verifier &verifier;
+  Errors errs, reverseErrs;
+  bool syntacticEq = true;
+
+  // F2 refines F1? returns nullopt if Alive2 can't process the functions
+  optional<Errors> check(llvm::Function &F1, llvm::Function &F2,
+                         unsigned vscale, bool reverse) {
+    auto &TLI = verifier.TLI;
+    auto fn1 = llvm2alive(F1, TLI.getTLI(F1), true);
+    auto fn2 = fn1 ? llvm2alive(F2, TLI.getTLI(F2), false, fn1->getGlobalVars())
+                   : nullopt;
+    if (!fn2) {
+      *out << "ERROR: Could not translate '" << (fn1 ? F2 : F1).getName().str()
+           << "' to Alive IR\n";
+      return {};
+    }
+
+    Transform t;
+    t.src = std::move(*fn1);
+    t.tgt = std::move(*fn2);
+    bool print = !config::quiet && !reverse;
+
+    if (!verifier.always_verify) {
+      stringstream ss1, ss2;
+      t.src.print(ss1);
+      t.tgt.print(ss2);
+      if (std::move(ss1).str() == std::move(ss2).str()) {
+        if (print)
+          t.print(*out, {});
+        return Errors();
+      }
+    }
+    syntacticEq = false;
+
+    verifier.smt_init.reset();
+    t.preprocess();
+    TransformVerify tv(t, false);
+    if (print)
+      t.print(*out, {});
+
+    auto types = tv.getTypings();
+    if (!types) {
+      *out << "Transformation doesn't verify!\n"
+              "ERROR: program doesn't type check!\n\n";
+      return {};
+    }
+    // vscale is pinned, and everything else in LLVM IR has a concrete type,
+    // so there is only one typing
+    tv.fixupTypes(types);
+    auto res = tv.verify();
+
+    if (verifier.print_dot && !reverse) {
+      auto suffix = ".vscale" + to_string(vscale);
+      t.src.writeDot(("src" + suffix).c_str());
+      t.tgt.writeDot(("tgt" + suffix).c_str());
+    }
+    return res;
+  }
+
+  static void printResult(const Errors &res, unsigned vscale, bool reverse) {
+    // -quiet still shows which vscale is to blame for a failure
+    if (config::quiet && !res)
+      return;
+    *out << "vscale = " << vscale << (reverse ? " (reverse)" : "")
+         << (res.isUnsound()   ? ": incorrect"
+             : res.isTimeout() ? ": timeout"
+             : res             ? ": failed to prove"
+                               : ": correct")
+         << endl;
+  }
+
+public:
+  MultiVScaleVerifier(Verifier &verifier) : verifier(verifier) {}
+
+  // returns false if there's no point in checking further vscales. in that
+  // case, or after the last one, call finish(), unless hadError() is set
+  bool add(llvm::Function &F1, llvm::Function &F2, unsigned vscale) {
+    auto res = check(F1, F2, vscale, false);
+    if (!res) {
+      ++verifier.num_errors;
+      error = true;
+      return false;
+    }
+    printResult(*res, vscale, false);
+    errs.add(std::move(*res));
+    if (errs.isUnsound())
+      return false;
+
+    // like alive-tv, only try the reverse direction if this one holds
+    if (verifier.bidirectional && !errs && !reverseErrs.isUnsound()) {
+      auto rev = check(F2, F1, vscale, true);
+      if (!rev) {
+        ++verifier.num_errors;
+        error = true;
+        return false;
+      }
+      printResult(*rev, vscale, true);
+      reverseErrs.add(std::move(*rev));
+    }
+    return true;
+  }
+
+  bool hadError() const { return error; }
+
+  void finish() {
+    if (errs.hasWarnings())
+      errs.printWarnings(*out);
+
+    if (errs.isUnsound()) {
+      *out << "Transformation doesn't verify!\n\n";
+      if (!config::quiet)
+        *out << errs << endl;
+      ++verifier.num_unsound;
+      return;
+    }
+    if (errs) {
+      *out << errs << endl;
+      ++verifier.num_failed;
+      return;
+    }
+    *out << "Transformation seems to be correct!"
+         << (syntacticEq ? " (syntactically equal)" : "") << "\n\n";
+    ++verifier.num_correct;
+
+    if (!verifier.bidirectional)
+      return;
+    if (!reverseErrs) {
+      *out << "These functions seem to be equivalent!\n\n";
+      return;
+    }
+    *out << (reverseErrs.isUnsound()
+                 ? "Reverse transformation doesn't verify!\n\n"
+                 : "Failed to verify the reverse transformation\n\n");
+    if (!config::quiet)
+      *out << reverseErrs << endl;
+  }
+
+private:
+  bool error = false;
+};
+
 void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
           llvm::TargetLibraryInfoWrapperPass &TLI) {
 
@@ -454,11 +677,10 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
         exit(-1);
       }
       // the lifter's VLEN is 64 * vscale (see riscv2llvm::platformInit()).
-      // the code generator may assume any VLEN in [min, max], which come
-      // from Zvl*b, the vscale_range attribute, and
-      // -riscv-v-vector-bits-min/max
-      if (RSTI.hasVInstructions()) {
-        uint64_t VLEN = 64 * (uint64_t)config::min_vscale;
+      // a vscale that the user chose has to be one that the code generator
+      // allows for; getVScales() only chooses such ones
+      if (opt_single_vscale.getNumOccurrences() && RSTI.hasVInstructions()) {
+        uint64_t VLEN = 64 * (uint64_t)opt_single_vscale;
         unsigned Min = RSTI.getRealMinVLen(), Max = RSTI.getRealMaxVLen();
         if (VLEN < Min || VLEN > Max) {
           *out << "\nERROR: the lifter models VLEN = " << VLEN
@@ -479,6 +701,9 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
       }
     }
   }
+
+  const auto vscales = getVScales(*srcFn);
+  setVScale(vscales[0]);
 
   // Alive2's type conversion rejects these without saying why, which
   // leaves only "Fatal error, exiting"; catch them here to give a reason.
@@ -550,14 +775,7 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
     if (TM->getTargetTriple().getArch() == llvm::Triple::aarch64 &&
         opt_asm_input == "") {
       for (auto &I : llvm::instructions(*srcFn)) {
-        bool bad = I.getType()->isScalableTy();
-        for (auto &Op : I.operands())
-          bad |= Op->getType()->isScalableTy();
-        if (auto *AI = llvm::dyn_cast<llvm::AllocaInst>(&I))
-          bad |= AI->getAllocatedType()->isScalableTy();
-        if (auto *II = llvm::dyn_cast<llvm::IntrinsicInst>(&I))
-          bad |= II->getIntrinsicID() == llvm::Intrinsic::vscale;
-        if (bad) {
+        if (usesVScale(I)) {
           *out << "\nERROR: scalable vectors and llvm.vscale are not supported "
                   "on AArch64 (SVE is not modeled)\n\n";
           exit(-1);
@@ -734,30 +952,75 @@ void doit(llvm::Module *srcModule, llvm::Function *srcFn, Verifier &verifier,
   printAsm(AsmBuffer->getBuffer());
   *out << "-------------" << std::endl;
 
-  auto [F1, F2] = lifter::liftFunc(srcFn, std::move(AsmBuffer), lineMap,
-                                   opt_optimize_tgt, out, *TM, frameBytes,
-                                   /*handwrittenAsm=*/opt_asm_input != "");
+  // the lifter needs a concrete VLEN, so each vscale has its own lifted
+  // code, which is verified before going on to the next vscale. the
+  // assembly doesn't depend on which vscales we check
+  bool srcUsesVScale = usesVScale(*srcFn);
+  bool multi = vscales.size() > 1;
+  MultiVScaleVerifier multiVerifier(verifier);
+  // cloned modules have to outlive any use of their functions
+  vector<unique_ptr<llvm::Module>> clones;
 
-  RoundTripRewriter(*F2).run();
+  for (auto vscale : vscales) {
+    setVScale(vscale);
 
-  // after every change to the lifted code, so that this is what gets verified
-  if (save_lifted_ir) {
-    std::filesystem::path p{(string)opt_file};
-    p.replace_extension(".lifted.ll");
-    ofstream of(p);
-    of << lifter::moduleToString(F2->getParent());
-    of.close();
+    // lifting changes the source function, so work on a copy if it may be
+    // needed again
+    auto *fn = srcFn;
+    auto lines = lineMap;
+    if (multi) {
+      llvm::ValueToValueMapTy VMap;
+      clones.push_back(llvm::CloneModule(*srcModule, VMap));
+      fn = llvm::cast<llvm::Function>(VMap[srcFn]);
+      for (auto &[line, inst] : lines)
+        inst = llvm::cast<llvm::Instruction>(VMap[inst]);
+    }
+
+    auto [F1, F2, usesVLEN] = lifter::liftFunc(
+        fn, llvm::MemoryBuffer::getMemBufferCopy(AsmBuffer->getBuffer()),
+        lines, opt_optimize_tgt, out, *TM, frameBytes,
+        /*handwrittenAsm=*/opt_asm_input != "");
+
+    // one check covers every vscale if neither side depends on it
+    if (!usesVLEN && !srcUsesVScale)
+      multi = false;
+
+    RoundTripRewriter(*F2).run();
+
+    // after every change to the lifted code, so that this is what gets
+    // verified
+    if (save_lifted_ir) {
+      std::filesystem::path p{(string)opt_file};
+      p.replace_extension(
+          (multi ? ".vscale" + to_string(vscale) : string()) + ".lifted.ll");
+      ofstream of(p);
+      of << lifter::moduleToString(F2->getParent());
+      of.close();
+    }
+
+    if (opt_skip_verification) {
+      // without verification, the lifted code is the only useful output;
+      // non-terse mode already shows it in the lifter's trace
+      if (opt_terse) {
+        *out << "\n------------ Lifted IR";
+        if (multi)
+          *out << " (vscale = " << vscale << ")";
+        *out << ": ------------\n\n"
+             << lifter::moduleToString(F2->getParent()) << "-------------"
+             << std::endl;
+      }
+    } else if (!multi) {
+      verifier.compareFunctions(*F1, *F2);
+    } else if (!multiVerifier.add(*F1, *F2, vscale)) {
+      break;
+    }
+
+    if (!multi)
+      break;
   }
 
-  if (!opt_skip_verification) {
-    verifier.compareFunctions(*F1, *F2);
-  } else if (opt_terse) {
-    // without verification, the lifted code is the only useful output;
-    // non-terse mode already shows it in the lifter's trace
-    *out << "\n------------ Lifted IR: ------------\n\n"
-         << lifter::moduleToString(F2->getParent()) << "-------------"
-         << std::endl;
-  }
+  if (multi && !opt_skip_verification && !multiVerifier.hadError())
+    multiVerifier.finish();
 
   lifter::debug() << "done comparing functions\n";
   out->flush();
@@ -878,8 +1141,11 @@ these flags are not listed below; see llc --help for them.
 
 The lifter models AArch64 with FP and NEON under AAPCS64, and RV64
 with the LP64D ABI, on ELF targets; other targets and subtargets are
-rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
--single-vscale (default 2).
+rejected. For RISC-V vectors, VLEN is 64 * vscale. Code that depends on
+it is lifted and checked at one vscale after another: by default, the 3
+smallest powers of two that the source function and the subtarget
+support, starting at 2; with -max-vscale, all of them up to that one; and
+with -single-vscale, only that one.
 )EOF";
 
   LLVMInitializeAArch64TargetInfo();
@@ -921,13 +1187,11 @@ rejected. For RISC-V vectors, VLEN is 64 * vscale; choose it with
 #define ARGS_MODULE_VAR srcModule
 #include "llvm_util/cmd_args_def.h"
 
-  // the lifter models a single VLEN, so check a single concrete vscale
-  if (has_max_vscale) {
-    cerr << "ERROR: -max-vscale is not supported; use -single-vscale\n";
+  if (has_max_vscale &&
+      TM->getTargetTriple().getArch() != llvm::Triple::riscv64) {
+    cerr << "ERROR: -max-vscale is only supported for RISC-V\n";
     exit(-1);
   }
-  if (!has_single_vscale)
-    config::min_vscale = config::max_vscale = 2;
 
   // the lifter's progress trace (lifted IR, stack frame and CFI notes)
   if (!opt_terse)

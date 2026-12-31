@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; whole-register loads of four registers
 define void @test(ptr %dst, ptr %src) {
   %v0 = load <64 x i8>, ptr %src, align 1

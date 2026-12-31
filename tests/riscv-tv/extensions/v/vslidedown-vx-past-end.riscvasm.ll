@@ -1,3 +1,4 @@
+; TEST-ARGS: --single-vscale=2
 ; vslidedown reads zero at and past VLMAX, which is 4 here; the offset is
 ; all 64 bits of the register
 define i64 @test(ptr %src, i64 %x) {
