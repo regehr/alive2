@@ -192,6 +192,73 @@ expr Pointer::isLogical() const {
   return hasLogicalBit() ? p.sign() == 0 : true;
 }
 
+expr Pointer::isPaddingZero(bool logical) const {
+  if (!hasLogicalBit())
+    return true;
+  unsigned pad = logical ? padding_logical() : padding_physical();
+  if (!pad)
+    return true;
+  return p.extract(totalBits() - 2, totalBits() - 1 - pad) == 0;
+}
+
+// Check if the local bit of a pointer is always zero because the pointer is
+// loaded from memory that can't have pointers to local blocks.
+// Looks through ites, which are used to merge memories & aliasing blocks.
+bool Pointer::isNeverLocal(const Memory &m, const expr &local_bit) {
+  // bit to extract from the values of the array, or -1u if e isn't an array
+  vector<pair<expr, unsigned>> todo = { { local_bit, -1u } };
+  unsigned budget = 32;
+
+  do {
+    if (budget-- == 0)
+      return false;
+
+    auto [e, bit] = std::move(todo.back());
+    todo.pop_back();
+    bool is_array = bit != -1u;
+
+    if (e.isZero())
+      continue;
+
+    switch (Memory::isInitialMemBlock(e, true)) {
+    case 0:  break;
+    case 1:  continue;
+    case 2:
+      // If no local escaped, pointers written to memory by a callee can't
+      // alias with a local pointer.
+      if (m.hasEscapedLocals())
+        return false;
+      continue;
+    default: UNREACHABLE();
+    }
+
+    expr a, b, c;
+    unsigned high, low;
+    if (e.isIf(c, a, b)) {
+      todo.emplace_back(std::move(a), bit);
+      todo.emplace_back(std::move(b), bit);
+    } else if (is_array) {
+      if (!e.isStore(a, b, c))
+        return false;
+      todo.emplace_back(std::move(a), bit);
+      todo.emplace_back(c.extract(bit, bit), -1u);
+    } else if (e.isExtract(a, high, low)) {
+      if (a.isIf(c, a, b)) {
+        todo.emplace_back(a.extract(high, low), -1u);
+        todo.emplace_back(b.extract(high, low), -1u);
+      } else if (a.isLoad(b, c)) {
+        todo.emplace_back(std::move(b), low);
+      } else {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  } while (!todo.empty());
+
+  return true;
+}
+
 expr Pointer::isLocal(bool simplify) const {
   if (simplify || !hasLocalBit()) {
     if (m.numLocals() == 0)
@@ -203,19 +270,8 @@ expr Pointer::isLocal(bool simplify) const {
   auto bit = bits_for_bid - 1 + bits_for_offset + bits_for_ptrattrs;
   expr local = p.extract(bit, bit);
 
-  if (simplify) {
-    switch (m.isInitialMemBlock(local, true)) {
-      case 0:  break;
-      case 1:  return false;
-      case 2:
-        // If no local escaped, pointers written to memory by a callee can't
-        // alias with a local pointer.
-        if (!m.hasEscapedLocals())
-          return false;
-        break;
-      default: UNREACHABLE();
-    }
-  }
+  if (simplify && isNeverLocal(m, local))
+    return false;
 
   return local == 1;
 }
@@ -775,6 +831,12 @@ expr Pointer::getAllocType() const {
                    expr::mkUInt(0, 3));
 }
 
+expr Pointer::getAllocFamily() const {
+  // The family of non-local blocks can't change
+  return getValue("blk_family", m.local_blk_family, {},
+                  expr::mkUInt(0, bits_alloc_family));
+}
+
 expr Pointer::isStackAllocated(bool simplify) const {
   // 1) if a stack object is returned by a callee it's UB
   // 2) if a stack object is given as argument by the caller, we can upgrade it
@@ -793,6 +855,12 @@ expr Pointer::isGrowableAlloc() const {
   return getAllocType() == GROWABLE;
 }
 
+// The alloc-family is observable by the function that frees the block
+static expr same_alloc_type(const Pointer &p1, const Pointer &p2) {
+  return p1.getAllocType() == p2.getAllocType() &&
+         p1.getAllocFamily() == p2.getAllocFamily();
+}
+
 static expr at_least_same_offseting(const Pointer &p1, const Pointer &p2,
                                     bool any_stack) {
   expr size  = p1.blockSizeOffsetT();
@@ -801,7 +869,7 @@ static expr at_least_same_offseting(const Pointer &p1, const Pointer &p2,
   expr off2  = p2.getOffsetSizet();
   return
     expr::mkIf(p1.isHeapAllocated(),
-               p1.getAllocType() == p2.getAllocType() &&
+               same_alloc_type(p1, p2) &&
                  off == off2 && size == size2,
 
                any_stack
@@ -824,7 +892,7 @@ expr Pointer::refined(const Pointer &other) const {
 
   // This refers to a block that was malloc'ed within the function
   expr local = d2 && p2l.isLocal(false);
-  local &= p1l.getAllocType() == p2l.getAllocType();
+  local &= same_alloc_type(p1l, p2l);
   if (is_asm) {
     local &= at_least_same_offseting(p1l, p2l, true);
   } else {
@@ -896,6 +964,18 @@ expr Pointer::fninputRefined(const Pointer &other, set<expr> &undef,
                  getAddress() == other.getAddress(),
                  expr::mkIf(d1 && p1l.isLocal(), local, nonlocal)));
   return expr::mkIf(is_byval, byval, ptr);
+}
+
+expr Pointer::localCopyRefined(const Pointer &other, set<expr> &undef,
+                               const expr &reads) const {
+  if (!isLocal().isTrue() || other.isLocal().isTrue())
+    return false;
+
+  expr align = expr::mkUInt(1, 64) << blockAlignment().zextOrTrunc(64);
+  return getOffset() == 0 &&
+         Pointer(other).isAligned(align) &&
+         reads.implies(m.bytesRefined(*this, other.m, other,
+                                      blockSize().zextOrTrunc(64), undef));
 }
 
 expr Pointer::isWritable() const {

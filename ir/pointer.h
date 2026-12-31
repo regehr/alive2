@@ -35,6 +35,8 @@ class Pointer {
                       const smt::FunctionExpr &nonlocal_fn,
                       const smt::expr &ret_type, bool src_name = false) const;
 
+  static bool isNeverLocal(const Memory &m, const smt::expr &local_bit);
+
 public:
   Pointer(const Memory &m, const smt::expr &bid, const smt::expr &offset,
           const smt::expr &attr);
@@ -67,6 +69,7 @@ public:
   static bool hasLocalBit();
 
   smt::expr isLogical() const;
+  smt::expr isPaddingZero(bool logical) const;
 
   smt::expr isLocal(bool simplify = true) const;
   smt::expr isConstGlobal() const;
@@ -148,6 +151,10 @@ public:
     NUM_ALLOC_TYPES
   };
   smt::expr getAllocType() const;
+
+  static constexpr unsigned bits_alloc_family = 8;
+  // Id of the alloc-family of a heap block; 0 if none. See State::getAllocFamily
+  smt::expr getAllocFamily() const;
   smt::expr isStackAllocated(bool simplify = true) const;
   smt::expr isHeapAllocated() const;
   smt::expr isGrowableAlloc() const;
@@ -163,6 +170,10 @@ public:
   smt::expr fninputRefined(const Pointer &other, std::set<smt::expr> &undef,
                            const smt::expr &byval_bytes,
                            const smt::expr &byval_read) const;
+  // Whether 'other' can replace this pointer to a local block, when it's only
+  // used to read the block.
+  smt::expr localCopyRefined(const Pointer &other, std::set<smt::expr> &undef,
+                             const smt::expr &reads) const;
 
   const Memory& getMemory() const { return m; }
 
