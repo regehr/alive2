@@ -946,13 +946,10 @@ expr State::FnCallInput::refines(const FnCallInput &rhs) const {
       (fncall_ranges != rhs.fncall_ranges || is_neq(m <=> rhs.m)))
     return false;
 
-  // we can remove attributes, but not add new ones
-  if (noret && !rhs.noret)
-    return false;
-  if (willret && !rhs.willret)
-    return false;
-
   AndExpr eq;
+  // we can remove attributes, but not add new ones
+  eq.add(noret.implies(rhs.noret));
+  eq.add(willret.implies(rhs.willret));
   eq.add(memaccess.refinedBy(rhs.memaccess));
   for (unsigned i = 0, e = args_nonptr.size(); i != e; ++i) {
     eq.add(args_nonptr[i].implies(rhs.args_nonptr[i]));
@@ -969,20 +966,17 @@ expr State::FnCallInput::refinedBy(
   const vector<StateValue> &args_nonptr2,
   const vector<PtrInput> &args_ptr2,
   const ValueAnalysis::FnCallRanges &fncall_ranges2,
-  const Memory &m2, const SMTMemoryAccess &memaccess2, bool noret2,
-  bool willret2) const {
+  const Memory &m2, const SMTMemoryAccess &memaccess2, const expr &noret2,
+  const expr &willret2) const {
 
   // Use the attributes of src's call, as they are at least as strong as tgt's
   if (!fncall_ranges.overlaps(callee, memaccess, fncall_ranges2))
     return false;
 
-  // we can remove attributes, but not add new ones
-  if (noret2 && !noret)
-    return false;
-  if (willret2 && !willret)
-    return false;
-
   AndExpr refines;
+  // we can remove attributes, but not add new ones
+  refines.add(noret2.implies(noret));
+  refines.add(willret2.implies(willret));
   refines.add(memaccess.refinedBy(memaccess2));
 
   assert(args_nonptr.size() == args_nonptr2.size());
@@ -1005,6 +999,17 @@ expr State::FnCallInput::refinedBy(
     expr eq_val = Pointer(m, ptr1.val.value)
                     .fninputRefined(Pointer(m2, ptr2.val.value),
                                     undef_vars, ptr2.byval, byval_read);
+
+    // If the callee can't write to memory nor capture the pointer, it can't
+    // distinguish between a local copy and the original data.
+    expr is_copy = !memaccess.canWriteSomething() && ptr1.nocapture &&
+                   ptr2.byval == 0;
+    if (!eq_val.isTrue() && !is_copy.isFalse())
+      eq_val |= is_copy &&
+                Pointer(m, ptr1.val.value)
+                  .localCopyRefined(Pointer(m2, ptr2.val.value), undef_vars,
+                                    byval_read);
+
     refines.add(ptr1.val.non_poison.implies(ptr2.val.non_poison &&
                                             eq_val &&
                                             ptr1.implies_attrs(ptr2)));
@@ -1097,8 +1102,8 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
                  const Type *ret_arg_ty, vector<StateValue> &&ret_args,
                  const FnAttrs &attrs, unsigned indirect_call_hash,
                  const Instr &instr, const TailCallInfo &tci) {
-  bool noret   = attrs.has(FnAttrs::NoReturn);
-  bool willret = attrs.has(FnAttrs::WillReturn);
+  expr noret   = attrs.has(FnAttrs::NoReturn);
+  expr willret = attrs.has(FnAttrs::WillReturn);
   bool noundef = attrs.has(FnAttrs::NoUndef);
   bool noalias = attrs.has(FnAttrs::NoAlias);
   bool is_indirect = name.starts_with("#indirect_call");
@@ -1109,7 +1114,7 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
     fn_ptr_bid = inputs[0].value;
   }
 
-  assert(!noret || !willret);
+  assert(!noret.isTrue() || !willret.isTrue());
 
   bool all_valid
     = ranges::all_of(inputs, [](auto &v) { return v.isValid(); }) &&
@@ -1141,6 +1146,10 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
         continue;
 
       decl_access.add(decl.attrs.mem, cmp);
+      if (decl.attrs.has(FnAttrs::NoReturn))
+        noret |= cmp;
+      if (decl.attrs.has(FnAttrs::WillReturn))
+        willret |= cmp;
 
       for (auto &ptr : ptr_inputs) {
         // variadic arguments don't have attributes in the declaration
@@ -1283,9 +1292,10 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
 
       I->second
         = { std::move(output), expr::mkFreshVar((name + "#ub").c_str(), false),
-            (noret || willret)
-              ? expr(noret)
-              : expr::mkFreshVar((name + "#noreturn").c_str(), false),
+            (noret || willret).isTrue()
+              ? noret
+              : noret || (!willret &&
+                          expr::mkFreshVar((name + "#noreturn").c_str(),false)),
             memory.mkCallState(name, attrs.has(FnAttrs::NoFree),
                                I->first.args_ptr.size(), memaccess),
             std::move(ret_data) };
@@ -1537,6 +1547,15 @@ bool State::isGVUsed(unsigned bid) const {
   return used_glbvars->count(bid);
 }
 
+unsigned State::getAllocFamily(const string &name) {
+  if (name.empty())
+    return 0;
+  unsigned id = alloc_families.try_emplace(name, alloc_families.size() + 1)
+                  .first->second;
+  ENSURE(id < (1u << Pointer::bits_alloc_family));
+  return id;
+}
+
 void State::syncSEdataWithSrc(State &src) {
   assert(glbvar_bids.empty());
   assert(src.isSource() && !isSource());
@@ -1544,6 +1563,7 @@ void State::syncSEdataWithSrc(State &src) {
   for (auto &[gv_name, data] : glbvar_bids) {
     data.second = false;
   }
+  alloc_families = src.alloc_families;
   fn_call_data = std::move(src.fn_call_data);
   memory.syncWithSrc(src.returnMemory());
 

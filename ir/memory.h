@@ -192,6 +192,7 @@ class Memory {
   smt::FunctionExpr local_blk_size;
   smt::FunctionExpr local_blk_align;
   smt::FunctionExpr local_blk_kind;
+  smt::FunctionExpr local_blk_family;
 
   smt::FunctionExpr non_local_blk_size;
   smt::FunctionExpr non_local_blk_align;
@@ -224,6 +225,7 @@ class Memory {
   smt::expr isBlockAlive(const smt::expr &bid, bool local) const;
 
   void mkNonlocalValAxioms(const smt::expr &block) const;
+  void mkInitialMemAxioms(const smt::expr &block) const;
 
   bool mayalias(const Pointer &p, bool local, unsigned bid,
                 const smt::expr &offset, const smt::expr &bytes, uint64_t align,
@@ -325,6 +327,7 @@ public:
   struct FnRetData {
     smt::expr size;
     smt::expr align;
+    smt::expr family;
     smt::expr var;
 
     static FnRetData mkIf(const smt::expr &cond, const FnRetData &a,
@@ -351,7 +354,7 @@ public:
       BlockKind blockKind, const smt::expr &precond = true,
       const smt::expr &nonnull = false,
       std::optional<unsigned> bid = std::nullopt, unsigned *bid_out = nullptr,
-      bool is_function = false);
+      bool is_function = false, unsigned family = 0);
 
   // Start lifetime of a local block.
   void startLifetime(const StateValue &ptr);

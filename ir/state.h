@@ -177,6 +177,9 @@ private:
   // Global variables' memory block ids & Memory::alloc has been called?
   std::unordered_map<std::string, std::pair<unsigned, bool>> glbvar_bids;
 
+  // name -> id, shared between src & tgt
+  std::unordered_map<std::string, unsigned> alloc_families;
+
   // Cache for isGVUsed(): bids of the used global variables
   mutable std::optional<std::unordered_set<unsigned>> used_glbvars;
 
@@ -214,7 +217,7 @@ private:
     ValueAnalysis::FnCallRanges fncall_ranges;
     Memory m;
     SMTMemoryAccess memaccess;
-    bool noret, willret;
+    smt::expr noret, willret;
 
     smt::expr refines(const FnCallInput &rhs) const;
     smt::expr refinedBy(State &s, const std::string &callee,
@@ -222,7 +225,8 @@ private:
                         const std::vector<PtrInput> &args_ptr,
                         const ValueAnalysis::FnCallRanges &fncall_ranges,
                         const Memory &m, const SMTMemoryAccess &memaccess,
-                        bool noret, bool willret) const;
+                        const smt::expr &noret,
+                        const smt::expr &willret) const;
 
     auto operator<=>(const FnCallInput &rhs) const = default;
   };
@@ -360,6 +364,9 @@ public:
 
   smt::expr sinkDomain(bool include_ub) const;
   Memory& returnMemory();
+
+  // Returns a unique, non-zero id per alloc-family; 0 if there's no family
+  unsigned getAllocFamily(const std::string &name);
 
   ValTy returnVal() {
     return { returnValCached(), return_domain(), function_domain(),

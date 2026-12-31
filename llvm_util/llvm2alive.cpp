@@ -5,6 +5,7 @@
 #include "ir/x86_intrinsics.h"
 #include "llvm_util/known_fns.h"
 #include "llvm_util/utils.h"
+#include "util/config.h"
 #include "util/sort.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/MemoryBuiltins.h"
@@ -21,6 +22,7 @@
 #include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/Support/ModRef.h"
+#include "llvm/TargetParser/Triple.h"
 #include <algorithm>
 #include <sstream>
 #include <unordered_map>
@@ -421,9 +423,6 @@ public:
         return make_unique<Assume>(*args.at(0), Assume::AndNonPoison);
       }
 
-      if (fn_decl->isVarArg())
-        vararg_idx = fn_decl->arg_size();
-
       // it's UB if there's a mismatch in the number of function arguments
       if (( fn_decl->isVarArg() && i.arg_size() < fn_decl->arg_size()) ||
           (!fn_decl->isVarArg() && i.arg_size() != fn_decl->arg_size())) {
@@ -437,9 +436,12 @@ public:
 
       if (!register_fn_decl(fn_decl, &args))
         return error(i);
-    } else if (i.getFunctionType()->isVarArg()) {
-      vararg_idx = i.getFunctionType()->getNumParams();
     }
+
+    // Use the type of the call rather than that of the callee. If these don't
+    // match, the call is UB.
+    if (i.getFunctionType()->isVarArg())
+      vararg_idx = i.getFunctionType()->getNumParams();
 
     FnAttrs attrs;
     vector<ParamAttrs> param_attrs;
@@ -509,6 +511,10 @@ public:
       call->addArg(*arg, std::move(pattr));
     }
 
+    // The call may be replaced with one to a vector variant of the function.
+    // We don't know the relationship between the two functions.
+    approx |= i.hasFnAttr("vector-function-abi-variant");
+
     call->setApproximated(approx);
     call->setTailCallSite(parse_fn_tailcall(i));
 
@@ -535,6 +541,8 @@ public:
     if (!ptr || !val || !bytes)
       return error(i);
 
+    handleIntrinsicArgAttrs(i, {&ptr, &val, &bytes});
+
     return make_unique<Memset>(*ptr, *val, *bytes,
                                i.getDestAlign().valueOrOne().value(),
                                parse_fn_tailcall(i));
@@ -547,6 +555,8 @@ public:
     // TODO: add isvolatile
     if (!dst || !src || !bytes)
       return error(i);
+
+    handleIntrinsicArgAttrs(i, {&dst, &src, &bytes});
 
     return make_unique<Memcpy>(*dst, *src, *bytes,
                                i.getDestAlign().valueOrOne().value(),
@@ -682,15 +692,8 @@ public:
 
           for (unsigned i = 0; i < opvty->getElementCount().getKnownMinValue();
                ++i) {
-            llvm::Constant *constofs = nullptr;
-            if (auto cdv = dyn_cast<llvm::ConstantDataVector>(I.getOperand())) {
-              constofs = cdv->getElementAsConstant(i);
-            } else if (auto cv = dyn_cast<llvm::ConstantAggregateZero>(
-                I.getOperand())) {
-              constofs = cv->getSequentialElement();
-            } else {
-              assert(false);
-            }
+            auto *constofs
+              = cast<llvm::Constant>(I.getOperand())->getAggregateElement(i);
             offsets.push_back(llvm::ConstantInt::get(ofs_ty,
                 (uint64_t)gep_struct_ofs(structTy, constofs)));
           }
@@ -706,7 +709,8 @@ public:
       }
 
       auto stride = I.getSequentialElementStride(DL());
-      gep->addIdx(stride.getKnownMinValue(), *op, stride.isScalable());
+      gep->addIdx(stride.getKnownMinValue(), *op,
+                  stride.isScalable() ? get_scalable_type() : nullptr);
     }
     return gep;
   }
@@ -1291,7 +1295,7 @@ public:
       auto ty = llvm_type2alive(i.getType());
       if (!ty)
         return error(i);
-      auto vscale = make_unique<VScaleConst>(*ty);
+      auto vscale = make_unique<VScaleConst>(*ty, *get_scalable_type());
       auto *val = vscale.get();
       alive_fn->addConstant(std::move(vscale));
       ret = make_unique<UnaryOp>(*ty, value_name(i), *val, UnaryOp::Copy);
@@ -1973,7 +1977,8 @@ public:
     };
   }
 
-  static void handleFnAttrs(const llvm::AttributeSet &aset, FnAttrs &attrs) {
+  static void handleFnAttrs(const llvm::AttributeSet &aset, FnAttrs &attrs,
+                            const llvm::Type *ret_ty) {
     for (const llvm::Attribute &llvmattr : aset) {
       if (llvmattr.isStringAttribute()) {
         auto str = llvmattr.getKindAsString();
@@ -1993,6 +1998,10 @@ public:
         break;
 
       case llvm::Attribute::AllocSize: {
+        // TODO: support functions that return a pointer within an aggregate,
+        // e.g., __size_returning_new
+        if (!ret_ty->isPointerTy())
+          break;
         attrs.set(FnAttrs::AllocSize);
         auto args = llvmattr.getAllocSizeArgs();
         attrs.allocsize_0 = args.first;
@@ -2036,6 +2045,11 @@ public:
         attrs.set(FnAttrs::NullPointerIsValid);
         break;
 
+      case llvm::Attribute::VScaleRange:
+        attrs.vscaleMin = llvmattr.getVScaleRangeMin();
+        attrs.vscaleMax = llvmattr.getVScaleRangeMax().value_or(0);
+        break;
+
       default:
         break;
       }
@@ -2071,7 +2085,7 @@ public:
     auto ret = llvm::AttributeList::ReturnIndex;
     auto fnidx = llvm::AttributeList::FunctionIndex;
     handleRetAttrs(attrs_fndef.getAttributes(ret), attrs);
-    handleFnAttrs(attrs_fndef.getAttributes(fnidx), attrs);
+    handleFnAttrs(attrs_fndef.getAttributes(fnidx), attrs, fn->getReturnType());
     attrs.mem.setFullAccess();
     attrs.mem &= handleMemAttrs(fn->getMemoryEffects());
     attrs.inferImpliedAttributes();
@@ -2087,7 +2101,7 @@ public:
     auto ret = llvm::AttributeList::ReturnIndex;
     auto fnidx = llvm::AttributeList::FunctionIndex;
     handleRetAttrs(attrs_callsite.getAttributes(ret), attrs);
-    handleFnAttrs(attrs_callsite.getAttributes(fnidx), attrs);
+    handleFnAttrs(attrs_callsite.getAttributes(fnidx), attrs, i.getType());
     attrs.mem &= handleMemAttrs(i.getMemoryEffects());
     attrs.inferImpliedAttributes();
   }
@@ -2120,6 +2134,38 @@ public:
   }
 
 
+  // <vscale x 1 x i1>, for the instructions that need to know vscale
+  VectorType* get_scalable_type() const {
+    auto *i1 = llvm::Type::getInt1Ty(f.getContext());
+    return static_cast<VectorType*>(
+      llvm_type2alive(llvm::ScalableVectorType::get(i1, 1)));
+  }
+
+  bool dependsOnVScale() const {
+    if (f.getReturnType()->isScalableTy() ||
+        ranges::any_of(f.args(),
+                       [](auto &a) { return a.getType()->isScalableTy(); }))
+      return true;
+
+    for (auto &bb : f) {
+      for (auto &i : bb) {
+        if (i.getType()->isScalableTy() ||
+            ranges::any_of(i.operand_values(), [](auto *op) {
+              return op->getType()->isScalableTy(); }))
+          return true;
+
+        if (auto *gep = dyn_cast<llvm::GetElementPtrInst>(&i))
+          if (gep->getSourceElementType()->isScalableTy())
+            return true;
+
+        if (auto *call = dyn_cast<llvm::IntrinsicInst>(&i))
+          if (call->getIntrinsicID() == llvm::Intrinsic::vscale)
+            return true;
+      }
+    }
+    return false;
+  }
+
   optional<Function> run() {
     hit_limits = false;
     constexpr_idx = 0;
@@ -2128,6 +2174,12 @@ public:
     metadata_idx = 0;
     range_idx = 0;
 
+    if (DL().getPointerSizeInBits() > 64) {
+      *out << "ERROR: Unsupported pointer size: " << DL().getPointerSizeInBits()
+           << " bits\n";
+      return {};
+    }
+
     // don't even bother if number of BBs or instructions is huge..
     if (distance(f.begin(), f.end()) > 5000 ||
         f.getInstructionCount() > 10000) {
@@ -2135,13 +2187,34 @@ public:
       return {};
     }
 
+    // The vscales to check may be limited through the command line
+    if (auto attr = f.getFnAttribute(llvm::Attribute::VScaleRange);
+        attr.isValid() && dependsOnVScale()) {
+      auto max = attr.getVScaleRangeMax();
+      if ((config::max_vscale &&
+           config::max_vscale < attr.getVScaleRangeMin()) ||
+          (max && config::min_vscale > *max)) {
+        *out << "ERROR: Unsupported vscale_range: doesn't include vscale="
+             << config::min_vscale;
+        if (config::min_vscale != config::max_vscale)
+          *out << ".." << config::max_vscale;
+        *out << '\n';
+        return {};
+      }
+    }
+
     auto type = llvm_type2alive(f.getReturnType());
     if (!type)
       return {};
 
+    // LangRef: the set of extra NaN payloads is empty on x86 and ARM
+    auto &triple = f.getParent()->getTargetTriple();
+    bool has_target_nans = !triple.isX86() && !triple.isARM() &&
+                           !triple.isThumb() && !triple.isAArch64();
+
     Function Fn(*type, f.getName().str(), 8 * DL().getPointerSize(),
                 DL().getIndexSizeInBits(0), DL().isLittleEndian(),
-                f.isVarArg());
+                f.isVarArg(), has_target_nans);
     reset_state(Fn);
 
     alive_fn = &Fn;
@@ -2195,7 +2268,7 @@ public:
     const auto &ridx = llvm::AttributeList::ReturnIndex;
     const auto &fnidx = llvm::AttributeList::FunctionIndex;
     handleRetAttrs(attrlist.getAttributes(ridx), attrs);
-    handleFnAttrs(attrlist.getAttributes(fnidx), attrs);
+    handleFnAttrs(attrlist.getAttributes(fnidx), attrs, f.getReturnType());
     attrs.mem = handleMemAttrs(f.getMemoryEffects());
     attrs.inferImpliedAttributes();
 
@@ -2324,6 +2397,11 @@ public:
         // ok
       } else if (auto *tgt_gv = getGlobalVariable(name)) {
         if (!get_operand(tgt_gv))
+          return {};
+      } else if (auto *tgt_fn = f.getParent()->getFunction(name)) {
+        // registers the declaration as well: its attributes are needed for
+        // indirect calls
+        if (!get_operand(tgt_fn))
           return {};
       } else {
         // import from src
