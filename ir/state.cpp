@@ -31,12 +31,21 @@ expr InaccessibleLogs::read(LogKind kind, vector<expr> &&op,
   return expr::mkUF("#log_read_" + to_string((size_t)kind), op, type);
 }
 
-// The function is uninterpreted, so two logs are equal in all models only if
-// they have the same writes in the same order.
 void InaccessibleLogs::write(LogKind kind, vector<expr> &&op) {
   auto &log = logs[(size_t)kind];
   op.emplace_back(log);
   log = expr::mkUF("#log_write_" + to_string((size_t)kind), op, log);
+}
+
+expr InaccessibleLogs::readWrite(LogKind kind, vector<expr> &&op,
+                                 const expr &type) {
+  auto &log = logs[(size_t)kind];
+  auto suffix = to_string((size_t)kind);
+  op.emplace_back(log);
+  // both the result and the new log are functions of the old log
+  expr ret = expr::mkUF("#log_rw_val_" + suffix, op, type);
+  log = expr::mkUF("#log_rw_" + suffix, op, log);
+  return ret;
 }
 
 expr InaccessibleLogs::operator==(const InaccessibleLogs &rhs) const {

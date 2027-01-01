@@ -37,9 +37,18 @@ struct InaccessibleLogs {
   std::array<smt::expr, (size_t)LogKind::NumLogs> logs;
 
   InaccessibleLogs();
+
+  // Read from/write to a log. The operands can't be poison, and the caller must
+  // quantify the undef/non-deterministic variables they use.
+  // Reads with the same operands and no write in between return the same value.
+  // readWrite is ordered like a write, and it's distinct from a write followed
+  // by a read. The type only affects the returned value, not the log.
   smt::expr read(LogKind kind, std::vector<smt::expr> &&op,
                  const smt::expr &type) const;
   void write(LogKind kind, std::vector<smt::expr> &&op);
+  smt::expr readWrite(LogKind kind, std::vector<smt::expr> &&op,
+                      const smt::expr &type);
+
   smt::expr operator==(const InaccessibleLogs &rhs) const;
   static InaccessibleLogs mkIf(const smt::expr &cond,
                                const InaccessibleLogs &then,
@@ -350,17 +359,7 @@ public:
 
   auto& getVarArgsData() { return var_args_data.data; }
 
-  // Read from/write to a log. The operands can't be poison, and the caller must
-  // quantify the undef/non-deterministic variables they use.
-  // Reads with the same operands and no write in between return the same value.
-  // An operation that does both must write first and then read its result.
-  smt::expr readLog(LogKind kind, std::vector<smt::expr> &&op,
-                    const smt::expr &type) const {
-    return logs.read(kind, std::move(op), type);
-  }
-  void writeLog(LogKind kind, std::vector<smt::expr> &&op) {
-    logs.write(kind, std::move(op));
-  }
+  auto& getLogs() { return logs; }
   InaccessibleLogs exitLogs() const;
 
   void doesApproximation(std::string &&name, std::optional<smt::expr> e = {},
