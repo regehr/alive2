@@ -2567,13 +2567,27 @@ void Memory::memset_pattern(const expr &ptr0, const expr &pattern0,
   expr length = bytesize.umin(expr::mkUInt(pattern_length, bytesize));
   state->addUB(pattern.isDereferenceable(length, 1, false));
 
+  uint64_t n;
+  bool const_size = bytesize.isUInt(n);
+
   set<expr> undef_vars;
-  auto bytes = load(pattern, pattern_length, undef_vars, 1, little_endian);
+  vector<TypedByte> bytes;
+  if (const_size && n >= pattern_length) {
+    bytes = load(pattern, pattern_length, undef_vars, 1, little_endian);
+  } else {
+    // The pattern's block may be smaller than pattern_length, as only the first
+    // bytesize bytes have to be dereferenceable. Load each byte separately, as
+    // a wide load ignores the blocks that are too small for it.
+    // The bytes past bytesize are garbage, but they are never stored.
+    for (unsigned i = 0; i + bytesz <= pattern_length; i += bytesz) {
+      auto byte = load(pattern + i, bytesz, undef_vars, 1, little_endian);
+      bytes.emplace_back(std::move(byte[0]));
+    }
+  }
 
   vector<pair<unsigned, expr>> to_store;
   unsigned type = DATA_NONE;
-  uint64_t n;
-  if (bytesize.isUInt(n) && (n / bytesz) <= 4 && n <= pattern_length) {
+  if (const_size && (n / bytesz) <= 4 && n <= pattern_length) {
     for (unsigned i = 0; i < n; i += bytesz) {
       auto &byte = bytes[i/bytesz];
       to_store.emplace_back(i, std::move(byte.byte)());

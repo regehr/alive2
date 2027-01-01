@@ -4725,7 +4725,10 @@ MemsetPattern::MemsetPattern(Value &ptr, Value &pattern, Value &bytes,
     pattern_length(pattern_length), tci(tci) {}
 
 uint64_t MemsetPattern::getMaxAccessSize() const {
-  return getIntOr(*bytes, UINT64_MAX);
+  // Offsets must be wide enough to index the whole pattern, even if only a
+  // prefix of it is used.
+  auto sz = getIntOr(*bytes, UINT64_MAX);
+  return sz == 0 ? 0 : max(sz, (uint64_t)pattern_length);
 }
 
 MemInstr::ByteAccessInfo MemsetPattern::getByteAccessInfo() const {
