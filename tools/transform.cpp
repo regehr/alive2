@@ -788,6 +788,18 @@ check_refinement(Errors &errs, const Transform &t, State &src_state,
 
   auto [poison_cnstr, value_cnstr] = type.refines(src_state, tgt_state, a, b);
   expr dom = retdom_a && retdom_b;
+
+  // used to check the logs below
+  expr logs_dom, logs_refined;
+  if (!var) {
+    expr logs_eq = src_state.exitLogs() == tgt_state.exitLogs();
+    if (!logs_eq.isTrue()) {
+      logs_dom     = fndom_a && !tgt_state.sinkDomain(true);
+      logs_refined = fndom_b && retdom_a == retdom_b && logs_eq &&
+                     retdom_a.implies(poison_cnstr && value_cnstr);
+    }
+  }
+
   if (check_each_var)
     dom &= fndom_a && fndom_b;
   fndom_a = expr();
@@ -845,6 +857,16 @@ check_refinement(Errors &errs, const Transform &t, State &src_state,
   CHECK(dom && !(memory_cnstr0.isTrue() ? memory_cnstr0
                                         : value_cnstr && memory_cnstr0),
         "memory", print_ptr_load, "Mismatch in memory");
+
+  // 7. Check logs of inaccessible memory, including when execution stops without
+  // returning. Each of the checks above may pick a different value for src's
+  // non-determinism. Since logs can expose these values, repeat the checks to
+  // ensure that there's a single choice that satisfies all of them.
+  if (logs_dom.isValid()) {
+    CHECK(logs_dom && !(logs_refined && retdom_a.implies(memory_cnstr0)),
+          "logs", [](ostream&, const Model&){},
+          "Mismatch in inaccessible memory");
+  }
 
 #undef CHECK
 }

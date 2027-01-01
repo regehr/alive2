@@ -25,6 +25,28 @@ class JumpInstr;
 class BasicBlock;
 class Function;
 
+// Logs of operations on memory that the program can't access. Logs are
+// independent of each other.
+// Within a log, writes are totally ordered. Reads don't change the log, but their
+// result depends on the writes done before. Hence reads can be reordered with
+// each other, but not with writes.
+enum class LogKind { Default, NumLogs };
+
+struct InaccessibleLogs {
+  // Each log is an opaque value that represents a sequence of writes.
+  std::array<smt::expr, (size_t)LogKind::NumLogs> logs;
+
+  InaccessibleLogs();
+  smt::expr read(LogKind kind, std::vector<smt::expr> &&op,
+                 const smt::expr &type) const;
+  void write(LogKind kind, std::vector<smt::expr> &&op);
+  smt::expr operator==(const InaccessibleLogs &rhs) const;
+  static InaccessibleLogs mkIf(const smt::expr &cond,
+                               const InaccessibleLogs &then,
+                               const InaccessibleLogs &els);
+  auto operator<=>(const InaccessibleLogs &rhs) const = default;
+};
+
 class SMTMemoryAccess {
   smt::expr val;
   SMTMemoryAccess(smt::expr &&val) : val(std::move(val)) {}
@@ -144,6 +166,7 @@ private:
     std::set<smt::expr> undef_vars;
     ValueAnalysis analysis;
     VarArgsData var_args;
+    smt::DisjointExpr<InaccessibleLogs> logs;
   };
 
   const Function &f;
@@ -251,6 +274,10 @@ private:
 
   VarArgsData var_args_data;
 
+  InaccessibleLogs logs;
+  // logs at function exit, including when execution stops without returning
+  smt::DisjointExpr<InaccessibleLogs> exit_logs;
+
   const StateValue& returnValCached();
 
 public:
@@ -322,6 +349,19 @@ public:
               const Instr &instr, const TailCallInfo &tci);
 
   auto& getVarArgsData() { return var_args_data.data; }
+
+  // Read from/write to a log. The operands can't be poison, and the caller must
+  // quantify the undef/non-deterministic variables they use.
+  // Reads with the same operands and no write in between return the same value.
+  // An operation that does both must write first and then read its result.
+  smt::expr readLog(LogKind kind, std::vector<smt::expr> &&op,
+                    const smt::expr &type) const {
+    return logs.read(kind, std::move(op), type);
+  }
+  void writeLog(LogKind kind, std::vector<smt::expr> &&op) {
+    logs.write(kind, std::move(op));
+  }
+  InaccessibleLogs exitLogs() const;
 
   void doesApproximation(std::string &&name, std::optional<smt::expr> e = {},
                          bool must_be_true = false);

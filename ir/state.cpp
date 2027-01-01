@@ -21,6 +21,42 @@ static void throw_oom_exception() {
 
 namespace IR {
 
+InaccessibleLogs::InaccessibleLogs() {
+  logs.fill(expr::mkUInt(0, 10));
+}
+
+expr InaccessibleLogs::read(LogKind kind, vector<expr> &&op,
+                            const expr &type) const {
+  op.emplace_back(logs[(size_t)kind]);
+  return expr::mkUF("#log_read_" + to_string((size_t)kind), op, type);
+}
+
+// The function is uninterpreted, so two logs are equal in all models only if
+// they have the same writes in the same order.
+void InaccessibleLogs::write(LogKind kind, vector<expr> &&op) {
+  auto &log = logs[(size_t)kind];
+  op.emplace_back(log);
+  log = expr::mkUF("#log_write_" + to_string((size_t)kind), op, log);
+}
+
+expr InaccessibleLogs::operator==(const InaccessibleLogs &rhs) const {
+  expr ret(true);
+  for (size_t i = 0; i < logs.size(); ++i) {
+    ret &= logs[i] == rhs.logs[i];
+  }
+  return ret;
+}
+
+InaccessibleLogs InaccessibleLogs::mkIf(const expr &cond,
+                                        const InaccessibleLogs &then,
+                                        const InaccessibleLogs &els) {
+  InaccessibleLogs ret;
+  for (size_t i = 0; i < ret.logs.size(); ++i) {
+    ret.logs[i] = expr::mkIf(cond, then.logs[i], els.logs[i]);
+  }
+  return ret;
+}
+
 SMTMemoryAccess::SMTMemoryAccess(const MemoryAccess &val)
   : val(expr::mkUInt(val.val, 2 * AccessType::NumTypes)) {}
 
@@ -789,6 +825,7 @@ bool State::startBB(const BasicBlock &bb) {
   DisjointExpr<Memory> in_memory;
   DisjointExpr<AndExpr> UB;
   DisjointExpr<VarArgsData> var_args_in;
+  DisjointExpr<InaccessibleLogs> logs_in;
   OrExpr path;
 
   domain.UB = AndExpr();
@@ -801,6 +838,7 @@ bool State::startBB(const BasicBlock &bb) {
 
     // This data is never used again, so clean it up to reduce mem consumption
     in_memory.add_disj(std::move(data.mem), p);
+    logs_in.add_disj(std::move(data.logs), p);
     var_args_in.add(std::move(data.var_args), std::move(p));
     domain.undef_vars.insert(data.undef_vars.begin(), data.undef_vars.end());
     data.undef_vars.clear();
@@ -820,6 +858,7 @@ bool State::startBB(const BasicBlock &bb) {
   domain.path   = std::move(path)();
   memory        = *std::move(in_memory)();
   var_args_data = *std::move(var_args_in)();
+  logs          = *std::move(logs_in)();
 
   if (src_state)
     copyUBFromBB(I->second);
@@ -840,6 +879,7 @@ void State::addJump(expr &&cond, const BasicBlock &dst0, bool always_jump) {
   }
 
   auto &data = predecessor_data[dst][current_bb];
+  data.logs.add(logs, cond);
   if (always_jump) {
     data.mem.add(std::move(memory), cond);
     data.analysis = std::move(analysis);
@@ -873,6 +913,8 @@ void State::addReturn(StateValue &&val) {
   get<0>(return_val).add(std::move(val), domain.path);
   get<0>(return_memory).add(std::move(memory), domain.path);
   auto dom = domain();
+  // use the full domain so it's disjoint from that of addNoReturn()
+  exit_logs.add(logs, dom);
   return_domain.add(expr(dom));
   function_domain.add(std::move(dom));
   return_undef_vars.insert(undef_vars.begin(), undef_vars.end());
@@ -930,6 +972,7 @@ void State::addNoReturn(const expr &cond) {
   domain.noreturn = !cond;
   get<0>(return_memory).add(memory.dup(), domain.path && cond);
   function_domain.add(domain() && cond);
+  exit_logs.add(logs, domain() && cond);
   return_undef_vars.insert(undef_vars.begin(), undef_vars.end());
   return_undef_vars.insert(domain.undef_vars.begin(), domain.undef_vars.end());
   if (cond.isTrue())
@@ -1387,6 +1430,10 @@ State::addFnCall(const string &name, vector<StateValue> &&inputs,
   analysis.ranges_fn_calls.inc(name, memaccess);
 
   return retval;
+}
+
+InaccessibleLogs State::exitLogs() const {
+  return exit_logs().value_or(InaccessibleLogs());
 }
 
 void State::doesApproximation(string &&name, optional<expr> e,
