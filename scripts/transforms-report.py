@@ -19,7 +19,8 @@ For each failing test the report shows Alive2's verdict, including its
 counterexample, and the LLVM IR involved: the function as it appears in the
 test file, and the source and target of the transformation that Alive2
 rejected.  Tests where opt crashed show the crash message instead, and the function
-opt was working on when it is known.
+opt was working on when it is known.  Each failure comes with a shell command
+that reproduces it, using the same builds of LLVM and Alive2.
 """
 
 import argparse
@@ -28,6 +29,7 @@ import datetime
 import html
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -56,6 +58,11 @@ RESULT_CODES = [
 PASS_NOTE = ("A pass does not mean that everything in the test was verified: "
              "it includes tests where Alive2 timed out, did not support the "
              "IR, or was not run because it does not support the pass.")
+
+# Explains the variables in the commands; shown above the failures.
+REPRO_NOTE = ("To run the commands that reproduce these failures, set "
+              "ALIVE_DIR to the Alive2 source directory and LLVM_DIR to the "
+              "llvm-project directory.")
 
 # lit codes for tests that were filtered out; these are left out of the report.
 NOT_RUN_CODES = {"EXCLUDED", "SKIPPED"}
@@ -98,6 +105,11 @@ def load_json(path):
         die(f"{path} is not valid JSON: {e}")
 
 
+def slug(text):
+    """Turn text into something that can be used as an HTML id."""
+    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-")
+
+
 def format_duration(seconds):
     seconds = int(round(seconds))
     h, rem = divmod(seconds, 3600)
@@ -131,10 +143,11 @@ class Failure:
         self.test_ir = None           # the function from the test file
         self.crash = None             # crash message from opt
         self.report_name = None
+        self.repro = None             # shell command that reproduces this
 
     @property
     def anchor(self):
-        return "t-" + re.sub(r"[^A-Za-z0-9]+", "-", self.name).strip("-")
+        return "t-" + slug(self.name)
 
 
 def failure_order(f):
@@ -288,6 +301,90 @@ def extract_function(text, name):
     return None
 
 
+def split_pipeline(cmd):
+    """Split a shell command at the pipes that aren't quoted, and collapse the
+    white space that isn't quoted."""
+    stages = [""]
+    for tok in re.findall(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|\|\||\||\s+|."""
+                          r"""[^\s'"\\|]*""", cmd):
+        if tok == "|":
+            stages.append("")
+        else:
+            stages[-1] += " " if tok.isspace() else tok
+    return [s.strip() for s in stages]
+
+
+def use_dir_variables(cmd, run):
+    """Replace the Alive2 and LLVM directories in a shell command with
+    $ALIVE_DIR and $LLVM_DIR, except in single quotes, where the shell
+    wouldn't expand them."""
+    dirs = {str(Path(__file__).resolve().parent.parent): "$ALIVE_DIR"}
+    if run.get("llvm_src"):
+        dirs[str(Path(run["llvm_src"]).parent)] = "$LLVM_DIR"
+    pat = re.compile(r"'[^']*'|(?<![\w./-])("
+                     + "|".join(re.escape(d) for d in
+                                sorted(dirs, key=len, reverse=True))
+                     + r")(?=/)")
+    return pat.sub(lambda m: dirs[m.group(1)] if m.group(1) else m.group(0),
+                   cmd)
+
+
+def repro_command(f, run):
+    """A shell command that reproduces a failure, or None if we can't tell.
+
+    lit stops at the first RUN line that fails, so that's the last one in its
+    output. We only need the part of its pipeline that ends with opt, or for
+    other failures, with the first command that failed."""
+    opt = next((a[len("-Dopt="):] for a in run.get("lit_command", [])
+                if a.startswith("-Dopt=")), None)
+    runs = re.findall(r"^# RUN: at line \d+\n(.+)", f.output, re.M)
+    if not opt or not runs or opt not in runs[-1]:
+        return None
+    cmd = runs[-1]
+
+    # transforms-run.py builds opt from the memory limiter, opt-alive.sh, its
+    # options, and the directory for the reports.
+    words = [w for w in shlex.split(opt)
+             if not w.startswith("-tv-report-dir=")]
+    if f.kind != KIND_MEMORY:
+        script = next((i for i, w in enumerate(words)
+                       if Path(w).name == "opt-alive.sh"), 0)
+        words = words[script:]
+    if f.kind == KIND_UNSOUND:
+        # Print the report instead of saving it, and check only the function
+        # that has the problem.
+        words.append("-tv-report-dir=")
+        if f.function:
+            words.append("-tv-func=" + f.function.strip('"'))
+
+    stages = split_pipeline(cmd)
+    suffix = ""
+    if f.kind != KIND_OTHER:
+        last = next((i for i, s in enumerate(stages) if opt in s), None)
+        if last is None:
+            return None
+        stages = stages[:last + 1]
+        stages[last] = re.sub(r"^not (--crash )?", "", stages[last])
+    else:
+        # lit knows where to find this LLVM tool, but the user's shell doesn't.
+        m = re.search(r"(\S+/)FileCheck\b", cmd)
+        if m:
+            stages = [re.sub(r"^not ", lambda _: m.group(1) + "not ", s)
+                      for s in stages]
+        # lit fails a test if any command in a pipeline fails, but the shell
+        # only looks at the last one, so stop at the one that failed.
+        ran = re.split(r"^# executed command: ",
+                       f.output[f.output.rindex("# RUN: at line"):],
+                       flags=re.M)[1:]
+        failed = next((i for i, r in enumerate(ran)
+                       if "\n# error: command failed" in r), None)
+        if len(ran) == len(stages) and failed is not None:
+            stages = stages[:failed + 1]
+            suffix = '; echo "exit status: $?"'
+    cmd = " | ".join(stages).replace(opt, shlex.join(words)) + suffix
+    return use_dir_variables(cmd, run)
+
+
 def analyze(test, run, results_dir):
     f = Failure(test, split_test_name(test["name"]))
 
@@ -328,6 +425,7 @@ def analyze(test, run, results_dir):
         if path:
             f.test_ir = extract_function(
                 path.read_text(errors="replace"), f.function)
+    f.repro = repro_command(f, run)
     return f
 
 
@@ -653,7 +751,7 @@ def make_markdown(r):
         L.append("")
 
     if r.failures:
-        L += ["## Failures", ""]
+        L += ["## Failures", "", REPRO_NOTE, ""]
         for f in r.failures:
             L += [f"### {f.name}", "", f"**{f.kind}**"
                   + (f": {f.error}" if f.error else "")
@@ -667,6 +765,8 @@ def make_markdown(r):
                 meta.append(f"report {md_code(f.report_name)}")
             if meta:
                 L += [", ".join(meta), ""]
+            if f.repro:
+                L += ["To reproduce:", ""] + fence(f.repro, "sh")
             if f.kind == KIND_UNSOUND:
                 if f.test_ir:
                     L += ["In the test file:", ""] + fence(f.test_ir, "llvm")
@@ -705,6 +805,7 @@ code { font-size: 0.9em; }
 pre { font-size: 0.85rem; line-height: 1.35; background: #f8f8f8;
       border: 1px solid #e3e3e3; border-radius: 4px; padding: 0.6rem 0.8rem;
       overflow-x: auto; max-height: 40rem; }
+pre.command { white-space: pre-wrap; overflow-wrap: anywhere; }
 .failure { border-top: 2px solid #ddd; margin-top: 2.5rem; }
 .failure h3 { font-family: ui-monospace, monospace; font-size: 1.05rem;
               word-break: break-all; }
@@ -716,11 +817,26 @@ pre { font-size: 0.85rem; line-height: 1.35; background: #f8f8f8;
 .error-line { color: #b00020; font-weight: 600; }
 details summary { cursor: pointer; color: #333; margin: 0.5rem 0; }
 a { color: #0645ad; }
+a.headerlink { color: #c60f0f; margin-left: 6px; padding: 0 4px;
+               text-decoration: none; opacity: 0; }
+:is(h2, h3):hover > a.headerlink, a.headerlink:focus { opacity: 1; }
+a.headerlink:hover { background: #ccc; color: white; }
+@media (hover: none) { a.headerlink { opacity: 1; } }
 """
 
 
 def esc(s):
     return html.escape(str(s))
+
+
+def heading(level, text, anchor=None):
+    """A heading followed by a link to itself that shows up when the mouse is
+    over the heading, like the ones in LLVM's documentation. The heading's id
+    is made from its text unless one is given."""
+    anchor = anchor or slug(text).lower()
+    return (f'<h{level} id="{anchor}">{esc(text)}<a class="headerlink" '
+            f'href="#{anchor}" title="Link to this heading" '
+            f'aria-label="Link to this heading">&para;</a></h{level}>')
 
 
 class AliveIRLexer(LlvmLexer):
@@ -784,7 +900,7 @@ def make_html(r):
           f"&middot; Alive2 {esc(format_commit(run.get('alive2_commit')))}"
           "</p>"]
 
-    H += ["<h2>Results</h2>", "<table>",
+    H += [heading(2, "Results"), "<table>",
           "<tr><th>Result</th><th>Description</th><th>Tests</th>"
           "<th>Share</th></tr>"]
     for code, descr, n in r.codes:
@@ -794,7 +910,7 @@ def make_html(r):
           "</td><td></td></tr>", "</table>", f"<p>{esc(PASS_NOTE)}</p>"]
 
     if r.failures:
-        H += ["<h2>Failures by kind</h2>", "<table>",
+        H += [heading(2, "Failures by kind"), "<table>",
               "<tr><th>Kind</th><th>Tests</th></tr>"]
         for k in KINDS:
             if r.kind_counts[k]:
@@ -808,7 +924,7 @@ def make_html(r):
             H.append("</table>")
 
     if r.unsupported:
-        H += ["<h2>Unsupported by opt</h2>",
+        H += [heading(2, "Unsupported by opt"),
               "<p>lit skipped these tests because something they need is missing.</p>",
               "<table>",
               "<tr><th>Reason</th><th>Count</th><th>Tests</th></tr>"]
@@ -823,10 +939,12 @@ def make_html(r):
             return ["<table>", "<tr><th>Feature</th><th>Reports</th></tr>",
                     *(f"<tr><td><code>{esc(f)}</code></td>{num_cell(n)}</tr>"
                       for f, n in features), "</table>"]
-        H += ["<h2>Unsupported by Alive2</h2>",
+        H += [heading(2, "Unsupported by Alive2"),
               f"<p>{esc(ALIVE2_UNSUPPORTED_NOTE)}</p>"]
         for category, n, features in r.alive2_unsupported:
-            H.append(f"<h3>{esc(category)} ({count_reports(n)})</h3>")
+            H.append(heading(3, f"{category} ({count_reports(n)})",
+                             "unsupported-by-alive2-"
+                             + slug(category).lower()))
             if category == APPROXIMATED:
                 H.append(f"<p>{esc(APPROXIMATED_NOTE)}</p>")
             H += table(features[:UNSUPPORTED_ROWS])
@@ -836,7 +954,7 @@ def make_html(r):
                       *table(rest), "</details>"]
 
     if len(r.groups) > 1:
-        H += ["<h2>Results by directory</h2>", "<table>",
+        H += [heading(2, "Results by directory"), "<table>",
               "<tr><th>Directory</th>"
               + "".join(f"<th>{esc(c)}</th>" for c in r.group_codes)
               + "</tr>"]
@@ -847,7 +965,7 @@ def make_html(r):
         H.append("</table>")
 
     if r.failures:
-        H += ["<h2>Failures</h2>", "<table>",
+        H += [heading(2, "Failures"), f"<p>{esc(REPRO_NOTE)}</p>", "<table>",
               "<tr><th>Test</th><th>Kind</th><th>Details</th></tr>"]
         for f in r.failures:
             H.append(f'<tr><td><a href="#{f.anchor}"><code>{esc(f.name)}'
@@ -856,8 +974,8 @@ def make_html(r):
         H.append("</table>")
 
         for f in r.failures:
-            H += [f'<section class="failure" id="{f.anchor}">',
-                  f"<h3>{esc(f.name)}</h3>",
+            H += ['<section class="failure">',
+                  heading(3, f.name, f.anchor),
                   f'<p><span class="kind {kind_class(f.kind)}">'
                   f"{esc(f.kind)}</span>"
                   + (f": {esc(f.error)}" if f.error else "")
@@ -872,6 +990,9 @@ def make_html(r):
                 meta.append(f"report <code>{esc(f.report_name)}</code>")
             if meta:
                 H.append(f'<p class="meta">{", ".join(meta)}</p>')
+            if f.repro:
+                H += ['<p class="label">To reproduce</p>',
+                      f'<pre class="command">{esc(f.repro)}</pre>']
 
             if f.kind == KIND_UNSOUND:
                 H += ['<p class="label">Alive2\'s verdict</p>',
@@ -891,7 +1012,7 @@ def make_html(r):
                   f"<pre>{esc(f.output.strip())}</pre>", "</details>",
                   "</section>"]
 
-    H += ["<h2>Configuration</h2>", "<table>"]
+    H += [heading(2, "Configuration"), "<table>"]
     for k, v in r.config_rows():
         H.append(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>")
     H.append("</table>")
