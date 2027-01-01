@@ -289,10 +289,13 @@ ostream& operator<<(ostream &os, const MemoryAccess &a) {
   if (a.val == 0)
     return os << " memory(none)";
 
-  if (a.canReadAnything())
-    return a.canWriteAnything() ? os : (os << " memory(read)");
+  if (a.canAccessAnything())
+    return os;
 
-  if (a.canWriteAnything())
+  if (a.canReadAnything() && !a.canWriteSomething())
+    return os << " memory(read)";
+
+  if (a.canWriteAnything() && !a.canReadSomething())
     return os << " memory(write)";
 
   array<const char*, 5> vals = {
@@ -432,13 +435,17 @@ encodePtrAttrs(State &s, const expr &ptrvalue, uint64_t derefBytes,
   if (allocalign) {
     Pointer p(m, ptrvalue);
     auto &align = s[*allocalign];
-    auto bw = max(align.bits(), allocsize.bits());
     non_poison &= align.non_poison;
     // pointer must be null if alignment is not a power of 2
     // or size is not a multiple of alignment
-    non_poison &= p.isNull() ||
-      (p.isAligned(align.value) &&
-       allocsize.zextOrTrunc(bw).urem(align.value.zextOrTrunc(bw)) == 0);
+    expr aligned = p.isAligned(align.value);
+    // the size is unknown if there's no allocsize attribute
+    if (allocsize.isValid()) {
+      auto bw = max(align.bits(), allocsize.bits());
+      aligned
+        &= allocsize.zextOrTrunc(bw).urem(align.value.zextOrTrunc(bw)) == 0;
+    }
+    non_poison &= p.isNull() || aligned;
   }
   return non_poison;
 }
